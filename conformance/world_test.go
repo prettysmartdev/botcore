@@ -266,6 +266,7 @@ type options struct {
 	runtimes []runtimeSpec // the default is scripted
 	slots    int           // the default is 4
 	idle     time.Duration // the default is an hour, and a negative one gives threads up at once
+	finish   time.Duration // how long turns may go on after a SIGTERM; the default is not at all
 	zeros    bool          // sends 0 for slots and idle, which is the SDK's default
 	url      string        // what the runner takes for botcore's URL; the default is the suite's
 	token    string        // the default is the right one
@@ -326,7 +327,7 @@ func (w *world) launch(s sdk, id string, o options) (*runner, error) {
 	r.token = cmp.Or(o.token, w.d.token)
 	cfg := encode(map[string]any{
 		"botcore_url": cmp.Or(o.url, url), "suite_url": url + r.path, "token": r.token, "runner_id": w.runtime(id),
-		"max_turns": o.slots, "idle_ms": idle, "runtimes": runtimes, "traces_url": w.d.telemetry.address(w.runtime(id), "traces"), "metrics_url": w.d.telemetry.address(w.runtime(id), "metrics"),
+		"max_turns": o.slots, "idle_ms": idle, "finish_ms": o.finish.Milliseconds(), "runtimes": runtimes, "traces_url": w.d.telemetry.address(w.runtime(id), "traces"), "metrics_url": w.d.telemetry.address(w.runtime(id), "metrics"),
 	})
 	cmd := exec.Command(s.Run[0], s.Run[1:]...)
 	cmd.Dir = s.Dir

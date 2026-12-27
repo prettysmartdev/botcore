@@ -134,6 +134,63 @@ func TestHandOver(t *testing.T) {
 	}
 }
 
+// A turn whose runner stopped goes on under the next lease, as the same attempt. After
+// 10 times, each further one is another attempt.
+func TestStoppedTurnIsNoAttempt(t *testing.T) {
+	b := newBotcore("agent", Config{})
+	defer b.close()
+	b.addRunner("r")
+	rt := wire.RuntimeInfo{Name: "agent", Replay: true}
+	b.update(func() { b.runners["r"].rt = &rt })
+	turn := b.submit([]core.Message{{Text: "one"}})
+	l := wire.Lease{Thread: threadID, Epoch: 1, RunnerID: "r"}
+	for stopped := range 13 {
+		if _, _, err := b.AcceptTurn(l, turn, rt); err != nil {
+			t.Fatal(err)
+		}
+		if n, want := b.turn(turn).attempts, max(1, stopped-9); n != want {
+			t.Fatalf("attempt %d after %d stops; want %d", n, stopped, want)
+		}
+		if err := b.SaveRefs(l, wire.Save{Release: true, Stopped: turn}); err != nil {
+			t.Fatal(err)
+		}
+		l.Epoch++
+	}
+}
+
+// The same if the runner stops before the turn begins there, with a step from an earlier
+// run or without one.
+func TestUnstartedTurnIsNoAttempt(t *testing.T) {
+	for _, steps := range []int{0, 1} {
+		b := newBotcore("agent", Config{})
+		defer b.close()
+		b.addRunner("r")
+		rt := wire.RuntimeInfo{Name: "agent", Replay: true}
+		b.update(func() { b.runners["r"].rt = &rt })
+		turn := b.submit([]core.Message{{Text: "one"}})
+		l := wire.Lease{Thread: threadID, Epoch: 1, RunnerID: "r"}
+		for back := range 13 {
+			if _, _, err := b.AcceptTurn(l, turn, rt); err != nil {
+				t.Fatal(err)
+			}
+			if n, want := b.turn(turn).attempts, max(1, back-9); n != want {
+				t.Fatalf("with %d steps: attempt %d after %d returns; want %d", steps, n, back, want)
+			}
+			save := wire.Save{Release: true, Unstarted: turn}
+			if back < steps {
+				if _, err := b.BeginStep(l, wire.Begin{Turn: turn, Key: "k", Effect: wire.Pure}); err != nil {
+					t.Fatal(err)
+				}
+				save.Unstarted, save.Stopped = "", turn
+			}
+			if err := b.SaveRefs(l, save); err != nil {
+				t.Fatal(err)
+			}
+			l.Epoch++
+		}
+	}
+}
+
 // A turn that has lost its runner is still the running one, so input goes to it,
 // as with botcore.
 func TestSteerALostTurn(t *testing.T) {

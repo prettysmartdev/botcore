@@ -1,0 +1,23 @@
+# PgBouncer in front of Postgres, for more pods than Postgres has connections for. The
+# Secret has three keys: the URL of Postgres itself for the migrations, the same with the
+# pooler as the host for botcore, and PgBouncer's list of users. The connection to the
+# pooler stays in the cluster and has no TLS.
+#
+#   kubectl -n botcore create secret generic botcore-database \
+#     --from-literal=url='postgres://botcore:PASSWORD@db.example.com:5432/botcore?sslmode=verify-full' \
+#     --from-literal=poolerUrl='postgres://botcore:PASSWORD@botcore-pooler:6432/botcore?sslmode=disable' \
+#     --from-literal=userlist.txt='"botcore" "PASSWORD"'
+database:
+  existingSecret:
+    name: botcore-database
+    key: url
+  maxConnections: 100
+pooler:
+  enabled: true
+  host: db.example.com
+  # 2 pods with 20 each, and 2 more pods during a rolling update: 80 of the 100.
+  replicas: 2
+  poolSize: 20
+autoscaling:
+  minReplicas: 4
+  maxReplicas: 20

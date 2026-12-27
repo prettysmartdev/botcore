@@ -31,6 +31,8 @@ type Database struct {
 	// all that have no entry of their own.
 	Unfinished []TenantTurns
 	Ready      []TenantAge
+	// Runtimes is what each runtime has to do. An empty one is as an empty tenant.
+	Runtimes   []RuntimeLoad
 	Inbox      Backlog
 	Outbox     Backlog
 	Generation int64
@@ -49,6 +51,15 @@ type TenantTurns struct {
 type TenantAge struct {
 	Tenant string
 	Age    time.Duration
+}
+
+// RuntimeLoad is how many threads of a runtime wait for a runner, how long the first
+// has, and how many have one.
+type RuntimeLoad struct {
+	Runtime string
+	Ready   int
+	Oldest  time.Duration // zero if none is ready
+	Running int
 }
 
 // Backlog is what waits somewhere.
@@ -89,7 +100,7 @@ func (m *Metrics) Observe(instance func() Instance, database func() *Database) (
 			m.observeDatabase(o, d)
 		}
 		return nil
-	}, m.unfinished, m.oldestReady, m.inboxRows, m.inboxOldest, m.outboxRows, m.outboxOldest, m.generation, m.feedHeld)
+	}, m.unfinished, m.oldestReady, m.runtimeReady, m.runtimeOldest, m.runtimeRunning, m.inboxRows, m.inboxOldest, m.outboxRows, m.outboxOldest, m.generation, m.feedHeld)
 	if err != nil {
 		return nil, errors.Join(err, here.Unregister())
 	}
@@ -117,6 +128,12 @@ func (m *Metrics) observeDatabase(o metric.Observer, d *Database) {
 	}
 	for _, t := range d.Ready {
 		o.ObserveFloat64(m.oldestReady, t.Age.Seconds(), m.labels(t.Tenant))
+	}
+	for _, l := range d.Runtimes {
+		of := metric.WithAttributes(m.runtime(l.Runtime))
+		o.ObserveInt64(m.runtimeReady, int64(l.Ready), of)
+		o.ObserveFloat64(m.runtimeOldest, l.Oldest.Seconds(), of)
+		o.ObserveInt64(m.runtimeRunning, int64(l.Running), of)
 	}
 	o.ObserveInt64(m.inboxRows, int64(d.Inbox.Rows))
 	o.ObserveFloat64(m.inboxOldest, d.Inbox.Oldest.Seconds())

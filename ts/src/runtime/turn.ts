@@ -77,6 +77,16 @@ export class TurnRun implements Turn {
     return this.#input.map((m) => ({ ...m }));
   }
 
+  /** Tells the turn to stop, because the runner takes no new ones and this one has not begun. */
+  unbegun(): void {
+    if (this.#hold.taking.ended) this.#lifetime.end(this.#hold.taking.signal.reason);
+  }
+
+  /** Whether the turn ended here because it was told that the runner stops. */
+  get stopped(): boolean {
+    return this.#status === "stopped";
+  }
+
   /** Has the span of the turn. */
   get context(): Context {
     return this.#span.context;

@@ -137,12 +137,36 @@ test("a lost turn that can replay runs again once it is accepted", async (c) => 
   // It still counts as running, but not under this lease.
   await assert.rejects(b.endTurn(again.lease, { turn, status: "done" }), { code: "invalid" });
   // The new runner stops before it accepts. That takes nothing back from the first run.
-  await b.saveRefs(again.lease, { refs: {}, release: true, unstarted: turn });
+  await b.saveRefs(again.lease, { refs: {}, release: true, unstarted: turn, stopped: turn });
   assert.equal(b.turn(turn)!.attempts, 1);
   const last = (await next()).offer!;
   await b.acceptTurn(last.lease, { turn, runtime });
   assert.equal(b.turn(turn)!.attempts, 2);
   assert.deepEqual(types(b), ["turn-1 turn.started", "turn-1 turn.started"]);
+  // This one stops while the turn runs, and says so.
+  await b.saveRefs(last.lease, { refs: {}, release: true, unstarted: "", stopped: turn });
+  assert.equal(b.turn(turn)!.attempts, 1);
+  for (let stopped = 2; stopped <= 12; stopped++) {
+    const { lease } = (await next()).offer!;
+    await b.acceptTurn(lease, { turn, runtime });
+    assert.equal(b.turn(turn)!.attempts, 2 + Math.max(0, stopped - 11), `before stop ${stopped}`);
+    await b.saveRefs(lease, { refs: {}, release: true, unstarted: "", stopped: turn });
+  }
+});
+
+test("a turn that is handed back before it begins counts as an attempt only after ten times", async (c) => {
+  for (const steps of [0, 1]) {
+    const { b, runtime, read } = await setUp(c, true);
+    const turn = b.submit(input);
+    for (let back = 0; back < 13; back++) {
+      const { lease } = (await read()).offer!;
+      await b.acceptTurn(lease, { turn, runtime });
+      assert.equal(b.turn(turn)!.attempts, Math.max(1, back - 9), `with ${steps} steps, after ${back} returns`);
+      const ran = back < steps;
+      if (ran) await b.beginStep(lease, { turn, key: "k", step: { kind: "step", effect: "pure" } });
+      await b.saveRefs(lease, { refs: {}, release: true, unstarted: ran ? "" : turn, stopped: ran ? turn : "" });
+    }
+  }
 });
 
 // It is still the running one, so input goes to it, as with botcore.

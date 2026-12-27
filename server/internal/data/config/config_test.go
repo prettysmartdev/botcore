@@ -24,7 +24,7 @@ func defaults() config.Config {
 		Workers: 8, MaxAttempts: 5, MaxQueued: 100, MaxTenantTurns: 10000, Tree: model.DefaultTreeLimits,
 		AskHoldLimit: 15 * time.Minute, DeletionRedelivery: time.Minute, OutboxRedelivery: time.Minute, PollInterval: time.Second, NoRunnerAfter: 10 * time.Second,
 		Limits:        config.Limits{}.OrDefault(),
-		DBIdleTimeout: 10 * time.Second, DBLockTimeout: 10 * time.Second, TraceBackground: 0.01}
+		DBIdleTimeout: 10 * time.Second, DBLockTimeout: 10 * time.Second, StopTimeout: 15 * time.Second, TraceBackground: 0.01}
 }
 
 func TestDefaults(t *testing.T) {
@@ -48,8 +48,9 @@ func TestEverySettingFromTheEnvironment(t *testing.T) {
 		"BOTCORE_TLS_CERT", "c.pem", "BOTCORE_TLS_KEY", "k.pem",
 		"BOTCORE_MAX_REQUEST_BYTES", "12", "BOTCORE_MAX_INPUT_BYTES", "13", "BOTCORE_MAX_RESULT_BYTES", "14", "BOTCORE_MAX_EVENT_BYTES", "15",
 		"BOTCORE_MAX_OUTBOX_BYTES", "16", "BOTCORE_MAX_TEXT_BYTES", "17", "BOTCORE_MAX_STREAMS", "18",
-		"BOTCORE_CATCH_UPS", "19", "BOTCORE_TENANT_CATCH_UPS", "20",
+		"BOTCORE_DB_POOL_SIZE", "21", "BOTCORE_CATCH_UPS", "19", "BOTCORE_TENANT_CATCH_UPS", "20",
 		"BOTCORE_DB_IDLE_TIMEOUT", "12s", "BOTCORE_DB_LOCK_TIMEOUT", "13s",
+		"BOTCORE_DRAIN_DELAY", "15s", "BOTCORE_STOP_TIMEOUT", "16s",
 		"BOTCORE_OPS_LISTEN", ":2", "BOTCORE_METRICS_TENANT_LABELS", "false", "BOTCORE_TRACE_BACKGROUND_RATIO", "0.5"))
 	if err != nil {
 		t.Fatal(err)
@@ -58,9 +59,10 @@ func TestEverySettingFromTheEnvironment(t *testing.T) {
 		SweepInterval: 50 * time.Millisecond, Workers: 2, MaxAttempts: 3, MaxQueued: 4, MaxTenantTurns: 11,
 		Tree: model.TreeLimits{Depth: 5, Children: 6, Threads: 7}, AskHoldLimit: 8 * time.Minute,
 		DeletionRedelivery: 9 * time.Second, OutboxRedelivery: 10 * time.Second, Bus: "poll", PollInterval: 11 * time.Second, NoRunnerAfter: 14 * time.Second,
-		TLSCert: "c.pem", TLSKey: "k.pem", CatchUps: 19, TenantCatchUps: 20,
+		TLSCert: "c.pem", TLSKey: "k.pem", DBPoolSize: 21, CatchUps: 19, TenantCatchUps: 20,
 		Limits:        config.Limits{Request: 12, Input: 13, Result: 14, Event: 15, Outbox: 16, Text: 17, Streams: 18}.OrDefault(),
 		DBIdleTimeout: 12 * time.Second, DBLockTimeout: 13 * time.Second,
+		DrainDelay: 15 * time.Second, StopTimeout: 16 * time.Second,
 		OpsListen: ":2", NoTenantLabels: true, TraceBackground: 0.5}
 	if got != want {
 		t.Fatalf("got %+v; want %+v", got, want)
@@ -118,6 +120,8 @@ func TestBadValuesNameTheirSource(t *testing.T) {
 		{[]string{"--lease-ttl=1ms"}, env("BOTCORE_LEASE_TTL", "1m"), []string{"--lease-ttl", "at least 1s"}},
 		{[]string{"--tree-depth=-1"}, env(), []string{"--tree-depth", "at least 1"}},
 		{[]string{"--nope"}, env(), []string{"nope"}},
+		{nil, env("BOTCORE_DRAIN_DELAY", "-1s"), []string{"BOTCORE_DRAIN_DELAY", "at least 0s"}},
+		{nil, env("BOTCORE_STOP_TIMEOUT", "0s"), []string{"BOTCORE_STOP_TIMEOUT", "at least 1s"}},
 		{nil, env("BOTCORE_TLS_CERT", "c.pem"), []string{"BOTCORE_TLS_CERT", "BOTCORE_TLS_KEY"}},
 		{nil, env("BOTCORE_METRICS_TENANT_LABELS", "no"), []string{"BOTCORE_METRICS_TENANT_LABELS", "true or false"}},
 		{nil, env("BOTCORE_TRACE_BACKGROUND_RATIO", "1.1"), []string{"BOTCORE_TRACE_BACKGROUND_RATIO", "from 0 to 1"}},

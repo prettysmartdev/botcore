@@ -1,0 +1,216 @@
+{{- if and .Values.operator.enabled .Values.operator.install }}
+{{- $o := .Values.operator }}
+{{- $name := printf "%s-operator" (include "botcore.fullname" .) }}
+{{- $all := has "*" $o.watchNamespaces }}
+{{- $namespaces := default (list .Release.Namespace) $o.watchNamespaces }}
+{{- $rules := (.Files.Get "files/operator-role.yaml" | fromYaml).rules }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "botcore.labels" (list . "operator") | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "botcore.labels" (list . "operator") | nindent 4 }}
+spec:
+  replicas: {{ int $o.replicas }}
+  selector:
+    matchLabels:
+      {{- include "botcore.selector" (list . "operator") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "botcore.selector" (list . "operator") | nindent 8 }}
+        app.kubernetes.io/part-of: botcore
+    spec:
+      serviceAccountName: {{ $name }}
+      # This one does talk to the cluster's API.
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      {{- with .Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- range . }}
+        - name: {{ . }}
+        {{- end }}
+      {{- end }}
+      securityContext:
+        {{- include "botcore.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: operator
+          image: {{ include "botcore.imageOf" (list $o.image .Chart.AppVersion) | quote }}
+          imagePullPolicy: {{ $o.image.pullPolicy }}
+          args:
+            - --watch-namespaces={{ if not $all }}{{ join "," $namespaces }}{{ end }}
+            - --leader-elect=true
+            - --metrics-bind-address={{ ternary ":8443" "0" $o.metrics }}
+            - --health-probe-bind-address=:8081
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          ports:
+            - name: probes
+              containerPort: 8081
+              protocol: TCP
+            {{- if $o.metrics }}
+            - name: metrics
+              containerPort: 8443
+              protocol: TCP
+            {{- end }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: probes
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: probes
+            periodSeconds: 5
+          resources:
+            {{- toYaml $o.resources | nindent 12 }}
+          securityContext:
+            {{- include "botcore.securityContext" . | nindent 12 }}
+          terminationMessagePolicy: FallbackToLogsOnError
+      {{- include "botcore.placement" . | nindent 6 }}
+---
+# The lease by which several pods of the operator choose the one that works.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}-leader
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "botcore.labels" (list . "operator") | nindent 4 }}
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, create, update]
+  - apiGroups: ["", events.k8s.io]
+    resources: [events]
+    verbs: [create, patch]
+---
+{{- include "botcore.binding" (dict "root" . "kind" "Role" "name" (printf "%s-leader" $name) "namespace" .Release.Namespace "account" $name) }}
+{{- if $all }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-{{ $name }}
+  labels:
+    {{- include "botcore.labels" (list . "operator") | nindent 4 }}
+rules:
+  {{- toYaml $rules | nindent 2 }}
+---
+{{- include "botcore.binding" (dict "root" . "kind" "ClusterRole" "name" (printf "%s-%s" .Release.Namespace $name) "account" $name) }}
+{{- else }}
+{{- range $namespaces }}
+---
+# In the namespaces of operator.watchNamespaces and in no other.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ . }}
+  labels:
+    {{- include "botcore.labels" (list $ "operator") | nindent 4 }}
+rules:
+  {{- toYaml $rules | nindent 2 }}
+---
+{{- include "botcore.binding" (dict "root" $ "kind" "Role" "name" $name "namespace" . "account" $name) }}
+{{- end }}
+{{- end }}
+{{- if $o.metrics }}
+---
+# The operator asks the cluster who reads its metrics, and whether they may.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-{{ $name }}-metrics
+  labels:
+    {{- include "botcore.labels" (list . "operator") | nindent 4 }}
+rules:
+  - apiGroups: [authentication.k8s.io]
+    resources: [tokenreviews]
+    verbs: [create]
+  - apiGroups: [authorization.k8s.io]
+    resources: [subjectaccessreviews]
+    verbs: [create]
+---
+{{- include "botcore.binding" (dict "root" . "kind" "ClusterRole" "name" (printf "%s-%s-metrics" .Release.Namespace $name) "account" $name) }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-metrics
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "botcore.labels" (list . "operator") | nindent 4 }}
+spec:
+  selector:
+    {{- include "botcore.selector" (list . "operator") | nindent 4 }}
+  ports:
+    - name: metrics
+      port: 8443
+      targetPort: metrics
+      protocol: TCP
+{{- end }}
+{{- if .Values.networkPolicy.enabled }}
+---
+# Nobody has to reach the operator but Prometheus, if its metrics are on. What it may reach
+# isn't limited: it needs the cluster's API, whose address differs everywhere.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "botcore.labels" (list . "operator") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "botcore.selector" (list . "operator") | nindent 6 }}
+  policyTypes: [Ingress]
+  {{- if $o.metrics }}
+  ingress:
+    - ports:
+        - port: metrics
+          protocol: TCP
+      {{- with .Values.networkPolicy.monitoring }}
+      from:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+  {{- else }}
+  ingress: []
+  {{- end }}
+{{- end }}
+{{- end }}
+
+{{- define "botcore.binding" }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: {{ .kind }}Binding
+metadata:
+  name: {{ .name }}
+  {{- with .namespace }}
+  namespace: {{ . }}
+  {{- end }}
+  labels:
+    {{- include "botcore.labels" (list .root "operator") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: {{ .kind }}
+  name: {{ .name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ .account }}
+    namespace: {{ .root.Release.Namespace }}
+{{- end }}

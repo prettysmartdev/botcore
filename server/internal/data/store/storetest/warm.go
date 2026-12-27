@@ -671,7 +671,7 @@ func testUnstartTurn(t *suite) {
 	unstart := func(l model.Lease, turn string, want int) {
 		t.Helper()
 		t.fenced(l, func(f store.Fenced) {
-			undone, err := f.UnstartTurn(t.ctx, turn)
+			undone, err := f.UnstartTurn(t.ctx, turn, 5)
 			t.ok(err)
 			t.equal(undone, want)
 		})
@@ -710,6 +710,104 @@ func testUnstartTurn(t *suite) {
 	unstart(l, turn, 0)
 	got = t.turn(l, turn)
 	t.equal([]any{got.Status, got.Attempts}, []any{model.TurnRunning, 2})
+
+	// However often it was undone, one that never began leaves no trace. After so many
+	// times the start stands.
+	l, turn = t.running("acme", "w1")
+	for range 5 {
+		unstart(l, turn, 1)
+		got = t.turn(l, turn)
+		t.equal([]any{got.Status, got.Attempts, got.RuntimeVersion}, []any{model.TurnQueued, 0, ""})
+		t.start(l, turn)
+	}
+	unstart(l, turn, 0)
+	got = t.turn(l, turn)
+	t.equal([]any{got.Status, got.Attempts, got.Epoch}, []any{model.TurnRunning, 1, l.Epoch})
+
+	// One that ran, and whose runner stopped before the first step, keeps when it first
+	// started and on which version. The two ways to hand it back share the limit.
+	l, turn = t.running("acme", "w1")
+	version = t.turn(l, turn).RuntimeVersion
+	first := t.listed(l, turn).StartedAt
+	t.fenced(l, func(f store.Fenced) { t.ok(f.UncountTurn(t.ctx, turn, 5)) })
+	for range 4 {
+		t.release(l, true)
+		l = t.claim(l.Thread, "w2", long)
+		t.start(l, turn)
+		unstart(l, turn, 1)
+		got = t.turn(l, turn)
+		t.equal([]any{got.Status, got.Attempts, got.RuntimeVersion}, []any{model.TurnQueued, 0, version})
+		t.equal(t.listed(l, turn).StartedAt, first)
+	}
+	t.start(l, turn)
+	unstart(l, turn, 0)
+}
+
+// listed is the turn as a list has it.
+func (t *suite) listed(l model.Lease, turn string) model.TurnSummary {
+	t.Helper()
+	page, err := t.s.ListTurns(t.ctx, l.Thread, store.TurnPlace{}, 100, 0)
+	t.ok(err)
+	for _, e := range page.Turns {
+		if e.ID == turn {
+			return e.TurnSummary
+		}
+	}
+	t.Fatalf("turn %s isn't in the list", turn)
+	return model.TurnSummary{}
+}
+
+func testUncountTurn(t *suite) {
+	uncount := func(l model.Lease, turn string) {
+		t.Helper()
+		t.fenced(l, func(f store.Fenced) { t.ok(f.UncountTurn(t.ctx, turn, 3)) })
+	}
+	l, turn := t.running("acme", "w1")
+	want := t.turn(l, turn)
+	want.Attempts, want.Epoch = 0, 0
+	uncount(l, turn)
+	t.equal(t.turn(l, turn), want)
+	uncount(l, turn) // it was handed back already
+	t.equal(t.turn(l, turn), want)
+
+	// Under the next lease it is another start.
+	t.release(l, true)
+	l = t.claim(l.Thread, "w2", long)
+	t.start(l, turn)
+	t.release(l, true)
+	l = t.claim(l.Thread, "w3", long)
+	uncount(l, turn) // which this one didn't make
+	t.equal(t.turn(l, turn).Attempts, 1)
+
+	t.start(l, turn)
+	other, _ := t.running("acme", "w1")
+	uncount(other, turn)
+	for _, id := range []string{"", "nonsense", "00000000-0000-0000-0000-000000000000"} {
+		uncount(l, id)
+	}
+	t.equal(t.turn(l, turn).Attempts, 2)
+	t.end(l, turn, model.TurnDone)
+	uncount(l, turn)
+	t.equal(t.turn(l, turn).Attempts, 2)
+
+	// After so many times, a start counts all the same, until the turn has parked.
+	l, turn = t.running("acme", "w1")
+	again := func(want int) {
+		t.Helper()
+		uncount(l, turn)
+		t.equal(t.turn(l, turn).Attempts, want)
+		t.release(l, true)
+		l = t.claim(l.Thread, "w1", long)
+		t.start(l, turn)
+	}
+	for _, want := range []int{0, 0, 0, 1, 2} {
+		again(want)
+	}
+	t.fenced(l, func(f store.Fenced) { t.ok(f.ParkTurn(t.ctx, turn)) })
+	t.start(l, turn)
+	for _, want := range []int{0, 0, 0, 1} {
+		again(want)
+	}
 }
 
 // A runner that still has the thread's instance hears of the delete with a

@@ -81,6 +81,7 @@ var accessCases = map[string]string{
 	"Commands.EndTurn":       "TestRunnerTokenGetsOnlyItsOwn",
 	"Commands.NextTurn":      "TestRunnerTokenGetsOnlyItsOwn",
 	"Commands.SaveRefs":      "TestRunnerTokenGetsOnlyItsOwn",
+	"Commands.GiveUp":        "TestRunnerTokenGetsOnlyItsOwn",
 	"Commands.Heartbeat":     "TestRunnerTokenGetsOnlyItsOwn",
 	"Commands.DeletionDone":  "TestRunnerTokenGetsOnlyItsOwn",
 	"Commands.SubmitIn":      "clientOps",
@@ -90,6 +91,8 @@ var accessCases = map[string]string{
 	"Commands.ListTenants":   "TestListNamesWithinTheGrant",
 	"Commands.ListRuntimes":  "TestListNamesWithinTheGrant",
 	"Tokens.Create":          "TestTokenOperationsNeedAnAdmin",
+	"Tokens.Add":             "TestTokenOperationsNeedAnAdmin",
+	"Tokens.RuntimeIDs":      "TestTokenOperationsNeedAnAdmin",
 	"Tokens.List":            "TestTokenOperationsNeedAnAdmin",
 	"Tokens.Revoke":          "TestTokenOperationsNeedAnAdmin",
 }

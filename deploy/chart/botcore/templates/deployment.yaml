@@ -1,0 +1,175 @@
+{{- include "botcore.validate" . -}}
+{{- if not .Values.operator.enabled }}
+{{- $name := include "botcore.fullname" . }}
+{{- $tls := include "botcore.tlsSecret" . }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "botcore.labels" (list . "server") | nindent 4 }}
+spec:
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ int .Values.replicas }}
+  {{- end }}
+  minReadySeconds: {{ include "botcore.minReadySeconds" . }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: {{ int .Values.lifecycle.maxSurge }}
+      maxUnavailable: {{ int .Values.lifecycle.maxUnavailable }}
+  selector:
+    matchLabels:
+      {{- include "botcore.selector" (list . "server") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- include "botcore.selector" (list . "server") | nindent 8 }}
+        app.kubernetes.io/part-of: botcore
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "botcore.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ include "botcore.gracePeriodSeconds" . }}
+      {{- with .Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- range . }}
+        - name: {{ . }}
+        {{- end }}
+      {{- end }}
+      securityContext:
+        {{- include "botcore.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: botcore
+          image: {{ include "botcore.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: [serve, --wait, 30s]
+          env:
+            {{- include "botcore.databaseEnv" (list . (ternary .Values.pooler.urlKey .Values.database.existingSecret.key .Values.pooler.enabled)) | nindent 12 }}
+            - name: BOTCORE_DB_POOL_SIZE
+              value: {{ int .Values.database.poolSize | quote }}
+            {{- if not (kindIs "invalid" .Values.database.catchUps) }}
+            - name: BOTCORE_CATCH_UPS
+              value: {{ int .Values.database.catchUps | quote }}
+            {{- end }}
+            - name: BOTCORE_BUS
+              value: {{ include "botcore.bus" . }}
+            - name: BOTCORE_LISTEN
+              value: ":8080"
+            - name: BOTCORE_OPS_LISTEN
+              value: ":9090"
+            {{- if $tls }}
+            - name: BOTCORE_TLS_CERT
+              value: /etc/botcore/tls/tls.crt
+            - name: BOTCORE_TLS_KEY
+              value: /etc/botcore/tls/tls.key
+            {{- end }}
+            - name: BOTCORE_DRAIN_DELAY
+              value: {{ int .Values.lifecycle.drainDelaySeconds }}s
+            - name: BOTCORE_STOP_TIMEOUT
+              value: {{ int .Values.lifecycle.stopTimeoutSeconds }}s
+            {{- if .Values.telemetry.endpoint }}
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ .Values.telemetry.endpoint | quote }}
+            {{- with .Values.telemetry.headersSecret }}
+            {{- if .name }}
+            - name: OTEL_EXPORTER_OTLP_HEADERS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .name }}
+                  key: {{ .key }}
+            {{- end }}
+            {{- end }}
+            {{- end }}
+            {{- include "botcore.moreEnv" . | nindent 12 }}
+          ports:
+            - name: api
+              containerPort: 8080
+              protocol: TCP
+            - name: ops
+              containerPort: 9090
+              protocol: TCP
+          # botcore opens its ports once it has reached the database. It waits 30 seconds for
+          # that. After them the process ends with an error and is started again.
+          startupProbe:
+            httpGet:
+              path: /livez
+              port: ops
+            periodSeconds: 2
+            timeoutSeconds: 3
+            failureThreshold: 30
+          # Never /readyz: it says no while the database is away, and a restart doesn't
+          # help with that.
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: ops
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: ops
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 2
+          {{- if .Values.lifecycle.preStopSleepSeconds }}
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: {{ int .Values.lifecycle.preStopSleepSeconds }}
+          {{- end }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            {{- include "botcore.securityContext" . | nindent 12 }}
+          terminationMessagePolicy: FallbackToLogsOnError
+          {{- if or $tls .Values.database.caSecret.name }}
+          volumeMounts:
+            {{- if $tls }}
+            - name: tls
+              mountPath: /etc/botcore/tls
+              readOnly: true
+            {{- end }}
+            {{- if .Values.database.caSecret.name }}
+            - name: database-ca
+              mountPath: /etc/botcore/database-ca
+              readOnly: true
+            {{- end }}
+          {{- end }}
+      {{- if or $tls .Values.database.caSecret.name }}
+      volumes:
+        {{- if $tls }}
+        - name: tls
+          secret:
+            secretName: {{ $tls }}
+        {{- end }}
+        {{- include "botcore.databaseVolume" . | nindent 8 }}
+      {{- end }}
+      topologySpreadConstraints:
+        {{- if kindIs "invalid" .Values.topologySpreadConstraints }}
+        {{- range list "kubernetes.io/hostname" "topology.kubernetes.io/zone" }}
+        - maxSkew: 1
+          topologyKey: {{ . }}
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "botcore.selector" (list $ "server") | nindent 14 }}
+          # Only the pods of the same version count, so that they are spread after a
+          # rolling update too.
+          matchLabelKeys: [pod-template-hash]
+        {{- end }}
+        {{- else }}
+        {{- toYaml .Values.topologySpreadConstraints | nindent 8 }}
+        {{- end }}
+      {{- include "botcore.placement" . | nindent 6 }}
+{{- end }}

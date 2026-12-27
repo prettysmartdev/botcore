@@ -11,6 +11,7 @@ Developer Loop:
 - `make outside` checks that the Go modules would work without the rest of the repository in a release of your copy. For that it puts the modules of your copy in place of the versions that `go.mod` names, and says which. It can need the network.
 - `make committed` builds each module with the versions that its `go.mod` names. If it fails after your change to `proto` or `sdk`, nothing is wrong with the change: the versions follow once it is on main, see [`cicd.md`](cicd.md).
 - `make observability` checks the dashboard and the alerts in `deploy/observability/` against the metrics that the botcore of your copy has. Run it after you change a metric.
+- `make generate-operator` after a change in `operator/api` or to a `+kubebuilder` comment. `make generate` has it too. It writes the CRDs, the role and `docs/kubernetes-resources.md`.
 - `make build` builds everything. It runs `npm ci` in `ts/` when the lock file has changed.
 - `botcore dev` is for an app's own project, see [`cli.md`](../uxui/cli.md). `make botcore` builds it as `bin/botcore`. Each project has a usual port between 8080 and 8179, from the path of its directory, so several can run at once. Read the URL from what it prints or from `.botcore/dev.env`. In a terminal it shows a view of the threads, `--no-tui` prints the log. A program that starts it can add `--stop-with-stdin`, so that it never outlives that program. In this repository, `make dev` runs botcore on SQLite with the memory bus and an example runner, in one process. It needs no containers. It keeps its data in `botcore.db`. If it refuses that file because its layout is from before the first release, stop it, delete `botcore.db`, `botcore.db-wal` and `botcore.db-shm`, and start again. It takes orders for the example agent from the terminal, and runners and clients on `127.0.0.1:8080` with the token `dev-token-for-this-machine`.
 
@@ -20,6 +21,12 @@ Developer Loop:
 
 Local testing:
 - `make test` runs the unit tests of Go and TypeScript and the store suite on SQLite.
+- `make test-operator` tests the operator for Kubernetes against a real API server, which `make envtest` fetches once. It takes about 15 minutes, and needs Helm to compare the operator with the chart. `make test` runs them too if the API server is there, with fewer of the steps cut off, and skips them if not.
+- `make e2e` makes a cluster with [kind](https://kind.sigs.k8s.io), installs botcore there with the chart of your copy, with the operator and without, and upgrades, drains, scales and removes it while runners and a load generator work. It needs Docker, kind, kubectl, Helm and Node. `make kind` gets the version of kind that CI has.
+  - `make e2e E2E=TestDrain` runs one of the tests, which are in [`e2e/scenarios_test.go`](../../e2e/scenarios_test.go). With `KEEP=1` the cluster stays, and the next run with `KEEP=1` uses it again, with the images that are there then.
+  - `make e2e-images` builds the images, and `make e2e-run` runs the tests with them. Where a container can't get at Go's modules, build them in another way under the same names, and use only the second one.
+  - `KIND_IMAGE` is another image for the nodes. kind's own network enforces NetworkPolicies, but not with every kernel. Where it doesn't, the test of the policies skips and says so. `KUBE_ROUTER_IMAGE` names an image of [kube-router](https://www.kube-router.io) that enforces them there. kind can't load one that Docker has pulled for one processor of many, so build it: `echo 'FROM cloudnativelabs/kube-router:v2.12.1' | docker build -t kube-router:e2e -`.
+  - `E2E_SIZING=1 make e2e E2E=TestSizing` measures what a pod does and takes.
 - `make test-all` starts Postgres, then adds the same on Postgres, and the failure tests and the conformance suite on both databases.
 - `make conformance-sqlite` is the quickest check of a change to an SDK against a real botcore. It needs Go and Node, and no container.
 - `CONFORMANCE_LEAKS=1 make conformance-sqlite` also looks for stored values in all telemetry and in botcore's log. Run it after a change to a span, a metric or a log line.

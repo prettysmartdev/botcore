@@ -33,6 +33,8 @@ type rule struct {
 // aspec/architecture/grand-architecture.md.
 const (
 	driver = "server/driver"
+	// tokens is the form of a token, for programs outside that make some.
+	tokens = "server/token"
 	model  = "server/internal/data/model"
 	config = "server/internal/data/config"
 	l0     = "server/internal/data/..."
@@ -72,7 +74,7 @@ const (
 // package applies. A package that none matches is an error, so a new one has to
 // be given a layer.
 var rules = []rule{
-	{layer: "contract", pkgs: []string{driver}},
+	{layer: "contract", pkgs: []string{driver, tokens}},
 	{layer: "test helper", pkgs: []string{await}},
 	// The store suite sets up the databases it runs on.
 	{layer: "L0 store suite", pkgs: []string{storetest}, may: []string{driver, l0, dbtest, await}},
@@ -106,7 +108,7 @@ var rules = []rule{
 		// type of those but plain values and the settings.
 		layer: "L2 command",
 		pkgs:  []string{l2},
-		may:   []string{driver, l0, l1, l2, telemetry},
+		may:   []string{driver, tokens, l0, l1, l2, telemetry},
 		tests: []string{await},
 		shows: []string{driver, model, config},
 		// NewApp takes a store that is open. The bridge suite and the tests of the
@@ -127,7 +129,7 @@ var rules = []rule{
 		may:   []string{driver, model, l2},
 		tests: []string{l0, await},
 	},
-	{layer: "L3 cli", pkgs: []string{cli}, may: []string{driver, model, config, l2, cli, telemetry}, tests: []string{await}},
+	{layer: "L3 cli", pkgs: []string{cli}, may: []string{driver, tokens, model, config, l2, cli, telemetry}, tests: []string{dbtest, await}},
 	{
 		// The view in a terminal is a client like any other. Its tests give it a
 		// botcore and a runner.
@@ -254,12 +256,21 @@ var rules = []rule{
 	{layer: "conformance", pkgs: []string{"conformance"}, may: []string{schemas}, tests: []string{testkit}},
 	// testkit runs the programs of both sides, and imports neither.
 	{layer: "test kit", pkgs: []string{testkit}},
+	{
+		// The operator for Kubernetes reads botcore's metrics. What it wants from the
+		// database, the botcore binary does in a Job.
+		layer: "operator",
+		pkgs:  []string{"operator/..."},
+		may:   []string{"server/token", "operator/..."},
+	},
+	// The suite for Kubernetes knows botcore only from outside.
+	{layer: "e2e", pkgs: []string{"e2e/..."}, may: []string{core, "sdk/client", runtime, "e2e/..."}},
 	{layer: "tools", pkgs: []string{"tools/layers", "tools/outside"}},
 }
 
 // suites names the shared test suites and helpers, by the last element of their
 // path. Only test files may import one, unless a rule names it in full in may.
-var suites = []string{"storetest", "dbtest", "queuetest", "bridgetest", "wiretest", "runtimetest", "await", "testkit", "botcoretest"}
+var suites = []string{"storetest", "dbtest", "queuetest", "bridgetest", "wiretest", "runtimetest", "await", "testkit", "botcoretest", "clustertest"}
 
 // A pkg is what the rules need to know about one package. All paths are full
 // import paths.

@@ -45,6 +45,11 @@ export class Hold implements Room {
   readonly owned: Lifetime;
   /** Ends with owned, or earlier when the runner stops. Turns run under it. */
   readonly work: Lifetime;
+  /**
+   * Ends with work, or earlier when the runner only lets the turns finish that it has. New ones are
+   * accepted and asked for under it.
+   */
+  readonly taking: Lifetime;
   /** Settles when the instance is closed. */
   readonly closed: Promise<void>;
   /** The same of the hold this runner had on the thread earlier, if any. */
@@ -74,12 +79,16 @@ export class Hold implements Room {
   #extended: Moment = { up: -Infinity, day: -Infinity };
   // The lease went on too long without that once during this turn, by the time of day.
   #gap = false;
-  readonly #undo: () => boolean;
+  readonly #undo: (() => boolean)[];
   #setClosed!: () => void;
 
-  /** running ends when the runner stops, and grace when it can't wait any longer for its instances. */
+  /**
+   * running ends when the runner takes no more turns, turns when it doesn't wait any longer for those
+   * that run, and grace when it can't wait any longer for its instances.
+   */
   constructor(
     running: AbortSignal,
+    turns: AbortSignal,
     grace: AbortSignal,
     conn: Conn,
     o: Offer,
@@ -96,10 +105,14 @@ export class Hold implements Room {
     this.owned = new Lifetime(grace);
     this.work = new Lifetime(this.owned.signal);
     this.closed = new Promise((resolve) => (this.#setClosed = resolve));
-    this.#undo = onAbort(running, () => {
-      if (running.reason === crashed) this.loseLease();
-      else this.work.end(running.reason);
-    });
+    this.taking = new Lifetime(this.work.signal);
+    this.#undo = [
+      onAbort(turns, () => {
+        if (turns.reason === crashed) this.loseLease();
+        else this.work.end(turns.reason);
+      }),
+      onAbort(running, () => this.taking.end(running.reason)),
+    ];
   }
 
   /** For how long the runner relies on the lease now. */
@@ -196,7 +209,7 @@ export class Hold implements Room {
 
   /** Frees what the hold uses. It tells botcore nothing. */
   release(): void {
-    this.#undo();
+    for (const undo of this.#undo) undo();
     clearTimeout(this.#expiry);
     this.owned.end(new Error("the instance is closed"));
     this.phase = "gone";

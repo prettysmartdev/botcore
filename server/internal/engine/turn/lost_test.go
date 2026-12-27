@@ -75,4 +75,15 @@ func TestLostRunnersAreLogged(t *testing.T) {
 	advance(th, "one", bare)
 	advance(th, "two", bare)
 	expect("has failed", "thread="+th)
+	// A runner that stops and says so isn't lost.
+	th = submit()
+	a := advance(th, "one", full)
+	r.db.Exec(r, `UPDATE threads SET lease_until = $2 WHERE id = $1`, th, r.db.Time(time.Now().Add(time.Hour)))
+	_, err = turns.GiveUp(r.ctx, a.Lease, nil, a.Turn.ID)
+	r.ok(err)
+	advance(th, "two", full)
+	if strings.Contains(out.String(), "lost") {
+		t.Errorf("a turn that was handed back is called lost: %s", &out)
+	}
+	expect("had handed it back", "level=INFO", "thread="+th, "runner=two")
 }

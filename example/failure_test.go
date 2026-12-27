@@ -82,6 +82,9 @@ type severable struct {
 }
 
 func (s *severable) RoundTrip(req *http.Request) (*http.Response, error) {
+	if err := s.gone.Err(); err != nil {
+		return nil, err // what is cancelled only below can still arrive
+	}
 	ctx, cancel := context.WithCancel(req.Context())
 	context.AfterFunc(s.gone, cancel) // also ends the open stream
 	return s.next.RoundTrip(req.WithContext(ctx))
@@ -716,7 +719,7 @@ func TestFailureAttemptLimit(t *testing.T) {
 		r := e.local(0, fmt.Sprintf("victim-%d", n), nil, 1, rt)
 		select {
 		case <-bad:
-			r.stop()
+			r.lose() // one that is told to stop says so, and that doesn't count
 		case <-good:
 			over = true
 		case <-ctx.Done():

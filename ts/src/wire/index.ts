@@ -694,7 +694,7 @@ export class Held {
    * counts as one that has run.
    */
   async saveRefs(signal: AbortSignal, s: t.Save): Promise<void> {
-    const request = { lease: this.#lease, refs: s.refs, release: s.release, unstartedTurnId: s.unstarted };
+    const request = { lease: this.#lease, refs: s.refs, release: s.release, unstartedTurnId: s.unstarted, stoppedTurnId: s.stopped ?? "" };
     await this.#persist(signal, !!s.unstarted, "SaveRefs", this.#calls.saveRefs, request);
   }
 

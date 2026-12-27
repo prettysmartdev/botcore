@@ -1,0 +1,9 @@
+# Without the operator, behind the pooler.
+operator:
+  enabled: false
+database:
+  existingSecret:
+    name: botcore-database
+pooler:
+  enabled: true
+  host: db.example.com

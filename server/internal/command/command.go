@@ -526,3 +526,17 @@ func (c *Commands) SaveRefs(ctx context.Context, id Identity, l model.Lease, ref
 	}
 	return last, nil
 }
+
+// GiveUp is SaveRefs with release, for a runner that has to stop and has stopped the
+// turn that it ran. That start of the turn doesn't count as an attempt.
+func (c *Commands) GiveUp(ctx context.Context, id Identity, l model.Lease, refs map[string]string, stopped string) (int64, *Error) {
+	if e := id.lease(&l); e != nil {
+		return 0, e
+	}
+	last, err := c.eng.Turns.GiveUp(ctx, l, refs, stopped)
+	if err != nil {
+		return 0, c.fail(ctx, "save refs", err)
+	}
+	c.eng.SlotFreed(ctx, l.Owner)
+	return last, nil
+}

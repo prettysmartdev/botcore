@@ -1,0 +1,17 @@
+{{- if and (not .Values.operator.enabled) .Values.podDisruptionBudget.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "botcore.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "botcore.labels" (list . "server") | nindent 4 }}
+spec:
+  maxUnavailable: {{ .Values.podDisruptionBudget.maxUnavailable }}
+  # A pod that isn't ready does no work, so it mustn't hold up the drain of a node. That
+  # matters while the database is away, when none is.
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      {{- include "botcore.selector" (list . "server") | nindent 6 }}
+{{- end }}

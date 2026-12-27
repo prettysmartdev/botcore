@@ -1,0 +1,25 @@
+# A Gateway of Envoy Gateway for botcore, with TLS. It goes with these values:
+#
+#   httpRoute:
+#     enabled: true
+#     parentRefs:
+#       - name: botcore
+#     hostnames: [botcore.example.com]
+#
+# The Secret has the certificate. cert-manager can make it, or:
+#
+#   kubectl -n botcore create secret tls botcore-example-com --cert=tls.crt --key=tls.key
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: botcore
+spec:
+  gatewayClassName: envoy
+  listeners:
+    - name: https
+      hostname: botcore.example.com
+      port: 443
+      protocol: HTTPS
+      tls:
+        certificateRefs:
+          - name: botcore-example-com

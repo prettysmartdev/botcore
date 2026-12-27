@@ -579,6 +579,9 @@ type Save struct {
 	// Unstarted, with Release, is a turn that the runner has accepted, or tried
 	// to, and never began to run. It goes back to the queue, uncounted.
 	Unstarted core.TurnID
+	// Stopped, with Release and without Unstarted, is the turn that ran here and was
+	// told to stop because the runner stops. That run counts as no attempt then.
+	Stopped core.TurnID
 }
 
 // SaveRefs stores refs outside a step, and can give the thread up. It is
@@ -591,7 +594,7 @@ type Save struct {
 // turn counts as one that has run.
 func (h *Held) SaveRefs(ctx context.Context, s Save) error {
 	return persist(ctx, h, s.Unstarted != "", "SaveRefs", h.conn.runtime.SaveRefs, &botcorev1.SaveRefsRequest{
-		Lease: h.lease.proto(), Refs: s.Refs, Release: s.Release, UnstartedTurnId: string(s.Unstarted),
+		Lease: h.lease.proto(), Refs: s.Refs, Release: s.Release, UnstartedTurnId: string(s.Unstarted), StoppedTurnId: string(s.Stopped),
 	})
 }
 

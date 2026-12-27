@@ -2,14 +2,13 @@ package command
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -20,6 +19,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/telemetry"
+	tokenform "github.com/prettysmartdev/botcore/server/token"
 )
 
 // The values of access that a frontend and the public packages name.
@@ -358,6 +358,22 @@ func (a *Access) Identify(ctx context.Context, c Credentials) (Identity, *Error)
 	return id.narrowTo(c.Grants)
 }
 
+// Called counts a call that was let in, and that lasts if it is a stream.
+func (a *Access) Called(ctx context.Context, stream bool) {
+	kind := telemetry.CallUnary
+	if stream {
+		kind = telemetry.CallStream
+	}
+	a.metrics.Call(ctx, kind)
+}
+
+// Caught logs a panic in a call, and returns the error that the caller gets. Whoever
+// has recovered from it calls this in the same defer, for the stack.
+func (a *Access) Caught(ctx context.Context, call string, p any) *Error {
+	a.log.ErrorContext(ctx, "a mistake in botcore was caught, and the rest goes on", "doing", "the call "+call, "err", p, "stack", string(debug.Stack()))
+	return internalError()
+}
+
 // Local checks a call from the program that holds the database. It needs no
 // token, and a grant that it carries is kept.
 func (a *Access) Local(c Credentials) (Identity, *Error) {
@@ -393,7 +409,7 @@ func (a *Access) identify(ctx context.Context, token, from string) (Identity, *E
 	if token == "" {
 		return Identity{}, refused
 	}
-	name, stored := tokenID(token)
+	name, stored := tokenform.ID(token)
 	// Only an answer that turns out as a refusal is held back, and never a look
 	// at a token: everyone behind a proxy has one address, so a right token has to
 	// get in whatever others there send. If it didn't, runners would lose their
@@ -423,7 +439,7 @@ func (a *Access) identify(ctx context.Context, token, from string) (Identity, *E
 	if err != nil {
 		return Identity{}, counted(ctx, a.metrics, err, errorFrom(ctx, a.log, "read token", err))
 	}
-	if subtle.ConstantTimeCompare([]byte(hex.EncodeToString(sum[:])), []byte(t.Hash)) != 1 {
+	if subtle.ConstantTimeCompare([]byte(tokenform.Hash(token)), []byte(t.Hash)) != 1 {
 		return wrong("wrong")
 	}
 	if !t.RevokedAt.IsZero() {
@@ -589,25 +605,4 @@ func (a *Access) lookAfter(ctx context.Context, added pace.Nudge) {
 		}
 		return false, nil
 	})
-}
-
-// A token is "bct_", its id, "_" and its secret. The id finds the row and is no
-// secret. The secret has 130 random bits, so a plain hash of the token gives
-// nothing away.
-const (
-	tokenPrefix = "bct_"
-	idLength    = 12
-)
-
-func newToken() (id, token string) {
-	id = strings.ToLower(rand.Text()[:idLength])
-	return id, tokenPrefix + id + "_" + rand.Text()
-}
-
-// tokenID finds the id in a token. False if it has not the form of one.
-func tokenID(token string) (string, bool) {
-	id, secret, ok := strings.Cut(strings.TrimPrefix(token, tokenPrefix), "_")
-	ok = ok && strings.HasPrefix(token, tokenPrefix) && len(id) == idLength && secret != "" &&
-		!strings.ContainsFunc(id, func(r rune) bool { return (r < 'a' || r > 'z') && (r < '0' || r > '9') })
-	return id, ok
 }

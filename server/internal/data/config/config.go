@@ -4,7 +4,6 @@
 package config
 
 import (
-	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -59,6 +58,13 @@ type Config struct {
 	// server ends it, and DBLockTimeout how long one may wait for a lock.
 	DBIdleTimeout time.Duration
 	DBLockTimeout time.Duration
+	// DrainDelay is how long the instance goes on working after it was told to stop,
+	// while it already says that it isn't ready. StopTimeout is how long the stop may
+	// take after that.
+	DrainDelay  time.Duration
+	StopTimeout time.Duration
+	// DBPoolSize is the size of the pool on Postgres. 0 leaves it to the URL.
+	DBPoolSize int
 	// OpsListen is where the health endpoints and the metrics are. Empty means at
 	// Listen.
 	OpsListen string
@@ -159,6 +165,12 @@ func Settings() []Setting {
 		{Name: "outbox-redelivery", Env: "BOTCORE_OUTBOX_REDELIVERY", Default: "1m",
 			Help: "how long an instance keeps a job for a bridge before another may send it; a send may take a quarter",
 			set:  duration(func(c *Config) *time.Duration { return &c.OutboxRedelivery }, time.Second)},
+		{Name: "drain-delay", Env: "BOTCORE_DRAIN_DELAY", Default: "0s",
+			Help: "how long to go on taking calls after the signal to stop, while /readyz already says no, so that load balancers have time to notice",
+			set:  duration(func(c *Config) *time.Duration { return &c.DrainDelay }, 0)},
+		{Name: "stop-timeout", Env: "BOTCORE_STOP_TIMEOUT", Default: "15s",
+			Help: "how long the stop may take after that, also if the database hangs",
+			set:  duration(func(c *Config) *time.Duration { return &c.StopTimeout }, time.Second)},
 		{Name: "bus", Env: "BOTCORE_BUS",
 			Help: "how instances tell each other of news: postgres, memory (only within this one) or poll (not at all); by default postgres on Postgres and memory on SQLite",
 			set: func(c *Config, v string) error {
@@ -180,6 +192,9 @@ func Settings() []Setting {
 		{Name: "db-lock-timeout", Env: "BOTCORE_DB_LOCK_TIMEOUT", Default: "10s",
 			Help: "how long a transaction of botcore's own may wait for a lock in Postgres",
 			set:  duration(func(c *Config) *time.Duration { return &c.DBLockTimeout }, time.Second)},
+		{Name: "db-pool-size", Env: "BOTCORE_DB_POOL_SIZE",
+			Help: "how many connections to Postgres the pool for calls may have; by default pool_max_conns in the URL, or else one more than there are cores, and at least 5",
+			set:  positive(func(c *Config) *int { return &c.DBPoolSize })},
 		{Name: "catch-ups", Env: "BOTCORE_CATCH_UPS",
 			Help: "how many live readers that are behind may read the database at once; by default half of the size of the connection pool, or 4 on SQLite",
 			set:  positive(func(c *Config) *int { return &c.CatchUps })},
@@ -249,23 +264,12 @@ type invalid struct{ error }
 
 func (e invalid) Unwrap() []error { return []error{e.error, model.ErrConfig} }
 
-// TLS reads the certificate and its key. It is nil if there is none.
-func (c Config) TLS() (*tls.Config, error) {
-	if c.TLSCert == "" {
-		return nil, nil
-	}
-	pair, err := tls.LoadX509KeyPair(c.TLSCert, c.TLSKey)
-	if err != nil {
-		return nil, Invalid(fmt.Errorf("can't use the certificate %s with the key %s: %w", c.TLSCert, c.TLSKey, err))
-	}
-	return &tls.Config{Certificates: []tls.Certificate{pair}}, nil
-}
-
 // Resolve reads the settings from flags, then the environment, then the
 // defaults. A flag wins over the environment. It returns the arguments
-// that are not flags. Any error but flag.ErrHelp is a model.ErrConfig.
-func Resolve(args []string, getenv func(string) string) (Config, []string, error) {
-	c, rest, err := resolve(args, getenv)
+// that are not flags. own adds flags that a command has besides the settings. Any
+// error but flag.ErrHelp is a model.ErrConfig.
+func Resolve(args []string, getenv func(string) string, own ...func(*flag.FlagSet)) (Config, []string, error) {
+	c, rest, err := resolve(args, getenv, own)
 	if err == nil {
 		err = c.check()
 	}
@@ -287,7 +291,7 @@ func (c Config) check() error {
 	return nil
 }
 
-func resolve(args []string, getenv func(string) string) (Config, []string, error) {
+func resolve(args []string, getenv func(string) string, own []func(*flag.FlagSet)) (Config, []string, error) {
 	c := Config{Limits: Limits{}.OrDefault()}
 	fs := flag.NewFlagSet("botcore", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -296,6 +300,9 @@ func resolve(args []string, getenv func(string) string) (Config, []string, error
 		if !s.Secret {
 			flags[s.Name] = fs.String(s.Name, "", s.Help)
 		}
+	}
+	for _, add := range own {
+		add(fs)
 	}
 	if err := fs.Parse(args); err != nil {
 		return c, nil, err

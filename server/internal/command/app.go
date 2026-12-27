@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.opentelemetry.io/otel/metric"
@@ -19,7 +20,6 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/database"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/pace"
-	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine"
 	"github.com/prettysmartdev/botcore/server/internal/telemetry"
@@ -58,7 +58,8 @@ type App struct {
 	beside   *pace.Tasks        // what goes on beside the calls, but for the engine's
 	db       *database.Database // nil if the caller opened the store
 	metrics  *telemetry.Metrics
-	unwatch  func() // stops reading db for the metrics
+	unwatch  func() // stops reading db and outdated for the metrics
+	outdated atomic.Bool
 }
 
 // AppOptions adjust an App. They are for drivers and tests.
@@ -132,9 +133,17 @@ func NewApp(st store.Store, cfg config.Config, o AppOptions) (*App, error) {
 		return nil, err
 	}
 	in := &bridges{cmds: cmds, all: o.Bridges, ids: ids, retry: tuning.BridgeRetry, log: o.Logger}
+	app := &App{Commands: cmds, Access: access, eng: eng, bridges: in, log: o.Logger, beside: beside, metrics: metrics}
+	if app.unwatch, err = metrics.ObserveSchema(app.outdated.Load); err != nil {
+		return nil, err
+	}
 	made = true
-	return &App{Commands: cmds, Access: access, eng: eng, bridges: in, log: o.Logger, beside: beside, metrics: metrics, unwatch: func() {}}, nil
+	return app, nil
 }
+
+// Retire says that a newer botcore has migrated the database. It only shows in the
+// metrics: the caller stops what works here.
+func (a *App) Retire() { a.outdated.Store(true) }
 
 // OpenApp opens the configured database and connects an App to it. It
 // refuses a schema version it doesn't know. The caller closes the App.
@@ -163,7 +172,9 @@ func OpenApp(ctx context.Context, cfg config.Config, o AppOptions) (*App, error)
 		_ = db.Close()
 		return nil, err
 	}
-	app.unwatch, app.db = unwatch, db
+	schema := app.unwatch
+	app.unwatch = func() { schema(); unwatch() }
+	app.db = db
 	if _, err := app.Commands.install.get(ctx); err != nil {
 		_ = app.Close()
 		return nil, fmt.Errorf("read the key of the installation: %w", err)
@@ -178,7 +189,7 @@ func openDatabase(ctx context.Context, cfg config.Config) (*database.Database, e
 	if err := checkDatabase(cfg); err != nil {
 		return nil, err
 	}
-	db, err := database.Open(ctx, cfg.DatabaseURL, database.Options{IdleTimeout: cfg.DBIdleTimeout, LockTimeout: cfg.DBLockTimeout})
+	db, err := database.Open(ctx, cfg.DatabaseURL, database.Options{IdleTimeout: cfg.DBIdleTimeout, LockTimeout: cfg.DBLockTimeout, PoolSize: cfg.DBPoolSize})
 	return db, withFix(err)
 }
 
@@ -267,22 +278,11 @@ func checkDatabase(cfg config.Config) error {
 // Migrate brings botcore's own tables to this version, and says to out what it
 // did.
 func Migrate(ctx context.Context, cfg config.Config, out io.Writer) error {
-	if err := checkDatabase(cfg); err != nil {
-		return err
+	s, err := MigrateSchema(ctx, cfg, false)
+	if err == nil {
+		fmt.Fprintln(out, s)
 	}
-	applied, err := database.Migrate(ctx, cfg.DatabaseURL)
-	if err != nil {
-		return withFix(err)
-	}
-	switch n := len(applied); n {
-	case 0:
-		fmt.Fprintf(out, "nothing to do: the schema was already at version %d\n", schema.Version)
-	case 1:
-		fmt.Fprintf(out, "applied version %d; the schema is now at version %d\n", applied[0], schema.Version)
-	default:
-		fmt.Fprintf(out, "applied versions %d to %d; the schema is now at version %d\n", applied[0], applied[n-1], schema.Version)
-	}
-	return nil
+	return err
 }
 
 // RaiseGeneration makes every cursor that readers have an old one. It works on
@@ -335,7 +335,9 @@ type CLIOption struct {
 // Catalogue is the single source of CLI commands and their help.
 func Catalogue() []CLICommand {
 	return []CLICommand{
-		{Name: "serve", Flags: true, Help: "run an instance"},
+		{Name: "serve", Flags: true, Help: "run an instance", Options: []CLIOption{
+			{"wait", "DURATION", "if the database can't be reached at the start, try again every second for this long, such as 30s; by default not at all"},
+		}},
 		{Name: "dev", NoDatabase: true, Help: "run a botcore for the project in this directory, with everything it needs", Options: []CLIOption{
 			{"dir", "DIR", "where the database and the settings for runners and clients go; by default " + config.DevDir + " in this directory"},
 			{"port", "PORT", "the port to listen on; by default the one that the project had last, or else a free one from " + strconv.Itoa(firstPort) + " to " + strconv.Itoa(firstPort+portsOf-1)},
@@ -364,13 +366,22 @@ func Catalogue() []CLICommand {
 		{Name: "version", NoDatabase: true, Help: "print the version, the commit, and the versions of the schema and of the protocol", Options: []CLIOption{
 			{"json", "", "print them as JSON"},
 		}},
-		{Name: "migrate", Help: "bring botcore's own tables to this version"},
-		{Name: "token", Group: true, Help: "create, list and revoke service, runner and admin tokens"},
+		{Name: "migrate", Help: "bring botcore's own tables to this version", Options: []CLIOption{
+			{"check", "", "change nothing, and only say whether there is something to do: exit code 0 if not, 3 if so, 4 if the database is newer than this botcore, 5 if it can't be reached"},
+			{"only-new", "", "migrate only a database without botcore's tables, and refuse one with older ones, on which instances may still work, with exit code 3"},
+			{"wait", "DURATION", "while the database can't be reached, try again every second for this long, such as 30s; by default not at all"},
+			{"json", "", "print the result as JSON"},
+			{"output", "FILE", "also write the result as one line of JSON to this file, such as the termination log of a container"},
+		}},
+		{Name: "token", Group: true, Help: "create, add, list and revoke service, runner and admin tokens"},
 		{Name: "token create", Takes: "service --scope TENANT[/TIER...] --verbs read,write,decide | " +
 			"runner --runtime NAME... --tenant NAME... [--spawn NAME...] | admin  [--name TEXT] [--json]",
 			Help: "create a token and print it, once; --runtime, --tenant and --spawn can be repeated, and --spawn names other runtimes that the runner's turns may start children on"},
+		{Name: "token add", Takes: "service|runner|admin --id ID --sha256 HEX [the flags of token create for its kind] [--wait DURATION] [--json] [--output FILE]",
+			Help: "store a token that was made elsewhere, by its id and the SHA-256 of the whole token; a repeat changes nothing, exit code 3 says that the id has another token, and 4 that it was revoked; --wait is that of migrate"},
 		{Name: "token list", Takes: "[--json]", Help: "list the tokens, also the revoked ones"},
-		{Name: "token revoke", Takes: "ID [--json]", Help: "end a token; every instance refuses it within 5 seconds"},
+		{Name: "token revoke", Takes: "ID [--if-exists] [--wait DURATION] [--json] [--output FILE]",
+			Help: "end a token; every instance refuses it within 5 seconds; with --if-exists it is no failure if there is none, and --wait is that of migrate"},
 		{Name: "tenants", Takes: "[ID...] [--json]", Help: "list the tenants with their identifiers in the metrics, or those behind the given ones"},
 		{Name: "runtimes", Takes: "[ID...] [--json]", Help: "list the runtimes with their identifiers in the metrics, or those behind the given ones"},
 		{Name: "generation", Group: true, Help: "the store generation, which tells live readers whether their place still counts"},

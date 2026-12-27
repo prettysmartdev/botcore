@@ -1,0 +1,107 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $name := include "botcore.fullname" . }}
+{{- $p := .Values.networkPolicy }}
+{{- if not .Values.operator.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "botcore.labels" (list . "server") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "botcore.selector" (list . "server") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - port: api
+          protocol: TCP
+      {{- with $p.clients }}
+      from:
+        - podSelector:
+            matchLabels:
+              {{- include "botcore.selector" (list $ "runner") | nindent 14 }}
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    - ports:
+        - port: ops
+          protocol: TCP
+      {{- with $p.monitoring }}
+      from:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+{{- end }}
+# What the instances and the migration may connect to.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-egress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "botcore.labels" (list . "server") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: botcore
+      app.kubernetes.io/instance: {{ $name }}
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values: [server, migrate]
+  policyTypes: [Egress]
+  egress:
+    {{- include "botcore.dnsEgress" . | nindent 4 }}
+    {{- include "botcore.databaseEgress" . | nindent 4 }}
+    {{- if .Values.pooler.enabled }}
+    - ports:
+        - port: 6432
+          protocol: TCP
+      to:
+        - podSelector:
+            matchLabels:
+              {{- include "botcore.selector" (list . "pooler") | nindent 14 }}
+    {{- end }}
+    {{- with .Values.telemetry.endpoint }}
+    {{- $url := urlParse . }}
+    # The collector of telemetry.endpoint.
+    - ports:
+        - port: {{ regexFind "[0-9]+$" (regexFind ":[0-9]+$" $url.host) | default (ternary "443" "80" (eq $url.scheme "https")) }}
+          protocol: TCP
+    {{- end }}
+    {{- with $p.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- if and (not .Values.operator.enabled) $p.runners.enabled }}
+---
+# For runners that somebody runs beside botcore. They dial out, so nobody has to reach
+# them.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-runners
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "botcore.labels" (list . "runner") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "botcore.selector" (list . "runner") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    {{- include "botcore.dnsEgress" . | nindent 4 }}
+    - ports:
+        - port: api
+          protocol: TCP
+      to:
+        - podSelector:
+            matchLabels:
+              {{- include "botcore.selector" (list . "server") | nindent 14 }}
+    {{- with $p.runners.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}
+{{- end }}

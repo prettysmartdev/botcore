@@ -14,8 +14,13 @@ func TestDepthsPlans(t *testing.T) {
 	for query, indexes := range map[string][]string{
 		unfinishedQuery: {"turns_tenant"},
 		waitingQuery:    {"threads_runnable", "threads_engine"},
+		loadQuery:       {"threads_runnable", "threads_engine"},
 	} {
-		args, err := bind(&s.clock, query, []any{10})
+		values := []any{10}
+		if query == loadQuery {
+			values = []any{10, 10}
+		}
+		args, err := bind(&s.clock, query, values)
 		if err != nil {
 			t.Fatal(err)
 		}

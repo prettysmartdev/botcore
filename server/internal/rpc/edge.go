@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
 	"github.com/prettysmartdev/botcore/server/internal/command"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/telemetry"
@@ -45,6 +46,7 @@ func (e *edge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		e.refuse(w, r, b, cerr)
 		return
 	}
+	e.access.Called(r.Context(), r.URL.Path == botcorev1connect.RuntimeServiceWorkProcedure || r.URL.Path == botcorev1connect.ClientServiceSubscribeProcedure)
 	// The handler's request is a copy. Go 1.26's net/http looks at the body of
 	// its own one to tell how much of it is left, and can't with another in there:
 	// it would wait for the rest before it answers, and keep the connection after.

@@ -171,6 +171,16 @@ func TestOperationsAnnounce(t *testing.T) {
 	does("AcceptTurn", "stored", accept)
 	does("Cancel of a running turn", "work cancelled", func() *Error { return c.Cancel(ctx, id, model.CancelTarget{Thread: thread}) })
 
+	// The turn is there for another runner at once, whether its attempt counts or not.
+	does("CreateThread", "", create)
+	does("Submit", "work", submit)
+	offer()
+	does("AcceptTurn", "stored", accept)
+	does("GiveUp", "work freed", func() *Error { _, e := c.GiveUp(ctx, id, l, nil, head); return e })
+	offer()
+	does("AcceptTurn", "stored", accept)
+	does("SaveRefs with release during a turn", "work freed", func() *Error { _, e := c.SaveRefs(ctx, id, l, nil, true, ""); return e })
+
 	// An app that submits with its own transaction commits after the call, so all
 	// that others can hear of is the move from the inbox.
 	does("CreateThread", "", create)

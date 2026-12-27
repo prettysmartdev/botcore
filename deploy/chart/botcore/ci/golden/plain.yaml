@@ -1,0 +1,479 @@
+---
+# Source: botcore/templates/networkpolicy.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: botcore
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: botcore
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: botcore
+      app.kubernetes.io/instance: botcore
+      app.kubernetes.io/component: server
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - port: api
+          protocol: TCP
+    - ports:
+        - port: ops
+          protocol: TCP
+      from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+
+---
+# Source: botcore/templates/networkpolicy.yaml
+# What the instances and the migration may connect to.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: botcore-egress
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: botcore
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: botcore
+      app.kubernetes.io/instance: botcore
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values: [server, migrate]
+  policyTypes: [Egress]
+  egress:
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    - ports:
+        - port: 5432
+          protocol: TCP
+
+---
+# Source: botcore/templates/networkpolicy.yaml
+# For runners that somebody runs beside botcore. They dial out, so nobody has to reach
+# them.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: botcore-runners
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: botcore
+    app.kubernetes.io/component: runner
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: botcore
+      app.kubernetes.io/instance: botcore
+      app.kubernetes.io/component: runner
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    - ports:
+        - port: api
+          protocol: TCP
+      to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: botcore
+              app.kubernetes.io/instance: botcore
+              app.kubernetes.io/component: server
+
+---
+# Source: botcore/templates/poddisruptionbudget.yaml
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: botcore
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: botcore
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+spec:
+  maxUnavailable: 1
+  # A pod that isn't ready does no work, so it mustn't hold up the drain of a node. That
+  # matters while the database is away, when none is.
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: botcore
+      app.kubernetes.io/instance: botcore
+      app.kubernetes.io/component: server
+
+---
+# Source: botcore/templates/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: botcore
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: botcore
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+# botcore never talks to the cluster's API.
+automountServiceAccountToken: false
+
+---
+# Source: botcore/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: botcore
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: botcore
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: botcore
+    app.kubernetes.io/component: server
+  # The port "ops" isn't here, because /metrics needs no token. The kubelet and
+  # Prometheus go to the pods.
+  ports:
+    - name: api
+      port: 8080
+      targetPort: api
+      protocol: TCP
+      # So that a gateway speaks HTTP/2 to the pods, which has room for many streams on
+      # one connection.
+      appProtocol: kubernetes.io/h2c
+
+---
+# Source: botcore/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: botcore
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: botcore
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+spec:
+  minReadySeconds: 25
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: botcore
+      app.kubernetes.io/instance: botcore
+      app.kubernetes.io/component: server
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: botcore
+        app.kubernetes.io/instance: botcore
+        app.kubernetes.io/component: server
+        app.kubernetes.io/part-of: botcore
+    spec:
+      serviceAccountName: botcore
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: botcore
+          image: "ghcr.io/prettysmartdev/botcore:0.0.0-dev"
+          imagePullPolicy: IfNotPresent
+          args: [serve, --wait, 30s]
+          env:
+            - name: BOTCORE_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: botcore-database
+                  key: url
+            - name: BOTCORE_DB_POOL_SIZE
+              value: "8"
+            - name: BOTCORE_BUS
+              value: postgres
+            - name: BOTCORE_LISTEN
+              value: ":8080"
+            - name: BOTCORE_OPS_LISTEN
+              value: ":9090"
+            - name: BOTCORE_DRAIN_DELAY
+              value: 10s
+            - name: BOTCORE_STOP_TIMEOUT
+              value: 15s
+            - name: BOTCORE_METRICS_TENANT_LABELS
+              value: "true"
+          ports:
+            - name: api
+              containerPort: 8080
+              protocol: TCP
+            - name: ops
+              containerPort: 9090
+              protocol: TCP
+          # botcore opens its ports once it has reached the database. It waits 30 seconds for
+          # that. After them the process ends with an error and is started again.
+          startupProbe:
+            httpGet:
+              path: /livez
+              port: ops
+            periodSeconds: 2
+            timeoutSeconds: 3
+            failureThreshold: 30
+          # Never /readyz: it says no while the database is away, and a restart doesn't
+          # help with that.
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: ops
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: ops
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 2
+          resources:
+            limits:
+              memory: 512Mi
+            requests:
+              cpu: 250m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          terminationMessagePolicy: FallbackToLogsOnError
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: botcore
+              app.kubernetes.io/instance: botcore
+              app.kubernetes.io/component: server
+          # Only the pods of the same version count, so that they are spread after a
+          # rolling update too.
+          matchLabelKeys: [pod-template-hash]
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: botcore
+              app.kubernetes.io/instance: botcore
+              app.kubernetes.io/component: server
+          # Only the pods of the same version count, so that they are spread after a
+          # rolling update too.
+          matchLabelKeys: [pod-template-hash]
+      
+
+---
+# Source: botcore/templates/horizontalpodautoscaler.yaml
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: botcore
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: botcore
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: botcore
+  minReplicas: 2
+  maxReplicas: 4
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+---
+# Source: botcore/templates/migration.yaml
+# The policies of the release aren't there yet when it is installed. In a namespace that
+# denies everything by default, the migration would get nowhere without this one.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: botcore-migrate
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: botcore
+    app.kubernetes.io/component: migrate
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-5"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: botcore
+      app.kubernetes.io/instance: botcore
+      app.kubernetes.io/component: migrate
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    - ports:
+        - port: 5432
+          protocol: TCP
+
+---
+# Source: botcore/templates/migration.yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: botcore-migrate
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: botcore
+    app.kubernetes.io/component: migrate
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "0"
+    # One that failed stays, with its log, until the next try or for
+    # migration.ttlSecondsAfterFinished.
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 1800
+  ttlSecondsAfterFinished: 86400
+  # Another try doesn't help if a setting is wrong (2), the tables are older and mustn't be
+  # changed (3), or are newer (4) or older than any that can be migrated (6).
+  podFailurePolicy:
+    rules:
+      - action: FailJob
+        onExitCodes:
+          containerName: migrate
+          operator: In
+          values: [2, 3, 4, 6]
+      - action: Ignore
+        onPodConditions:
+          - type: DisruptionTarget
+            status: "True"
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: botcore
+        app.kubernetes.io/instance: botcore
+        app.kubernetes.io/component: migrate
+        app.kubernetes.io/part-of: botcore
+    spec:
+      restartPolicy: Never
+      # Not the release's own, which isn't there yet when it is installed.
+      serviceAccountName: default
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: "ghcr.io/prettysmartdev/botcore:0.0.0-dev"
+          imagePullPolicy: IfNotPresent
+          args: ["migrate", "--only-new", "--wait", "60s", "--output", "/dev/termination-log"]
+          env:
+            # Never through the pooler: a migration can take longer than one lets it.
+            - name: BOTCORE_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: botcore-database
+                  key: url
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          terminationMessagePolicy: FallbackToLogsOnError
+      
+

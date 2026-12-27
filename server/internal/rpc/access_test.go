@@ -3,6 +3,8 @@ package rpc_test
 import (
 	"bytes"
 	"context"
+	"io"
+	"log"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -222,5 +224,52 @@ func TestWrongTokensOverTheWire(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "from=10.0.0.1") {
 		t.Errorf("the log doesn't have the address:\n%s", &out)
+	}
+}
+
+// A mistake that panics in a call is an internal error for its caller, over each version of
+// HTTP. A call that is only cut off would be repeated without end.
+func TestPanicIsAnInternalError(t *testing.T) {
+	db := dbtest.Open(t)
+	cfg, _, err := config.Resolve(nil, func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Token = token
+	var out bytes.Buffer
+	app, err := command.NewApp(db.Store, cfg, command.AppOptions{Logger: slog.New(slog.NewTextHandler(&out, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	for _, two := range []bool{false, true} {
+		// Without the operations, every call that is let in panics.
+		srv := httptest.NewUnstartedServer(rpc.NewHandler(nil, app.Access, rpc.Options{}))
+		srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+		srv.EnableHTTP2 = two
+		srv.StartTLS()
+		auth := with(http.Header{"Authorization": {"Bearer " + token}})
+		runtime := botcorev1connect.NewRuntimeServiceClient(srv.Client(), srv.URL, auth)
+		_, err := runtime.EndTurn(t.Context(), connect.NewRequest(&botcorev1.EndTurnRequest{Lease: &botcorev1.Lease{ThreadId: "th", Epoch: 1, RunnerId: "r"},
+			TurnId: "u", Status: botcorev1.TurnStatus_TURN_STATUS_DONE}))
+		if got := errorCode(t, err); got != botcorev1.ErrorCode_ERROR_CODE_INTERNAL {
+			t.Errorf("EndTurn with HTTP/2 %v: %v; want an internal error", two, err)
+		}
+		req := connect.NewRequest(&botcorev1.SubscribeRequest{})
+		req.Header().Set("Authorization", "Bearer "+token)
+		stream, err := botcorev1connect.NewClientServiceClient(srv.Client(), srv.URL, auth).Subscribe(t.Context(), req)
+		if err == nil {
+			for stream.Receive() {
+			}
+			err = stream.Err()
+			stream.Close()
+		}
+		if got := errorCode(t, err); got != botcorev1.ErrorCode_ERROR_CODE_INTERNAL {
+			t.Errorf("Subscribe with HTTP/2 %v: %v; want an internal error", two, err)
+		}
+		srv.Close()
+	}
+	if log := out.String(); strings.Count(log, "a mistake in botcore was caught") != 4 || !strings.Contains(log, "/EndTurn") || !strings.Contains(log, "runtime.go") {
+		t.Errorf("the log doesn't say where the four calls failed: %s", log)
 	}
 }

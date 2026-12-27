@@ -37,11 +37,9 @@ func (n notifier) connect(ctx context.Context, suffix string) (conn *pgx.Conn, c
 	if conn, err = pgx.ConnectConfig(ctx, cfg); err != nil {
 		return nil, "", err
 	}
-	// A message that a crash loses is as good as one that was lost on its way,
-	// so the sender needn't wait for the disk.
 	err = conn.QueryRow(ctx, `WITH c AS (SELECT 'botcore_' || md5(current_schema()) AS channel)
-		SELECT channel, set_config('application_name', channel || $1, false), set_config('synchronous_commit', 'off', false)
-		FROM c`, suffix).Scan(&channel, nil, nil)
+		SELECT channel, set_config('application_name', channel || $1, false)
+		FROM c`, suffix).Scan(&channel, nil)
 	if err != nil {
 		_ = conn.Close(context.WithoutCancel(ctx))
 		return nil, "", err
@@ -103,8 +101,13 @@ type sender struct {
 
 // Send implements store.Sender. One statement is one transaction, and Postgres
 // lets transactions that notify commit one at a time in the whole cluster.
+//
+// A message that a crash loses is as good as one that was lost on its way, so it
+// doesn't wait for the disk. That is set for this transaction and never for the
+// session: a pooler in front of Postgres gives the session to other transactions
+// too, and those of botcore that store something must wait.
 func (s *sender) Send(ctx context.Context, payload string) error {
-	_, err := s.conn.Exec(ctx, `SELECT pg_notify($1, $2)`, s.channel, payload)
+	_, err := s.conn.Exec(ctx, `SELECT set_config('synchronous_commit', 'off', true), pg_notify($1, $2)`, s.channel, payload)
 	return dbErr(ctx, err)
 }
 

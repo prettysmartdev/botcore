@@ -105,6 +105,81 @@ func testDepthsOfManyTenants(t *suite) {
 	t.about(d.Ready[0].Waited, 5*time.Hour)
 }
 
+// Every runtime that a token or a connected runner names has its load, also if there
+// is none. A client can make up others, so those have no name.
+func testDepthsOfRuntimes(t *suite) {
+	load := func() map[string]store.RuntimeLoad {
+		out := map[string]store.RuntimeLoad{}
+		for _, l := range t.depths(0).Runtimes {
+			if _, twice := out[l.Runtime]; twice {
+				t.Errorf("%q is there twice", l.Runtime)
+			}
+			out[l.Runtime] = l
+		}
+		return out
+	}
+	t.equal(len(load()), 0)
+	token := func(id string, runtimes ...string) {
+		t.Helper()
+		_, err := t.s.CreateToken(t.ctx, model.Token{ID: id, Kind: model.TokenRunner, Name: id, Hash: id, Serves: model.Serves{Runtimes: runtimes, Tenants: []string{"acme"}}})
+		t.ok(err)
+	}
+	token("one", "busy", "bored")
+	token("two", "bored", "gone")
+	token("old", "revoked")
+	_, err := t.s.RevokeToken(t.ctx, "old")
+	t.ok(err)
+	t.ok(t.s.PutRunners(t.ctx, []store.RunnerSeen{
+		{ConnectedRunner: model.ConnectedRunner{Owner: "w", Conn: "1", Runtimes: []model.OfferedRuntime{{Name: "busy"}, {Name: "offered"}}}},
+		{ConnectedRunner: model.ConnectedRunner{Owner: "dead", Conn: "2", Runtimes: []model.OfferedRuntime{{Name: "left"}}}}}))
+	t.db.Exec(t, `UPDATE runners SET seen_at = $1 WHERE owner = 'dead'`, t.db.Time(time.Now().Add(-time.Hour)))
+	t.equal(load(), map[string]store.RuntimeLoad{"busy": {Runtime: "busy"}, "bored": {Runtime: "bored"}, "gone": {Runtime: "gone"}, "offered": {Runtime: "offered"}})
+
+	runs := func(thread, runtime string) {
+		t.db.Exec(t, `UPDATE threads SET runtime = $1 WHERE id = $2`, runtime, thread)
+	}
+	ready := func(runtime string, since time.Duration) {
+		thread := t.thread("acme")
+		t.submit(thread)
+		t.submit(thread) // the same slot does both
+		runs(thread, runtime)
+		t.db.Exec(t, `UPDATE threads SET ready_at = $1 WHERE id = $2`, t.db.Time(time.Now().Add(-since)), thread)
+	}
+	ready("busy", time.Hour)
+	ready("busy", 2*time.Hour)
+	ready("busy", -time.Hour) // later
+	ready("made-up", 3*time.Hour)
+	ready("made-up-too", time.Hour)
+	ready("revoked", time.Hour)
+	running, _ := t.running("acme", "w1")
+	runs(running.Thread, "busy")
+	lost, _ := t.running("acme", "w2")
+	runs(lost.Thread, "gone")
+	t.db.Exec(t, `UPDATE threads SET lease_until = $1, ready_at = $2 WHERE id = $3`, t.db.Time(time.Now().Add(-time.Hour)), t.db.Time(time.Now().Add(-9*time.Hour)), lost.Thread)
+
+	got := load()
+	for name, want := range map[string]store.RuntimeLoad{
+		"busy": {Ready: 2, Oldest: 2 * time.Hour, Running: 1}, "bored": {}, "offered": {},
+		"gone": {Ready: 1, Oldest: time.Hour}, "": {Ready: 3, Oldest: 3 * time.Hour}} {
+		t.equal([]int{got[name].Ready, got[name].Running}, []int{want.Ready, want.Running})
+		t.about(got[name].Oldest, want.Oldest)
+	}
+	t.equal(len(got), 5)
+
+	// Too many have no name, and those that only a runner names come last.
+	many := make([]string, store.DepthsRuntimes)
+	for i := range many {
+		many[i] = fmt.Sprintf("a%03d", i)
+	}
+	token("many", many...)
+	got = load()
+	t.equal(len(got), store.DepthsRuntimes+1)
+	t.equal([]int{got[""].Ready, got[""].Running}, []int{6, 1})
+	if _, named := got["offered"]; named {
+		t.Error("a runtime without a token has taken the place of one with a token")
+	}
+}
+
 // A turn that lost its runner waits since its lease ran out, and not since it was
 // submitted.
 func testDepthsOfWhatIsLost(t *suite) {

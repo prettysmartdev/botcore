@@ -41,7 +41,12 @@ func NewHandler(cmds *command.Commands, access *command.Access, o Options) http.
 		o.Stopping = context.Background()
 	}
 	limits := access.Limits()
-	opts := connect.WithHandlerOptions(connect.WithInterceptors(limiter{limits}), unpacking(limits.Request))
+	// net/http would only cut the call off. Its caller would take that for a lost
+	// connection, and repeat what fails each time without end.
+	caught := connect.WithRecover(func(ctx context.Context, s connect.Spec, _ http.Header, p any) error {
+		return toConnect(access.Caught(ctx, s.Procedure, p))
+	})
+	opts := connect.WithHandlerOptions(caught, connect.WithInterceptors(limiter{limits}), unpacking(limits.Request))
 	mux := http.NewServeMux()
 	serve := func(path string, h http.Handler) {
 		mux.Handle(path, &edge{next: h, access: access, limits: limits, errs: connect.NewErrorWriter()})

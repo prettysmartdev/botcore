@@ -169,6 +169,10 @@ func errorFrom(ctx context.Context, log *slog.Logger, op string, err error) *Err
 		return &Error{Code: CodeUnavailable, Message: "the call was cut short"}
 	default:
 		log.ErrorContext(ctx, "internal error", "op", op, "err", err)
-		return &Error{Code: CodeInternal, Message: "botcore failed; the detail is in its log"}
+		return internalError()
 	}
+}
+
+func internalError() *Error {
+	return &Error{Code: CodeInternal, Message: "botcore failed; the detail is in its log"}
 }

@@ -6,7 +6,9 @@ use (
 	./awman
 	./conformance
 	./conformance/runners/go
+	./e2e
 	./example
+	./operator
 	./proto
 	./sdk
 	./server

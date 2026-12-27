@@ -1,0 +1,26 @@
+# With a managed Postgres, such as Amazon RDS, Cloud SQL or Azure Database. Make two
+# Secrets first. The second is the provider's certificate authority; leave caSecret out
+# if a public authority has signed the server's certificate.
+#
+#   kubectl -n botcore create secret generic botcore-database \
+#     --from-literal=url='postgres://botcore:PASSWORD@db.example.com:5432/botcore?sslmode=verify-full'
+#   kubectl -n botcore create secret generic botcore-database-ca --from-file=ca.crt=global-bundle.pem
+database:
+  existingSecret:
+    name: botcore-database
+    key: url
+  caSecret:
+    name: botcore-database-ca
+    key: ca.crt
+  # What "SHOW max_connections" says, and what others of it need.
+  maxConnections: 200
+  reservedConnections: 20
+autoscaling:
+  minReplicas: 3
+  maxReplicas: 8
+networkPolicy:
+  # The addresses of the database. A NetworkPolicy knows addresses and no names. Leave it
+  # out if they can change.
+  database:
+    - ipBlock:
+        cidr: 10.20.0.0/16

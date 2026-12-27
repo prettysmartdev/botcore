@@ -410,7 +410,7 @@ func testUpgrade(t *testing.T, db *dbtest.DB) {
 	}
 	undo := []string{undoNames(db), `DROP TABLE known_names`, `DROP TABLE known_runtimes`, `DROP TABLE runners`, `DROP TABLE installation`, `DROP INDEX threads_runtime`, `DROP INDEX threads_scope`,
 		`CREATE INDEX threads_scope ON threads (scope)`, `ALTER TABLE inbox DROP COLUMN trace_context`, `ALTER TABLE turns DROP COLUMN trace_context`,
-		`ALTER TABLE signals DROP COLUMN trace_context`, `DELETE FROM botcore_schema WHERE version > 100`}
+		`ALTER TABLE signals DROP COLUMN trace_context`, `ALTER TABLE turns DROP COLUMN handbacks`, `ALTER TABLE turns DROP COLUMN ran`, `DELETE FROM botcore_schema WHERE version > 100`}
 	if db.Pool() != nil {
 		undo = append(undo, `DROP INDEX turns_status`)
 	}

@@ -172,12 +172,17 @@ func New(ctx context.Context, o Options) (*Server, error) {
 
 // Run does botcore's work until ctx ends: it gives turns to runners, notices
 // lost ones and serves the bridges. Then it stops as "botcore serve" does: it
-// refuses new calls, ends the streams, gives the other calls that are open 3
-// seconds to finish, waits for the bridges and closes the database. It can be
-// called once.
+// goes on for BOTCORE_DRAIN_DELAY while Readyz already says no, refuses new calls,
+// ends the streams, gives the other calls that are open 3 seconds to finish, waits
+// for the bridges and closes the database. It can be called once.
 //
 // The error is nil if ctx ended and nothing failed. A bridge or a queue has to
-// return when its context ends, or Run doesn't.
+// return when its context ends. If one doesn't, or if the database hangs, Run returns
+// after BOTCORE_STOP_TIMEOUT all the same, and the database closes when they have
+// ended.
+//
+// If a newer botcore migrates the database, this one stops working, refuses every call
+// and says so at Readyz. Run goes on until ctx ends.
 //
 // Stop the runners in this process before ctx ends. Otherwise they can't give
 // their threads up or store what they pause, and those threads wait until

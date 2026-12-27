@@ -30,6 +30,7 @@ type config struct {
 	RunnerID   string `json:"runner_id"`
 	MaxTurns   int    `json:"max_turns"`
 	IdleMS     int    `json:"idle_ms"`
+	FinishMS   int    `json:"finish_ms"`
 	Runtimes   []spec `json:"runtimes"`
 	telemetry.Config
 }
@@ -94,7 +95,8 @@ func run(log *slog.Logger) error {
 	defer stop()
 	return runtime.Run(ctx, runtime.Config{
 		URL: cfg.BotcoreURL, Token: cfg.Token, RunnerID: cfg.RunnerID, Runtimes: runtimes,
-		MaxThreads: cfg.MaxTurns, IdleTimeout: time.Duration(cfg.IdleMS) * time.Millisecond, Logger: log,
+		MaxThreads: cfg.MaxTurns, IdleTimeout: time.Duration(cfg.IdleMS) * time.Millisecond,
+		FinishTimeout: time.Duration(cfg.FinishMS) * time.Millisecond, Logger: log,
 		TracerProvider: tracers, MeterProvider: meters,
 	})
 }

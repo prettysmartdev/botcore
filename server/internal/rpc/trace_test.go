@@ -85,11 +85,13 @@ func (e *exported) until(turn, line string) {
 	await.Until(e, fmt.Sprintf("the turn's span %q", line), func() bool { return slices.Contains(e.told(turn), line) })
 }
 
+// background are the spans of what an instance does for itself, each in a trace of its own.
+var background = []string{"inbox.move", "outbox.send", "sweep", "feed.read", "feed.catchup", "bus.wake"}
+
 // check looks at each span: all but the first of a turn are below that one, which can
 // be at another instance, and none says anything that it may not.
 func (e *exported) check(callers ...string) {
 	e.Helper()
-	background := []string{"inbox.move", "outbox.send", "sweep", "feed.read", "feed.catchup", "bus.wake"}
 	// None stays open, although the turns took a while.
 	open := func() (names []string) {
 		for _, r := range e.of {
@@ -459,8 +461,13 @@ func TestTraceThatIsNotSampled(t *testing.T) {
 	}
 	s.step(ctx, t, a, effect("s", botcorev1.Effect_EFFECT_PURE))
 	call(t, s.runtime.EndTurn, &botcorev1.EndTurnRequest{Lease: a.GetLease(), TurnId: a.GetTurn().GetId(), Status: botcorev1.TurnStatus_TURN_STATUS_DONE})
-	if got := e.all(); len(got) != 0 {
-		t.Errorf("%d spans, the first is %s", len(got), got[0].Name())
+	s.stop() // so that every span has ended
+	for _, span := range e.all() {
+		linked := slices.ContainsFunc(span.Links(), func(l sdktrace.Link) bool { return l.SpanContext.TraceID().String() == callersTrace })
+		if linked || span.SpanContext().TraceID().String() == callersTrace || attr(span, "botcore.turn.id") != "" || attr(span, "botcore.thread.id") != "" ||
+			!slices.Contains(background, span.Name()) {
+			t.Errorf("there is a span %s in the trace %s, for what is not sampled: %v", span.Name(), span.SpanContext().TraceID(), span.Attributes())
+		}
 	}
 }
 

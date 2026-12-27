@@ -73,7 +73,18 @@ func (s *Step) Interrupted() bool                   // the work may have broken 
 - The runner's settings have the same names and rules in every SDK. A setting that is 0 or missing has its default:
   - `MaxThreads` (`maxThreads`) is how many threads the runner holds at once, 10 by default. Threads that are idle count too, so it is a limit on slots, and with it on running turns. In the protocol it is the field `max_turns`. botcore counts, and the runner takes what it is offered.
   - `IdleTimeout` (`idleTimeout`) is how long an idle thread is held, 5 minutes by default. Below 0, it is given up as soon as it has no turn.
+  - `FinishTimeout` (`finishTimeout`) is how long running turns may go on after the runner was told to stop, 0 by default. Below 0 it is an error.
   - `PauseTimeout` (`pauseTimeout`) bounds a pause, and all of them together when the runner stops, 30 seconds by default. Below 0 it is an error.
+- A runner stops when the context of `Run` ends, or in TypeScript the `signal` of `run`. The program decides when that is, because the SDK installs no handlers for signals:
+  - Go: `ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)`.
+  - TypeScript: `process.once("SIGTERM", () => stop.abort())`, with an `AbortController` called `stop`.
+- This is what happens then:
+  1. The runner ends its stream, so it is offered no more turns. It accepts none and asks for none. One that it had accepted and not begun goes back, and that is no attempt either, within the limit below. Threads without a turn are paused and given up at once.
+  2. Running turns go on for `FinishTimeout`, and their leases are renewed. A turn that ends in this time ends as ever.
+  3. The others are told to stop: their context ends. Each has the time until `PauseTimeout` to return. Then its instance is paused, the refs are stored, and the thread is given up.
+  4. Another runner has such a turn at once, without waiting for a lease to run out. It goes on from the journal: steps that are done are not done again, and one that was cut off follows the rule of its effect, as after a crash. Being stopped, or given back before it began, is no attempt the first 10 times since the turn last parked, so a few restarts leave a turn its attempts. After that each of these counts, because a turn that makes its runner stop would never end.
+  5. `Run` returns without an error, and the program ends with 0.
+- So with the default of 0 a deploy is quick, and turns move. Set `FinishTimeout` for a runtime that can't replay, whose turns fail when they are stopped, and where `once` steps take long and an unknown outcome is a nuisance. The platform must not kill the process before `FinishTimeout` and `PauseTimeout` are over: in Kubernetes, `terminationGracePeriodSeconds` is their sum and 5 seconds more.
 - A URL of botcore that can't be one, for example `localhost:8080` without `http://`, is an error with the code `invalid` before anything is sent, and never one to try again. In Go, `client.New` has no error: `Client.Err` has it, `bff.New` returns it, and so does every call. The rule is the same in every language, also for odd ones that URL parsers don't agree on:
   - `http` or `https`, a host, and optionally a port up to 65535 and a path. A user and a password can come before the host.
   - The host is a name of ASCII letters, digits, `.`, `-` and `_`, or an IPv6 address in brackets without a zone. If the last part of a name is a number, it has to be a whole IPv4 address such as `127.0.0.1`.

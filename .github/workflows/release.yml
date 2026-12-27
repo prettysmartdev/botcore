@@ -1,6 +1,7 @@
 name: Release
 
-# A tag such as v0.1.0 publishes the binaries, the image and the npm packages.
+# A tag such as v0.1.0 publishes the binaries, the images, the Helm chart and the
+# npm packages.
 # aspec/devops/cicd.md has the steps before it, and what to do if a job fails.
 # Started by hand, it builds and tries all of that and publishes nothing.
 #
@@ -143,8 +144,60 @@ jobs:
           if-no-files-found: error
           overwrite: true # if all jobs are run again
 
+  # The same for the image of the Kubernetes operator.
+  build-operator-image:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      digest: ${{ steps.digest.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make image-builder
+      - run: make operator-image-archive operator-image-load test-operator-image
+      - id: digest
+        run: echo "digest=$(node tools/release/publish.mjs digest dist/operator-image.tar)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: operator-image
+          path: dist/operator-image.tar
+          if-no-files-found: error
+          overwrite: true # if all jobs are run again
+
+  # The Helm chart, which a script of this repository packs. Helm, with its checksums in
+  # go.sum, only tries it.
+  build-chart:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      digest: ${{ steps.digest.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 1.26.x
+          check-latest: true
+          cache: false # a release takes nothing from other runs
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - run: make chart-package
+      - id: digest
+        run: echo "digest=$(node tools/release/publish.mjs digest dist/chart)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chart
+          path: dist/chart
+          if-no-files-found: error
+          overwrite: true # if all jobs are run again
+
   publish-binaries:
-    needs: [build-binaries, try-packages, build-image]
+    needs: [build-binaries, try-packages, build-image, build-operator-image, build-chart]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -187,6 +240,60 @@ jobs:
       - run: node tools/release/publish.mjs image dist/image.tar
         env:
           DIGEST: ${{ needs.build-image.outputs.digest }}
+          GH_TOKEN: ${{ github.token }}
+
+  publish-operator-image:
+    needs: [build-operator-image, publish-binaries]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+      packages: write # the image
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: operator-image
+          path: dist
+      - run: echo "$GH_TOKEN" | skopeo login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: node tools/release/publish.mjs operator-image dist/operator-image.tar
+        env:
+          DIGEST: ${{ needs.build-operator-image.outputs.digest }}
+          GH_TOKEN: ${{ github.token }}
+
+  # After the images, which the chart names.
+  publish-chart:
+    needs: [build-chart, publish-image, publish-operator-image]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+      packages: write # the chart
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: chart
+          path: dist/chart
+      - name: Log in for skopeo, which asks what is there, and for helm, which pushes
+        run: |
+          echo "$GH_TOKEN" | skopeo login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          echo "$GH_TOKEN" | helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: node tools/release/publish.mjs chart dist/chart
+        env:
+          DIGEST: ${{ needs.build-chart.outputs.digest }}
           GH_TOKEN: ${{ github.token }}
 
   # The npm packages, with the checksums of the release that is public now.

@@ -3,11 +3,14 @@ package wire_test
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"connectrpc.com/connect"
@@ -160,5 +163,73 @@ func equal(t *testing.T, what string, got, want any) {
 	t.Helper()
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("%s:\n got %#v\nwant %#v", what, got, want)
+	}
+}
+
+// A proxy can end a stream with a reset, as Envoy does at the time limit of a route.
+// Over HTTP/2 that is RST_STREAM with a code such as INTERNAL_ERROR, which says nothing
+// about botcore. An internal error that botcore returns is something else.
+func TestSubscribeGoesOnAfterAReset(t *testing.T) {
+	reset := func(send func(string, int64)) error { panic(http.ErrAbortHandler) }
+	f := &feeds{script: []func(func(string, int64)) error{
+		reset, // before anything came
+		func(send func(string, int64)) error { send("1.1", 1); send("1.2", 2); return reset(send) },
+		reset,
+		func(send func(string, int64)) error { send("1.3", 3); return reset(send) },
+		func(send func(string, int64)) error {
+			send("1.4", 4)
+			return refuse(t, botcorev1.ErrorCode_ERROR_CODE_INTERNAL)
+		},
+	}}
+	_, h := botcorev1connect.NewClientServiceHandler(f)
+	var protocols []int
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		protocols = append(protocols, r.ProtoMajor)
+		h.ServeHTTP(w, r)
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+
+	var seqs []int64
+	err := wire.New(wire.Options{URL: srv.URL, HTTPClient: srv.Client()}).Subscribe(t.Context(), wire.Subscribe{Beginning: true}, func(u wire.Update) bool {
+		seqs = append(seqs, u.Event.Seq)
+		return true
+	})
+	if !errors.Is(err, core.ErrInternal) || wire.IsRetryable(err) {
+		t.Errorf("it ended with %v, want botcore's internal error", err)
+	}
+	equal(t, "events", seqs, []int64{1, 2, 3, 4})
+	equal(t, "the versions of HTTP", protocols, []int{2, 2, 2, 2, 2})
+	var cursors []string
+	for _, r := range f.asked {
+		cursors = append(cursors, r.GetCursor())
+	}
+	equal(t, "cursors", cursors, []string{"", "", "1.2", "1.2", "1.3"})
+}
+
+// lost fails every answer in the middle, in the way that it is told.
+type lost struct{ err error }
+
+func (l lost) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/connect+proto"}},
+		Body: io.NopCloser(io.MultiReader(strings.NewReader("\x00\x00"), iotest.ErrReader(l.err)))}, nil
+}
+
+// Whatever breaks the reading of an answer is the connection's fault: the texts are
+// those of Go's HTTP/2 client.
+func TestReadingAnAnswerFails(t *testing.T) {
+	for _, text := range []string{
+		"stream error: stream ID 1; INTERNAL_ERROR; received from peer",
+		"stream error: stream ID 1; PROTOCOL_ERROR; received from peer",
+		"stream error: stream ID 1; CANCEL; received from peer",
+		"stream error: stream ID 1; ENHANCE_YOUR_CALM; received from peer",
+		"http2: server sent GOAWAY and closed the connection; LastStreamID=1, ErrCode=NO_ERROR, debug=\"\"",
+		"http2: client connection lost",
+	} {
+		c := wire.New(wire.Options{URL: "http://botcore", HTTPClient: &http.Client{Transport: lost{errors.New(text)}}})
+		if err := c.Work(t.Context(), wire.Hello{}, wire.Notices{Opened: func() {}}); !wire.IsTransport(err) {
+			t.Errorf("%s: %v is no transport error", text, err)
+		}
 	}
 }
