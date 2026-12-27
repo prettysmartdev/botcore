@@ -1,0 +1,53 @@
+{
+  "items": [
+    {
+      "setup": {
+        "status": "failed",
+        "current_stage": "Failed: Base image: container backend error: docker: failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct and if the daemon is running: dial unix /var/run/docker.sock: connect: no such file or directory"
+      },
+      "id": "ses_35e833f6253b4d29bc660befc374421c",
+      "workdir": "/home/awman/.awman/api/sessions/ses_35e833f6253b4d29bc660befc374421c/app",
+      "created_at": "2026-12-25T19:16:39.739Z",
+      "status": "closed",
+      "closed_at": "2026-12-25T19:17:40.766Z",
+      "session_type": "remote",
+      "repo_url": "https://github.com/example/app",
+      "branch": "botcore/t1",
+      "base_ref": "main",
+      "push": true,
+      "labels": {
+        "botcore/thread": "t1"
+      },
+      "setup_status": "failed",
+      "setup_error": {
+        "message": "Base image: container backend error: docker: failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct and if the daemon is running: dial unix /var/run/docker.sock: connect: no such file or directory",
+        "stage": "ready"
+      }
+    },
+    {
+      "setup": {
+        "status": "failed",
+        "current_stage": "Failed: Base image: the project base image awman-awman:latest could not be built: could not verify image awman-awman:latest for this run (container backend error: unreadable image metadata for awman-awman:latest (Docker): invalid JSON); check that the container runtime is reachable and try again"
+      },
+      "id": "ses_148cf64f7d2f41d08f884b8b96e21f9e",
+      "workdir": "/home/awman/.awman/api/sessions/ses_148cf64f7d2f41d08f884b8b96e21f9e/app",
+      "created_at": "2026-12-25T19:17:45.736Z",
+      "status": "closed",
+      "closed_at": "2026-12-25T19:18:56.743Z",
+      "session_type": "remote",
+      "repo_url": "https://github.com/example/app",
+      "branch": "botcore/t2",
+      "base_ref": "main",
+      "push": false,
+      "labels": {
+        "botcore/thread": "t2"
+      },
+      "setup_status": "failed",
+      "setup_error": {
+        "message": "Base image: the project base image awman-awman:latest could not be built: could not verify image awman-awman:latest for this run (container backend error: unreadable image metadata for awman-awman:latest (Docker): invalid JSON); check that the container runtime is reachable and try again",
+        "stage": "ready"
+      }
+    }
+  ],
+  "next_cursor": null
+}

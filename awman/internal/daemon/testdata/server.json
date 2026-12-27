@@ -1,0 +1,13 @@
+{
+  "version": "0.15.3",
+  "protocol": {
+    "api": 1,
+    "frontend": 1
+  },
+  "pid": 12569,
+  "transport": {
+    "kind": "unix_socket",
+    "address": "/home/awman/.awman/data/daemon/api.sock"
+  },
+  "started_at": "2026-12-25T19:22:56.149538522Z"
+}

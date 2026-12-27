@@ -56,12 +56,29 @@ func TestConformanceTraces(t *testing.T) {
 		<-first.Dead()
 		b := w.start(s, "b", options{slots: 1})
 		c.awaitUpdate("all", "that the turn is parked", func(u updated) bool { return strings.Contains(string(u.Event), `"turn.parked"`) })
-		c.do("answer", op{"thread": th.id, "turn": turn, "key": "approve", "answer": secret("answer")})
-		w.until("the runner to say that it holds the child", func() bool {
-			return slices.ContainsFunc(d.telemetry.numbers(t, w.runtime("b")), func(n *counted) bool {
-				return strings.HasPrefix(n.metric, "botcore_sdk_threads_held ") && n.last == 1
+		// holds waits until the runner says that it holds so many threads, and no longer
+		// one whose park it has no answer to yet. If that one was offered again before the
+		// answer, its run would count as lost. The first number that comes may have been
+		// read before.
+		holds := func(want int64) {
+			held := func() counted {
+				for _, n := range d.telemetry.numbers(t, w.runtime("b")) {
+					if strings.HasPrefix(n.metric, "botcore_sdk_threads_held ") {
+						return *n
+					}
+				}
+				return counted{}
+			}
+			before := held().times
+			w.until(fmt.Sprintf("the runner to say that it holds %d threads", want), func() bool {
+				n := held()
+				return n.times >= before+2 && n.last == want
 			})
-		})
+		}
+		holds(0)
+		c.do("answer", op{"thread": th.id, "turn": turn, "key": "approve", "answer": secret("answer")})
+		w.awaitRun("", "work", 1)
+		holds(1) // the child
 		w.open("measured")
 		th.end(turn, "done")
 		th.released()
@@ -346,6 +363,7 @@ func (tr *traces) metrics(c *telemetry, spans []span) [][]string {
 			}
 			name, _, _ := strings.Cut(n.metric, " ")
 			most, last := int64(1), int64(1) // one slot, one thread at a time, and each connection broke once
+			over := int64(0)                 // how far above most it can be
 			switch name {
 			case "botcore_sdk_turns_total":
 				most = 0
@@ -355,11 +373,16 @@ func (tr *traces) metrics(c *telemetry, spans []span) [][]string {
 					}
 				}
 				last = most
-			case "botcore_sdk_threads_held", "botcore_sdk_threads_max":
+			case "botcore_sdk_threads_held":
+				// botcore can offer the next thread before the runner has the answer that
+				// frees the slot. The runner has both until then, and may say so.
+				last, over = 0, 1
+			case "botcore_sdk_threads_max":
 				last = 0
 			}
-			if n.last != last || n.most != most {
-				tr.t.Errorf("%s of %s with %v is %d at the end and was at most %d, want %d and %d", name, from, n.labels, n.last, n.most, last, most)
+			if n.last != last || n.most < most || n.most > most+over || n.least < 0 {
+				tr.t.Errorf("%s of %s with %v is %d at the end and was from %d to %d, want %d at the end, a highest of %d to %d, and none below 0",
+					name, from, n.labels, n.last, n.least, n.most, last, most, most+over)
 			}
 			rows[len(rows)-1] = append(rows[len(rows)-1], fmt.Sprintf("%s %s", n.metric, tr.named(n.labels)))
 		}

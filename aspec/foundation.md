@@ -76,6 +76,7 @@ Guidance:
 | `rust/` | The Rust SDK (planned) |
 | `bridges/` | One Go module each for `pgboss`, `dbos` and `river` (planned) |
 | `ax/` | The Google AX runtime and its in-sandbox server (planned) |
+| `awman/` | Go module: `botcore-awman`, the runner beside an awman daemon (in progress, #27) |
 | `conformance/` | The suite that drives each SDK as a separate process, on Postgres and on SQLite |
 | `example/` | A custom agent, a program that embeds botcore, and the failure tests |
 | `npm/cli/` | npm package `@botcore/cli`, which fetches and starts the binary |

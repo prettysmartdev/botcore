@@ -170,7 +170,9 @@ type counted struct {
 	from, scope string
 	metric      string // the name, the unit and everything else that is the same for all its numbers
 	labels      map[string]any
-	last, most  int64 // of all that were sent
+	// Of all that were sent. least is 0 if none was below that.
+	last, most, least int64
+	times             int // how often it was sent
 }
 
 // numbers returns the metrics that a runner or a client sent.
@@ -207,7 +209,8 @@ func (c *telemetry) numbers(t *testing.T, from string) (out []*counted) {
 						} else {
 							out = append(out, n)
 						}
-						n.last, n.most = p.GetAsInt(), max(n.most, p.GetAsInt())
+						n.last, n.most, n.least = p.GetAsInt(), max(n.most, p.GetAsInt()), min(n.least, p.GetAsInt())
+						n.times++
 					}
 					if len(m.GetSum().GetDataPoints()) == 0 {
 						out = append(out, &counted{from: from, metric: what + " without numbers"})
