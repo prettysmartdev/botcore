@@ -410,3 +410,43 @@ func TestKillJournaledTurn(t *testing.T) {
 		t.Logf("cut off: %q", s.goesOn(tn))
 	})
 }
+
+// A runner that is told to stop doesn't wait for a step that is on its way to
+// botcore. If that arrives after the runner has given the thread up, with a newer
+// snapshot in its refs, it must not bring the older one back.
+func TestAStepArrivesAfterTheRunnerHasStopped(t *testing.T) {
+	t.Parallel()
+	s := newJournaled(t)
+	h := s.addHost()
+	began, arrived, taken, stopped := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
+	// Both calls begin, and only then the first one ends. The other one changes
+	// the files while the step of the first one is on its way.
+	s.ledger.on("mark", "ran one-0", func() { <-began })
+	s.ledger.on("mark", "began one-a", func() { close(began); <-arrived })
+	s.ledger.on("mark", "stored one-a", func() { close(taken) })
+	h.botcore.on(arrives, commit+"one-0", func(*http.Request) bool {
+		close(arrived)
+		<-stopped
+		return true
+	})
+	late := make(chan struct{})
+	h.botcore.on(answered, commit+"one-0", func(*http.Request) bool { close(late); return true })
+	tn := s.submit(s.newThread(), asks("one", "act:0 write:a", "act:1"))
+	s.recv("the second call", taken)
+	h.rest()
+	id, files := s.ref(tn.thread)
+	if !strings.Contains(files, `"one-0"`) || !strings.Contains(files, `"one-a"`) {
+		t.Errorf("the runner left the files %s", files)
+	}
+	close(stopped)
+	s.recv("the late step", late)
+	s.wantRef(tn.thread, id)
+	if got := s.steps(tn)["one-0"]; got == "done" {
+		t.Error("a step was stored after its runner had given the thread up")
+	}
+	s.start(h.runner)
+	s.wantEnd(tn, "done", "")
+	if unknown := s.goesOn(tn); !slices.Contains(unknown, "one-0") {
+		t.Errorf("the calls %q count as cut off", unknown)
+	}
+}

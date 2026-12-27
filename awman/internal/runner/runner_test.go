@@ -129,7 +129,7 @@ type process struct {
 	events     func(daemon.Event)                     // sees each one before the runner does
 	again      func(daemon.Event) bool                // makes one of a second attempt
 	release    func(ctx context.Context, keep string) // runs before a release reaches awman
-	take       func(ctx context.Context)              // runs before a request for a snapshot reaches awman
+	take       func()                                 // runs before a request for a snapshot reaches awman
 	create     func(daemon.Session) daemon.Session    // changes awman's answer
 
 	dead chan struct{}
@@ -628,7 +628,7 @@ func (t unstorableTurn) Step(ctx context.Context, key string, e runtime.Effect, 
 func (p *process) TakeSnapshot(ctx context.Context, session string, t daemon.TakeSnapshot) (daemon.Snapshot, error) {
 	return through(ctx, p, func() (daemon.Snapshot, error) {
 		if p.take != nil {
-			p.take(ctx)
+			p.take()
 		}
 		return p.API.TakeSnapshot(ctx, session, t)
 	})

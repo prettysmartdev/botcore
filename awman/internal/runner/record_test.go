@@ -59,3 +59,20 @@ func TestTheAttemptEndsWithItsFailure(t *testing.T) {
 		t.Errorf("the turn has failed with %v", failed)
 	}
 }
+
+// Once the journal has failed, the step of a call stays open: what the turn is
+// told is that nobody knows its end.
+func TestNothingIsStoredAfterAFailure(t *testing.T) {
+	r := newRecord(Attempt{turn: t.Context(), session: &session{rt: &Runtime{}}}, "", slog.Default())
+	r.broken = errors.New("why")
+	c := &openCall{r: r, key: "a", step: &heldStep{done: make(chan struct{}), outcome: make(chan outcome, 1)}}
+	close(c.step.done)
+	if err := c.store(outcome{}); err != errOver {
+		t.Errorf("storing gives %v", err)
+	}
+	c.Abandon(journal.ErrUnknown)
+	c.Abandon(journal.ErrEnded)
+	if len(c.step.outcome) > 0 {
+		t.Error("the step got an outcome")
+	}
+}

@@ -3,10 +3,12 @@ package runner
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -18,6 +20,7 @@ import (
 	"github.com/prettysmartdev/botcore/awman/internal/daemon/daemontest"
 	"github.com/prettysmartdev/botcore/awman/internal/journal/fakeaw"
 	"github.com/prettysmartdev/botcore/sdk/core"
+	sdk "github.com/prettysmartdev/botcore/sdk/runtime"
 	"github.com/prettysmartdev/botcore/sdk/runtime/runtimetest"
 )
 
@@ -60,8 +63,7 @@ func TestNothingPassesAPendingSnapshot(t *testing.T) {
 		x.d.HoldSnapshots(true)
 		turn := x.Submit("one")
 		// The answer to the result is made meanwhile.
-		x.until("the second answer", func() bool { return m.has("ran model/2") })
-		time.Sleep(100 * time.Millisecond)
+		x.until("the second answer", func() bool { return m.has("stored model/2") || waits("(*openCall).storeAnswer", "(*record).settled") })
 		if !m.has("stored a") {
 			t.Error("the agent waits for the snapshot")
 		}
@@ -84,7 +86,7 @@ func TestNothingPassesAPendingSnapshot(t *testing.T) {
 		turn := x.Submit("one")
 		// A call that only reads needn't wait.
 		x.until("the second call to be done", func() bool { return m.has("stored b") })
-		time.Sleep(100 * time.Millisecond)
+		x.until("the third call", func() bool { return m.has("began c") || waits("(*record).Asked", "(*record).settled") })
 		if m.has("began c") || x.count("second") > 0 {
 			t.Error("an outside action began before the files of the one before it were safe")
 		}
@@ -116,7 +118,9 @@ func TestNothingPassesAPendingSnapshot(t *testing.T) {
 			all := x.d.Commands()
 			return len(all) == 1 && all[0].Status == daemon.Done
 		})
-		time.Sleep(100 * time.Millisecond)
+		x.until("the end of the turn", func() bool {
+			return x.state(turn, "awman/end") != "" || waits("(*record).end", "(*keeper).rest")
+		})
 		if x.state(turn, "awman/end") != "" {
 			t.Error("the turn ended before the call was stored")
 		}
@@ -128,32 +132,234 @@ func TestNothingPassesAPendingSnapshot(t *testing.T) {
 	})
 }
 
-// Each stored call goes with the snapshot that has its files, in the order in
-// which aw was told that they are taken.
-func TestCallsAreStoredInTheirOrder(t *testing.T) {
-	x := startHosted(t, setup{})
-	x.oneByOne = true
-	x.says("one", "edit:a:1 look:b:x look:c:x look:d:x", "edit:e:2")
-	var m moments
-	x.watch(m.see)
-	x.d.HoldSnapshots(true)
-	turn := x.Submit("one")
-	x.until("the calls", func() bool {
-		return m.has("stored a") && m.has("stored b") && m.has("stored c") && m.has("stored d")
+// inOrder has the model ask for edits at once, and each of them end after the one
+// before it. It returns the turn once all of them are taken, with the ids of their
+// snapshots, which are pending. The call "last" has changed its files by then,
+// and ends when the channel is closed.
+func (x *hosted) inOrder(t *testing.T, keys ...string) (turn core.TurnID, snapshots []string, last chan struct{}) {
+	t.Helper()
+	last = make(chan struct{})
+	taken := map[string]chan struct{}{}
+	var all sync.WaitGroup
+	var asked []string
+	for _, key := range append(keys, "last") {
+		taken[key] = make(chan struct{})
+		asked = append(asked, "edit:"+key+":"+key)
+	}
+	all.Add(len(asked))
+	x.says("one", strings.Join(asked, " "))
+	x.watch(func(m fakeaw.Moment, _ func()) {
+		if !m.Tool {
+			return
+		}
+		at := slices.Index(keys, m.Key)
+		switch m.What {
+		case fakeaw.Began:
+			all.Done()
+			all.Wait()
+			if at < 0 {
+				at = len(keys)
+			}
+			if at > 0 {
+				<-taken[keys[at-1]]
+			}
+		case fakeaw.Ran:
+			if at < 0 {
+				close(taken["last"])
+				<-last
+			}
+		case fakeaw.Stored:
+			if at >= 0 {
+				close(taken[m.Key])
+			}
+		}
 	})
-	x.d.HoldSnapshots(false)
-	x.end(turn, runtimetest.Done)
-	var stored []string
+	x.d.HoldSnapshots(true)
+	turn = x.Submit("one")
+	x.untilClosed("the calls", taken["last"])
+	for _, n := range x.d.Snapshots(testRepo, string(x.ID())) {
+		snapshots = append(snapshots, n.ID)
+	}
+	if len(snapshots) != len(keys) {
+		t.Fatalf("there are %d snapshots of %d calls", len(snapshots), len(keys))
+	}
+	return turn, snapshots, last
+}
+
+// results are the calls with a stored output, in the order in which they were
+// stored.
+func (x *hosted) results() (stored []string) {
 	for _, e := range x.Events() {
 		if e.Type == EventJournalResult {
 			stored = append(stored, e.StepKey)
 		}
 	}
-	if !slices.Equal(stored, []string{"a", "b", "c", "d", "e"}) {
-		t.Errorf("the results are of %q", stored)
+	return stored
+}
+
+// Each stored call goes with the snapshot that has its files, in the order in
+// which aw was told that they are taken, whichever snapshot is stored first.
+func TestCallsAreStoredInTheirOrder(t *testing.T) {
+	x := startHosted(t, setup{o: Options{SnapshotWait: 10 * time.Second}})
+	turn, snapshots, last := x.inOrder(t, "a", "b", "c", "d")
+	want := func(ref string, calls ...string) {
+		t.Helper()
+		x.until("the calls to be stored", func() bool { return len(x.results()) >= len(calls) })
+		// The ref is stored with the last of them, and no other call is ready.
+		if got := x.results(); !slices.Equal(got, calls) {
+			t.Errorf("the calls %q are stored, want %q", got, calls)
+		}
+		if got := x.Refs()[RefSnapshot].Value; got != ref {
+			t.Errorf("after the calls %q, the ref is the snapshot %d, want %d", calls, slices.Index(snapshots, got), slices.Index(snapshots, ref))
+		}
+	}
+	x.d.EndSnapshot(snapshots[1], "")
+	x.d.EndSnapshot(snapshots[0], "")
+	want(snapshots[1], "a", "b")
+	x.d.EndSnapshot(snapshots[3], "")
+	x.d.EndSnapshot(snapshots[2], "")
+	want(snapshots[3], "a", "b", "c", "d")
+	x.d.HoldSnapshots(false)
+	close(last)
+	x.end(turn, runtimetest.Done)
+	if got := x.results(); !slices.Equal(got, []string{"a", "b", "c", "d", "last"}) {
+		t.Errorf("the results are of %q", got)
 	}
 	if left := x.d.Snapshots(testRepo, string(x.ID())); len(left) > 1 {
 		t.Errorf("%d snapshots are left", len(left))
+	}
+}
+
+// If a snapshot is lost, the one that is taken in its place has the files of all
+// calls in line. No later call may bring an older snapshot back into the ref.
+func TestARetakenSnapshotIsForAllInLine(t *testing.T) {
+	x := startHosted(t, setup{o: Options{SnapshotWait: 10 * time.Second}})
+	turn, snapshots, last := x.inOrder(t, "a", "b", "c")
+	x.d.EndSnapshot(snapshots[1], "")
+	x.d.EndSnapshot(snapshots[2], "")
+	x.d.EndSnapshot(snapshots[0], "daemon_restarted")
+	var again string
+	x.until("another snapshot", func() bool {
+		all := x.d.Snapshots(testRepo, string(x.ID()))
+		again = all[len(all)-1].ID
+		return !slices.Contains(snapshots, again)
+	})
+	x.d.EndSnapshot(again, "")
+	x.until("the calls to be stored", func() bool { return len(x.results()) >= 3 })
+	if got := x.Refs()[RefSnapshot].Value; got != again {
+		t.Errorf("the ref is the snapshot %d of those before, and the newest one is another", slices.Index(snapshots, got))
+	}
+	x.d.HoldSnapshots(false)
+	close(last)
+	x.end(turn, runtimetest.Done)
+}
+
+// waits reports whether a goroutine is in all of these functions, and blocked in
+// the last one. So a test can know of a call that it is held up, without waiting
+// for a while.
+func waits(in ...string) bool {
+	all := make([]byte, 4<<20)
+	all = all[:runtime.Stack(all, true)]
+	return slices.ContainsFunc(strings.Split(string(all), "\n\n"), func(g string) bool {
+		return !slices.ContainsFunc(in, func(f string) bool { return !strings.Contains(g, f+"(") })
+	})
+}
+
+// While a call has its snapshot taken, no other one does. Or the later of two
+// snapshots could be stored first.
+func TestSnapshotsAreTakenOneAfterTheOther(t *testing.T) {
+	var x *hosted
+	n := make(chan struct{}, 10)
+	x = startHosted(t, setup{o: Options{SnapshotWait: 10 * time.Second}, api: func(_ *fixture, p *process) {
+		p.take = func() {
+			if n <- struct{}{}; len(n) > 1 {
+				return
+			}
+			x.until("the other call", func() bool { return len(n) > 1 || waits("(*keeper).take", "sync.(*Mutex).Lock") })
+			if len(n) > 1 {
+				t.Error("two snapshots are taken at once")
+			}
+		}
+	}})
+	x.says("one", "look:a:x look:b:x")
+	x.must("one")
+}
+
+// If one call has failed the turn, no other one is taken.
+func TestNothingIsTakenAfterAFailure(t *testing.T) {
+	var x *hosted
+	n := 0
+	x = startHosted(t, setup{api: func(_ *fixture, p *process) {
+		p.take = func() {
+			if n++; n == 1 {
+				x.until("the other call", func() bool { return waits("(*keeper).take", "sync.(*Mutex).Lock") })
+				return
+			}
+			x.d.MissFiles("", "")
+			if waits("(*keeper).take", "(*process).TakeSnapshot") {
+				t.Error("a snapshot is taken for a call of a turn that has failed")
+			}
+		}
+	}})
+	x.d.MissFiles("big", "too large")
+	x.says("one", "look:a:x look:b:x")
+	var m moments
+	x.watch(m.see)
+	x.fails("one", "(snapshot_incomplete)")
+	if m.has("stored a") || m.has("stored b") {
+		t.Error("the agent was told that a call is taken")
+	}
+}
+
+// slowTurn is a turn whose step for a call is on its way to botcore until the
+// channel is closed.
+type slowTurn struct {
+	sdk.Turn
+	key     string
+	sent    chan struct{}
+	arrives chan struct{}
+}
+
+func (s *slowTurn) Step(ctx context.Context, key string, e sdk.Effect, fn sdk.StepFunc) (json.RawMessage, error) {
+	if key != s.key {
+		return s.Turn.Step(ctx, key, e, fn)
+	}
+	return s.Turn.Step(ctx, key, e, func(ctx context.Context, st *sdk.Step) (any, error) {
+		v, err := fn(ctx, st)
+		close(s.sent)
+		<-s.arrives
+		return v, err
+	})
+}
+
+// If the runner stops while a step is on its way to botcore, nobody knows which
+// snapshot the ref has. awman has the step's one stored, and it is the newest that
+// is safe if no other can be had.
+func TestTheRunnerStopsWithAStepOnItsWay(t *testing.T) {
+	slow := &slowTurn{key: "a", sent: make(chan struct{}), arrives: make(chan struct{})}
+	x := startHosted(t, setup{o: Options{Journal: &whenItFails{do: func(string) {}, turn: func(t sdk.Turn) sdk.Turn {
+		slow.Turn = t
+		return slow
+	}}}})
+	x.says("one", "edit:a:files", "look:b:x")
+	turn := x.Submit("one")
+	x.untilClosed("the step", slow.sent)
+	var id string
+	for _, n := range x.d.Snapshots(testRepo, string(x.ID())) {
+		id = n.ID
+	}
+	x.d.FailSnapshots("push_failed")
+	// What the runner takes for the rest can't be stored.
+	x.d.SetFiles(x.d.Sessions()[0].ID, "more files")
+	go func() {
+		x.until("the runner to let go", func() bool { return !waits("(*record).end", "(*keeper).rest") && len(x.d.Alive()) == 0 })
+		close(slow.arrives)
+	}()
+	x.Cancel(turn)
+	x.end(turn, runtimetest.Cancelled)
+	x.Stop()
+	if got := x.Refs()[RefSnapshot].Value; id == "" || got != id {
+		t.Errorf("the ref is %q, want %q", got, id)
 	}
 }
 
@@ -197,9 +403,14 @@ func TestSnapshotOfACallFails(t *testing.T) {
 type whenItFails struct {
 	*Host
 	do func(token string)
+	// turn changes the turn that the journal gets, or is nil.
+	turn func(sdk.Turn) sdk.Turn
 }
 
 func (w *whenItFails) Begin(ctx context.Context, token string, a Attempt) (func() string, error) {
+	if w.turn != nil {
+		a.Turn = w.turn(a.Turn)
+	}
 	fail := a.Fail
 	a.Fail = func(err error) {
 		w.do(token)
@@ -561,7 +772,7 @@ func TestTheCleanupDoesNotEnd(t *testing.T) {
 func TestCallsThatEndTogetherShareTheTime(t *testing.T) {
 	const wait = time.Second
 	x := startHosted(t, setup{o: Options{SnapshotWait: wait}, api: func(_ *fixture, p *process) {
-		p.take = func(ctx context.Context) { _ = sleep(ctx, wait*2/3) }
+		p.take = func() { time.Sleep(wait * 2 / 3) }
 	}})
 	x.says("one", "look:a:x look:b:x look:c:x")
 	turn := x.fails("one", errLate.Error())
@@ -640,5 +851,43 @@ func TestWhatIsTakenIsStoredBeforeTheTurnFails(t *testing.T) {
 				t.Errorf("the next turn was told %s", got)
 			}
 		})
+	}
+}
+
+// A tool can say that it only reads, and not have said so when the call first
+// began. Then it still waits for the calls before it.
+func TestTheRecordedEffectWaits(t *testing.T) {
+	x := startHosted(t, setup{})
+	runs, early := 0, false
+	answered := make(chan struct{})
+	x.d.Agent(func(_ context.Context, run *daemontest.Run) error {
+		if runs++; runs == 1 {
+			x.begin(run, "c", "idempotent", "x")
+			return &daemontest.Failure{Code: "agent_turn_failed", Message: "the agent exited with status 137"}
+		}
+		x.d.HoldSnapshots(true)
+		x.begin(run, "a", "once", "first")
+		if status, answer := x.raw(run, "POST", "/v1/calls/end", `{"kind":"tool","key":"a","output":{"call-id":"a","content":[],"is-error":false,"status":null}}`); status != http.StatusNoContent {
+			t.Errorf("the output got %d, %s", status, answer)
+		}
+		go func() {
+			defer close(answered)
+			x.begin(run, "c", "pure", "x")
+		}()
+		x.until("the call", func() bool {
+			select {
+			case <-answered:
+				early = true
+			default:
+			}
+			return early || waits("(*record).Open", "(*record).settled")
+		})
+		x.d.HoldSnapshots(false)
+		<-answered
+		return nil
+	})
+	x.must("one")
+	if early {
+		t.Error("the call began before the files of the one before it were safe")
 	}
 }
