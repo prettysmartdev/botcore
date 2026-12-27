@@ -60,7 +60,11 @@ func startHosted(t *testing.T, s setup) *hosted {
 	}
 	x.h = NewHost(0, nil)
 	t.Cleanup(x.h.Close)
-	s.o.Journal = x.h
+	if w, ok := s.o.Journal.(*whenItFails); ok {
+		w.Host = x.h
+	} else {
+		s.o.Journal = x.h
+	}
 	x.fixture = start(t, s)
 	x.d.Agent(func(ctx context.Context, run *daemontest.Run) error { return x.aw(ctx, run) })
 	return x

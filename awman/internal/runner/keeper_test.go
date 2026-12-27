@@ -191,6 +191,43 @@ func TestSnapshotOfACallFails(t *testing.T) {
 	}
 }
 
+// whenItFails is a Host that calls do just before a failure of the journal reaches
+// the turn.
+type whenItFails struct {
+	*Host
+	do func(token string)
+}
+
+func (w *whenItFails) Begin(ctx context.Context, token string, a Attempt) (func() string, error) {
+	fail := a.Fail
+	a.Fail = func(err error) {
+		w.do(token)
+		fail(err)
+	}
+	return w.Host.Begin(ctx, token, a)
+}
+
+// The token is refused before the turn hears of the failure, and thus while the
+// agent is still alive.
+func TestTokenAfterAFailure(t *testing.T) {
+	var x *hosted
+	asked := 0
+	w := &whenItFails{do: func(token string) {
+		asked++
+		run := &daemontest.Run{Env: map[string]string{TokenSecret: token}}
+		if status, _ := x.begin(run, "later", "pure", "x"); status != http.StatusUnauthorized {
+			t.Errorf("a call after the failure got %d", status)
+		}
+	}}
+	x = startHosted(t, setup{o: Options{Journal: w}})
+	x.says("one", "act:a:first")
+	x.d.FailSnapshots("push_failed")
+	x.fails("one", "push_failed")
+	if asked == 0 {
+		t.Error("the journal did not fail")
+	}
+}
+
 // A snapshot that is lost with the daemon is taken again, and the call is
 // stored with the new one.
 func TestSnapshotIsLostWithTheDaemon(t *testing.T) {
