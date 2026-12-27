@@ -117,6 +117,10 @@ func (s *snaps) addHost() *host {
 		}
 		c := clones.New(d, h.dir, filepath.Join(bin, "fakeagent"), s.ledger.srv.URL)
 		c.Started = h.started
+		if h.journal != "" {
+			c.Journal = h.journal
+			d.Look(c.Look)
+		}
 		d.Agent(c.Agent())
 		d.Setup(func(ctx context.Context, made daemontest.Session) error {
 			h.cloned(made)
@@ -179,6 +183,9 @@ func (h *host) passed(name string, req []byte, status int, answer []byte) {
 			s.refs[core.ThreadID(th)] = map[string]string{}
 		}
 		maps.Copy(s.refs[core.ThreadID(th)], refs)
+		if s.journaled && strings.HasPrefix(name, commit) {
+			defer s.callStored(core.ThreadID(th), strings.TrimPrefix(name, commit), string(req))
+		}
 	case name == take:
 		var got struct {
 			ID      string `json:"id"`
@@ -242,6 +249,11 @@ func (h *host) started(run *daemontest.Run, files string) {
 		if files != of.files && !(of.from != "" && holds(files, of.files)) {
 			s.t.Errorf("the first agent of a new session found the files %s, want %s", files, of.files)
 		}
+	}
+	if token := run.Env[rt.TokenSecret]; token != "" {
+		s.env.mu.Lock()
+		s.tokens = append(s.tokens, token)
+		s.env.mu.Unlock()
 	}
 	s.begun = append(s.begun, begun{h, run.Prompt, run.Session, files})
 }

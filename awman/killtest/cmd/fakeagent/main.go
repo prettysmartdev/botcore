@@ -15,6 +15,8 @@
 //	sleep MS            wait
 //	mark ID             tell the ledger that the agent has come this far
 //
+// With a token for the journal it plays aw instead. See journaled.go.
+//
 // An outside action is one request to the ledger, and is never tried again.
 package main
 
@@ -40,6 +42,8 @@ func main() {
 	var err error
 	if len(os.Args) == 2 { // one of the calls of par
 		err = tell("act", os.Args[1])
+	} else if os.Getenv(tokenVariable) != "" {
+		err = journaled(os.Getenv("KILLTEST_PROMPT"))
 	} else {
 		err = play(os.Getenv("KILLTEST_PROMPT"))
 	}
@@ -150,11 +154,13 @@ func report(r daemontest.Report) error {
 
 // tell sends one request to the ledger. Each has a connection of its own: Go
 // can repeat a request by itself on one that was used before.
-func tell(what, id string) error {
+func tell(what, id string) error { return say(what, id, "") }
+
+func say(what, id, text string) error {
 	c := http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
 	res, err := c.PostForm(os.Getenv("KILLTEST_LEDGER")+"/"+what, url.Values{
 		"id": {id}, "pid": {strconv.Itoa(os.Getpid())},
-		"command": {os.Getenv("KILLTEST_COMMAND")}, "attempt": {os.Getenv("KILLTEST_ATTEMPT")},
+		"command": {os.Getenv("KILLTEST_COMMAND")}, "attempt": {os.Getenv("KILLTEST_ATTEMPT")}, "text": {text},
 	})
 	if err != nil {
 		return err

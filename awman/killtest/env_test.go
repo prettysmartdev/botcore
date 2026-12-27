@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -51,9 +52,13 @@ type env struct {
 	botcore  *proc
 	c        *client.Client
 	machines []*machine
+	// journaled has each machine's runtime keep a journal, on a port of its own.
+	journaled bool
 
 	mu    sync.Mutex
 	turns []*turn
+	// tokens are those that agents got for the journal.
+	tokens []string
 }
 
 // machine is a host with an awman daemon and the runner beside it.
@@ -63,6 +68,8 @@ type machine struct {
 	// daemon is nil if the stand-in runs in the test's own process.
 	daemon *proc
 	runner *proc
+	// journal is where the runner serves the journal, if it does.
+	journal string
 }
 
 // turn is one that a test has submitted.
@@ -192,6 +199,12 @@ func (e *env) newMachine(url, socket string) *machine {
 	}
 	text := fmt.Sprintf("botcore = %q\nawman_socket = %q\nmax_threads = 4\n[[runtime]]\nname = \"coder\"\nagent = \"claude\"\n",
 		url, filepath.Join(m.dir, socket))
+	if e.journaled {
+		addr := freeAddr(e.t)
+		m.journal = "http://" + addr
+		_, port, _ := net.SplitHostPort(addr)
+		text = fmt.Sprintf("journal_port = %s\n%s", port, strings.Replace(text, "agent = \"claude\"", "agent = \"aw\"\nmanifest = \"journaled\"\njournal = true", 1))
+	}
 	if err := os.WriteFile(filepath.Join(m.dir, "runner.toml"), []byte(text), 0o600); err != nil {
 		e.t.Fatal(err)
 	}
@@ -414,12 +427,15 @@ func (e *env) check() {
 // and the stand-in name such things in what only the runner's log may have.
 func (e *env) checkSecrets(th core.ThreadID) {
 	e.t.Helper()
+	e.mu.Lock()
+	tokens := slices.Clone(e.tokens)
+	e.mu.Unlock()
 	for _, ev := range e.events(th) {
 		data, err := json.Marshal(ev)
 		if err != nil {
 			e.t.Fatal(err)
 		}
-		for _, secret := range []string{repo, "secret-app", e.dir, "api.sock", "gate.sock", buildDir, token, e.addr, "dial tcp"} {
+		for _, secret := range append(tokens, repo, "secret-app", e.dir, "api.sock", "gate.sock", buildDir, token, e.addr, "dial tcp") {
 			if strings.Contains(string(data), secret) {
 				e.t.Errorf("the log has %q: %s", secret, data)
 			}

@@ -81,6 +81,29 @@ session without changes gets a new one. The stand-in also refuses a push to a br
 snapshot that the branch already holds starts from the branch, and the two are merged only if someone else
 pushed, as awman does.
 
+## The journal
+
+In `journal_test.go`, the runner serves its journal and `cmd/fakeagent` plays aw with `internal/journal/fakeaw`.
+The model is a script, and tells the ledger each conversation that it gets. The turns run
+again, so a prompt may be started more than once here. The stand-in reads the clone's real files for each snapshot.
+Checked, besides the above:
+
+- No outside action arrives twice. For each call of a finished turn, the model was told that it was done, and it
+  was, or that nobody knows.
+- With each stored call, the ref names a stored snapshot that has the call's file. An agent on another machine
+  starts with exactly the files of the ref's snapshot.
+- The next turn's conversation begins with all of the last one, and its clone has each file that the model
+  believes to have written.
+- After a turn that ended well, awman has no snapshot of the thread, and during a turn at most three.
+- No token of an agent is in the log.
+
+| Test | What happens |
+|---|---|
+| `TestKillAroundAStoredCall` | The runner, the sandbox, botcore, awman or a whole machine dies after an output was taken and before its files are safe, after that and before the step is stored, and after the step |
+| `TestJournaledTurnAndItsStore` | The store of the snapshots is slow, or refuses one and comes back |
+| `TestSnapshotsDontGrowWithCalls` | A turn with many calls |
+| `TestKillJournaledTurn` | One or two of them die at random moments |
+
 ## How to run them
 
 ```sh
@@ -89,7 +112,7 @@ go test -race -count=1 ./killtest                                             # 
 BOTCORE_AWMAN_KILL_ROUNDS=200 go test -race -count=1 -timeout 1h ./killtest   # longer
 ```
 
-`BOTCORE_AWMAN_KILL_ROUNDS` is how often each of the three random tests runs, 8 by default.
+`BOTCORE_AWMAN_KILL_ROUNDS` is how often each of the four random tests runs, 8 by default.
 Each round logs its seed. To run one again:
 
 ```sh
@@ -105,7 +128,7 @@ The tests need `go` and the module in `server/`, and Linux or macOS. Without `se
 
 - Anything about a real awman daemon or a real container. The stand-in behaves as we read awman 0.15 to
   behave, and a process group is much easier to kill than a container.
-- Much about an awman daemon that dies. Two of the snapshot tests restart the stand-in inside of their own
+- Much about an awman daemon that dies. Some tests restart the stand-in inside of their own
   process, which is a model of awman's rules and kills no process. More of that is in the tests of
   `awman/internal/runner`.
 - Real files in a real snapshot. The stand-in's snapshot is one text with the names and contents of a
@@ -114,4 +137,5 @@ The tests need `go` and the module in `server/`, and Linux or macOS. Without `se
   same daemon. If the thread moves to another machine meanwhile, both agents work.
 - A runner that is frozen instead of dead, a machine that loses power, or a full disk.
 - Postgres, or more than one instance of botcore. `example/` has those, with another runtime.
-- That a turn survives. A turn whose runner or sandbox died fails, on purpose.
+- That a turn without a journal survives. If its runner or its sandbox died, it fails, on purpose.
+- The real aw. `TestRealAw` in `awman/internal/runner` has that, beside the stand-in for awman.

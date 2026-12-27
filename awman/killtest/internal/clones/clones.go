@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/prettysmartdev/botcore/awman/internal/daemon/daemontest"
 )
@@ -27,6 +28,9 @@ type Clones struct {
 	// Started, if it is set, is called before each sandbox starts, with what
 	// Read says of its directory.
 	Started func(run *daemontest.Run, files string)
+	// Journal, if it is set, is where the agent finds the journal. aw has that
+	// from its manifest.
+	Journal string
 }
 
 // New keeps the clones of d below dir. agent is the path of fakeagent, and
@@ -72,12 +76,25 @@ func (c *Clones) Agent() daemontest.Agent {
 		cmd.Dir = dir
 		cmd.Env = append(os.Environ(), "KILLTEST_LEDGER="+c.ledger, "KILLTEST_PROMPT="+run.Prompt,
 			"KILLTEST_COMMAND="+run.Command, "KILLTEST_ATTEMPT="+strconv.Itoa(run.Attempt))
+		if c.Journal != "" {
+			cmd.Env = append(cmd.Env, "KILLTEST_JOURNAL="+c.Journal)
+		}
 		for name, value := range run.Env {
 			cmd.Env = append(cmd.Env, name+"="+value)
 		}
 		return cmd, nil
 	})
 }
+
+// Look is for daemontest's Look.
+func (c *Clones) Look(session string) (string, bool) {
+	files, err := Read(c.path(session))
+	return files, err == nil
+}
+
+// Partial is how the name of a file begins that isn't whole yet. Read leaves it
+// out.
+const Partial = ".partial-"
 
 // Read puts all files of a directory into one text, which stands for them in
 // the stand-in. The same files always give the same text, and none give an
@@ -89,6 +106,9 @@ func Read(dir string) (string, error) {
 	}
 	files := map[string]string{}
 	for _, f := range list {
+		if strings.HasPrefix(f.Name(), Partial) {
+			continue
+		}
 		b, err := os.ReadFile(filepath.Join(dir, f.Name()))
 		if err != nil {
 			return "", err

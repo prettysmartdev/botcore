@@ -47,10 +47,14 @@ type ledger struct {
 	agents  []agent
 	threads map[string]core.ThreadID // by prompt
 	hooks   map[string]func()        // by kind and id
+	// asked has the last conversation that the model of a prompt got.
+	asked map[string]string
+	// journaled says that a prompt may be started again.
+	journaled bool
 }
 
 func newLedger(t *testing.T) *ledger {
-	l := &ledger{t: t, over: make(chan struct{}), threads: map[string]core.ThreadID{}, hooks: map[string]func(){}}
+	l := &ledger{t: t, over: make(chan struct{}), threads: map[string]core.ThreadID{}, hooks: map[string]func(){}, asked: map[string]string{}}
 	l.srv = httptest.NewServer(l)
 	return l
 }
@@ -98,6 +102,8 @@ func (l *ledger) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		l.agents = append(l.agents, agent{id, r.FormValue("command"), pid, now})
+	case "asked":
+		l.asked[id] = r.FormValue("text")
 	case "mark", "clone":
 	default:
 		l.t.Errorf("the ledger got %s", r.URL.Path)
@@ -168,7 +174,7 @@ func (l *ledger) check() error {
 	}
 	prompts := map[string]agent{}
 	for _, a := range l.started("") {
-		if first, twice := prompts[a.prompt]; twice {
+		if first, twice := prompts[a.prompt]; twice && !l.journaled {
 			return fmt.Errorf("a prompt was started twice, by command %s and command %s:\n%s", first.command, a.command, a.prompt)
 		}
 		prompts[a.prompt] = a
