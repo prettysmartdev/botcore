@@ -575,3 +575,70 @@ func TestCallsThatEndTogetherShareTheTime(t *testing.T) {
 		t.Errorf("%d calls had the time of one", stored)
 	}
 }
+
+// If aw does something that fails the turn, the calls that it was told are taken
+// are stored all the same. They are done.
+func TestWhatIsTakenIsStoredBeforeTheTurnFails(t *testing.T) {
+	const result = `{"kind":"tool","key":%q,"output":{"call-id":%[1]q,"content":[{"type":"text","text":%q}],"is-error":false,"status":null}}`
+	for name, tc := range map[string]struct {
+		do   func(x *hosted, run *daemontest.Run)
+		want string
+	}{
+		"the token in a call": {func(x *hosted, run *daemontest.Run) { x.begin(run, "d", "pure", run.Env[TokenSecret]) }, "the input of call d has the token"},
+		"the token in an output": {func(x *hosted, run *daemontest.Run) {
+			x.begin(run, "d", "pure", "x")
+			x.raw(run, "POST", "/v1/calls/end", fmt.Sprintf(result, "d", run.Env[TokenSecret]))
+		}, "the output of call d has the token"},
+		"the token in an answer": {func(x *hosted, run *daemontest.Run) {
+			x.model(run, "model/2", `[{"type":"text-delta","text":"`+run.Env[TokenSecret]+`"},{"type":"stop","reason":"end-turn"}]`, userHi)
+		}, "the output of call model/2 has the token"},
+		"a large answer": {func(x *hosted, run *daemontest.Run) {
+			x.model(run, "model/2", `[{"type":"text-delta","text":"`+strings.Repeat("x", 4<<20)+`"},{"type":"stop","reason":"end-turn"}]`, userHi)
+		}, "the output of call model/2 is larger than the 4 MiB"},
+		"another call":         {func(x *hosted, run *daemontest.Run) { x.begin(run, "before", "pure", "y") }, "tool call before differs"},
+		"another conversation": {func(x *hosted, run *daemontest.Run) { x.ask(run, "model/0", userHi, userHi) }, "the conversation of call model/0 differs"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := startHosted(t, setup{})
+			runs := 0
+			refused := make(chan struct{})
+			x.d.Agent(func(ctx context.Context, run *daemontest.Run) error {
+				switch runs++; runs {
+				case 1:
+					x.model(run, "model/0", oneCall, userHi)
+					x.begin(run, "before", "pure", "x")
+					return &daemontest.Failure{Code: "agent_turn_failed", Message: "the agent exited with status 137"}
+				case 2:
+					x.d.HoldSnapshots(true)
+					x.model(run, "model/1", oneCall, userHi)
+					x.begin(run, "c", "once", "first")
+					if status, answer := x.raw(run, "POST", "/v1/calls/end", fmt.Sprintf(result, "c", "acted")); status != http.StatusNoContent {
+						t.Errorf("the output got %d, %s", status, answer)
+					}
+					tc.do(x, run)
+					if status, _ := x.begin(run, "e", "pure", "x"); status != http.StatusUnauthorized {
+						t.Errorf("a call after that got %d", status)
+					}
+					close(refused)
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				return x.aw(ctx, run)
+			})
+			turn := x.Submit("one")
+			x.untilClosed("the refusal", refused)
+			if got := x.state(turn, "c"); got != "begun" {
+				t.Errorf("the call is %s with its snapshot pending", got)
+			}
+			x.d.HoldSnapshots(false)
+			x.failed(turn, tc.want)
+			if got := x.state(turn, "c"); got != "done" {
+				t.Errorf("the call is %s", got)
+			}
+			x.must("two")
+			if got := x.lastAsked(); !strings.Contains(got, "acted") || strings.Contains(got, cutOff) {
+				t.Errorf("the next turn was told %s", got)
+			}
+		})
+	}
+}

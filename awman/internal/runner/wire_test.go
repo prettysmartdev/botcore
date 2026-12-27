@@ -35,11 +35,10 @@ func (x *hosted) raw(run *daemontest.Run, method, path, body string) (status int
 	return res.StatusCode, string(text)
 }
 
-// model has a model call begin, with the conversation of messages, and end with
-// output. It returns the answer to the end.
-func (x *hosted) model(run *daemontest.Run, key, output string, messages ...string) (status int, answer string) {
+// ask has a model call begin, with the conversation of messages, and returns its
+// name.
+func (x *hosted) ask(run *daemontest.Run, key string, messages ...string) (name journal.Hash, status int, answer string) {
 	x.t.Helper()
-	var name journal.Hash
 	for _, m := range messages {
 		name = journal.Chain(name, []byte(m))
 	}
@@ -48,6 +47,14 @@ func (x *hosted) model(run *daemontest.Run, key, output string, messages ...stri
 		empty, strings.Join(messages, ","), name)
 	status, answer = x.raw(run, "POST", "/v1/calls/begin",
 		fmt.Sprintf(`{"kind":"model","key":%q,"name":null,"effect":null,"input":%s,"input_sha256":"%x"}`, key, in, sha256.Sum256([]byte(in))))
+	return name, status, answer
+}
+
+// model has a model call begin and end with output. It returns the answer to the
+// end.
+func (x *hosted) model(run *daemontest.Run, key, output string, messages ...string) (status int, answer string) {
+	x.t.Helper()
+	name, status, answer := x.ask(run, key, messages...)
 	if status != http.StatusOK {
 		x.t.Errorf("the begin of %s got %d, %s", key, status, answer)
 	}

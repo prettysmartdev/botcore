@@ -232,7 +232,7 @@ func (c *openCall) storeAnswer(ctx context.Context, o journal.Output) error {
 	}
 	if weight(value) > maxResult {
 		refusal := &journal.Refusal{Status: http.StatusConflict, Text: fmt.Sprintf("the output of call %s is larger than the 4 MiB that can be stored", c.key)}
-		r.fail(errors.New(refusal.Text))
+		r.refuse(errors.New(refusal.Text))
 		return refusal
 	}
 	if err := r.settled(r.a.turn); err != nil {

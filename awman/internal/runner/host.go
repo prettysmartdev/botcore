@@ -146,16 +146,9 @@ func (h *Host) Begin(ctx context.Context, token string, a Attempt) (func() strin
 // the last answer.
 func (r *record) end() string {
 	r.attempt.End()
-	select {
-	case <-r.attempt.Idle():
-	case <-r.a.turn.Done():
-	}
-	if r.keep != nil {
-		// What aw was told is taken gets stored, unless that has failed. And a
-		// step on its way to botcore would set the thread's refs after a later one
-		// has.
-		r.keep.rest()
-	}
+	// What aw was told is taken gets stored, unless that has failed. And a step on
+	// its way to botcore would set the thread's refs after a later one has.
+	r.rest()
 	// Whatever is still under way changes nothing of the session any more.
 	r.change(func() {
 		if r.broken == nil {

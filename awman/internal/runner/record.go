@@ -39,6 +39,9 @@ type record struct {
 	changed chan struct{}
 	// broken is why nothing is stored any more, or nil.
 	broken error
+	// why is what the turn fails with once all that aw was told is taken is
+	// stored, or nil.
+	why error
 	// ended counts the stored outputs of tool calls in the turn, those of
 	// earlier attempts included.
 	ended int
@@ -177,6 +180,37 @@ func (r *record) fail(err error) {
 	}
 	r.attempt.End()
 	r.a.Fail(err)
+}
+
+// refuse has the turn fail for something that aw asks or gives. What aw was told is
+// taken before that is still stored: the work is done, and nothing is wrong with
+// it. The token is refused at once.
+func (r *record) refuse(err error) {
+	r.change(func() {
+		if r.why == nil {
+			r.why = err
+		}
+	})
+	r.attempt.End()
+	go r.rest()
+}
+
+// rest waits until the server has let go of the attempt, and what aw was told is
+// taken is stored, or can't be. Then it fails the turn, if refuse was called.
+func (r *record) rest() {
+	select {
+	case <-r.attempt.Idle():
+	case <-r.a.turn.Done():
+	}
+	if r.keep != nil {
+		r.keep.rest()
+	}
+	r.mu.Lock()
+	why := r.why
+	r.mu.Unlock()
+	if why != nil {
+		r.fail(why)
+	}
 }
 
 func (r *record) isBroken() bool {
@@ -349,7 +383,7 @@ func (r *record) Asked(ctx context.Context, key string, now journal.Asked) (jour
 	}
 	if was.Name != now.Name || arguments != now.Arguments {
 		// The journal refuses it, and aw gives up. The turn says why.
-		r.fail(fmt.Errorf("the agent asks for something else than when the turn ran before: tool call %s differs", key))
+		r.refuse(fmt.Errorf("the agent asks for something else than when the turn ran before: tool call %s differs", key))
 	}
 	if now.Effect.Stricter(was.Effect) {
 		// The step can't be changed. So the call doesn't run at all. See Open.
@@ -395,7 +429,7 @@ func (r *record) asksWithToken(q journal.Request) bool {
 // else.
 func (r *record) withToken(status int, key, what string) error {
 	refusal := &journal.Refusal{Status: status, Text: fmt.Sprintf("the %s of call %s has the token of the journal, which is never stored", what, key)}
-	r.fail(errors.New(refusal.Text))
+	r.refuse(errors.New(refusal.Text))
 	return refusal
 }
 
@@ -461,7 +495,7 @@ func (r *record) Open(ctx context.Context, q journal.Request) (journal.Opened, e
 			return journal.Opened{}, err
 		}
 		if out.Asked.Messages != q.Asks.Names.Messages {
-			r.fail(fmt.Errorf("the agent asks for something else than when the turn ran before: the conversation of call %s differs", q.Key))
+			r.refuse(fmt.Errorf("the agent asks for something else than when the turn ran before: the conversation of call %s differs", q.Key))
 		}
 		events, err := decode(string(out.JSON))
 		if err != nil {
@@ -608,14 +642,14 @@ func (c *openCall) storeResult(o journal.Output) error {
 		// The work is done, and must not be done again. So the step says that
 		// nobody knows, whatever the effect. That the turn goes on is not
 		// possible: a rerun would tell the model something else.
+		problem += "; the call counts as one whose outcome is unknown"
+		r.refuse(errors.New(problem))
 		if err := r.settled(r.a.turn); err != nil {
 			return err
 		}
 		if err := c.store(outcome{value: stored{Unknown: true}}); err != nil {
 			return err
 		}
-		problem += "; the call counts as one whose outcome is unknown"
-		r.fail(errors.New(problem))
 		return &journal.Refusal{Status: http.StatusConflict, Text: problem}
 	}
 	failed := false

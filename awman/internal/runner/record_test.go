@@ -2,6 +2,9 @@ package runner
 
 import (
 	"context"
+	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -37,5 +40,22 @@ func TestACallIsGivenUpAfterItsStep(t *testing.T) {
 				t.Fatal("the call is never given up")
 			}
 		})
+	}
+}
+
+// The turn must not go on because its agent ended before the turn was failed.
+func TestTheAttemptEndsWithItsFailure(t *testing.T) {
+	why := errors.New("why")
+	var failed error
+	r := newRecord(Attempt{turn: t.Context(), session: &session{}, Fail: func(err error) { failed = err }}, "", slog.Default())
+	attempt, err := journal.NewServer(slog.Default()).Register(strings.Repeat("t", 43), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.attempt = attempt
+	r.why = why // and nobody has come to say so
+	r.end()
+	if failed != why {
+		t.Errorf("the turn has failed with %v", failed)
 	}
 }
