@@ -24,6 +24,9 @@ type session struct {
 	log    *slog.Logger
 	// id is awman's id of the session.
 	id string
+	// address is where awman's sandboxes can reach a server on this machine. It
+	// is only known with a journal.
+	address string
 	// conversation is the agent's own id of its conversation in this awman
 	// session, or empty if it has none yet. stored is what the thread's ref
 	// says of it, which is older after a turn that could not store anything
@@ -501,6 +504,9 @@ func (s *session) repair(ctx context.Context) error {
 }
 
 func (s *session) repairOnce(ctx context.Context) error {
+	if err := s.reach(ctx); err != nil {
+		return err
+	}
 	sess, err := s.rt.api.Session(ctx, s.id)
 	switch {
 	case daemon.NotFound(err), err == nil && sess.Closing:

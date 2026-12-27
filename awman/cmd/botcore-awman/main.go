@@ -103,6 +103,14 @@ func serve(ctx context.Context, file string, errs io.Writer, env func(string) st
 	if err := fits(cfg, status); err != nil {
 		return err
 	}
+	runtimes := make([]runtime.Runtime, len(cfg.Runtimes))
+	for i, r := range cfg.Runtimes {
+		rt := runner.New(r, api, runner.Options{Logger: log})
+		if err := rt.Fits(status); err != nil {
+			return err
+		}
+		runtimes[i] = rt
+	}
 	log.Info("awman answers", "version", status.Version, "max_jobs", status.MaxJobs)
 	socket, err := api.Socket()
 	if err != nil {
@@ -126,10 +134,6 @@ func serve(ctx context.Context, file string, errs io.Writer, env func(string) st
 	}
 	log.Warn("this awman has no owner leases: if this runner dies during a turn, the turn's sandbox runs on until it ends or a runner on this machine has the thread again")
 
-	runtimes := make([]runtime.Runtime, len(cfg.Runtimes))
-	for i, r := range cfg.Runtimes {
-		runtimes[i] = runner.New(r, api, runner.Options{Logger: log})
-	}
 	return runtime.Run(ctx, runtime.Config{
 		URL: cfg.Botcore, Token: token, Runtimes: runtimes, MaxThreads: cfg.MaxThreads, Logger: log,
 	})

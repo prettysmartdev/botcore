@@ -135,6 +135,19 @@ func oldDaemon(t *testing.T) string {
 	return socket
 }
 
+// A journal needs more of awman, and the runner says what is missing before it
+// does anything.
+func TestServeRefusesAJournal(t *testing.T) {
+	d := daemontest.Start(t)
+	d.SecretsOff(true)
+	d.HostAddress("")
+	journal := "\n[[runtime]]\nname = \"replays\"\nagent = \"aw\"\njournal = true\n"
+	err := serve(t.Context(), write(t, d.Socket(), journal), io.Discard, withToken)
+	if err == nil || !strings.Contains(err.Error(), `the runtime "replays" has journal = true`) || !strings.Contains(err.Error(), "(command_secrets, host_access)") {
+		t.Errorf("serve returned %v", err)
+	}
+}
+
 func TestFits(t *testing.T) {
 	without := daemon.Needed[1:]
 	for name, tc := range map[string]struct {

@@ -144,11 +144,14 @@ func New(cfg config.Runtime, api daemon.API, o Options) *Runtime {
 // Name is the entry's name.
 func (r *Runtime) Name() string { return r.cfg.Name }
 
-// Capabilities are all off. Without Replay, botcore fails a turn that lost its
-// runner instead of starting it again, which is what on_interrupt = "stop"
-// promises: the agent may have acted outside its workspace, and nothing here
-// knows how far it got.
-func (r *Runtime) Capabilities() runtime.Capabilities { return runtime.Capabilities{} }
+// Capabilities are all off without a journal. Without Replay, botcore fails a
+// turn that lost its runner instead of starting it again, which is what
+// on_interrupt = "stop" promises: the agent may have acted outside its
+// workspace, and nothing here knows how far it got. With a journal, that knows,
+// and the turn runs again.
+func (r *Runtime) Capabilities() runtime.Capabilities {
+	return runtime.Capabilities{Replay: r.cfg.Journal}
+}
 
 // Version is the version of what the runtime stores in steps and refs, not of
 // the build.
@@ -198,6 +201,9 @@ func (r *Runtime) open(ctx context.Context, th runtime.Thread, log *slog.Logger)
 		rt: r, thread: th, log: log, pushed: th.Refs[RefCommit].Value != "",
 		snapshot: th.Refs[RefSnapshot].Value, last: th.Refs[RefSession].Value,
 		unsaved: th.Refs[RefUnsaved].Value, only: th.Refs[RefUnsaved].Value,
+	}
+	if err := s.reach(ctx); err != nil {
+		return nil, err
 	}
 	if err := r.attach(ctx, s); err != nil {
 		return nil, err
