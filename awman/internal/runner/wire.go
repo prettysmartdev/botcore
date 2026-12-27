@@ -140,6 +140,91 @@ func readExt(v any) (ext []any, ok bool) {
 	})
 }
 
+// roles are those of a message, with whether it can have calls of tools, and their
+// results.
+var roles = map[string]struct{ calls, results bool }{
+	"user": {}, "assistant": {calls: true}, "tool": {results: true},
+}
+
+// readMessage makes a message with nothing but what aw knows. A text is in the
+// place of each part that can't be read.
+func readMessage(from object) object {
+	parts, isList := from["parts"].([]any)
+	role, _ := from["role"].(string)
+	may, isRole := roles[role]
+	if !isList || !isRole {
+		return object{"role": "user", "parts": []any{textPart(unread)}}
+	}
+	out := make([]any, len(parts))
+	for i, v := range parts {
+		part, err := readPart(v)
+		if from, _ := v.(object); may.results && from["type"] == "tool-result" && err != nil {
+			// The model still hears of the call, and that is all that is known.
+			if id, ok := from["call-id"].(string); ok {
+				part, err = failedResult(id, cutOff), nil
+			}
+		}
+		if err != nil || part["type"] == "tool-call" && !may.calls || part["type"] == "tool-result" && !may.results {
+			part = textPart(unread)
+		}
+		out[i] = part
+	}
+	return object{"role": role, "parts": out}
+}
+
+// pair gives each call of a tool its result, in the messages that follow it at
+// once. A result without its call goes, and a call without its result gets one
+// that says that it was cut off.
+func pair(messages []object) []object {
+	out := make([]object, 0, len(messages))
+	for i := 0; i < len(messages); {
+		m := messages[i]
+		var open []string
+		if m["role"] != "tool" {
+			out = append(out, m)
+			i++
+			for _, p := range partsOf(m) {
+				if part, _ := p.(object); part["type"] == "tool-call" {
+					id, _ := part["id"].(string)
+					open = append(open, id)
+				}
+			}
+		}
+		first := len(out)
+		for ; i < len(messages) && messages[i]["role"] == "tool"; i++ {
+			// Model providers want the results before anything else.
+			var results, others []any
+			for _, p := range partsOf(messages[i]) {
+				part, _ := p.(object)
+				if part["type"] != "tool-result" {
+					others = append(others, p)
+					continue
+				}
+				id, _ := part["call-id"].(string)
+				if at := slices.Index(open, id); at >= 0 {
+					open = slices.Delete(open, at, at+1)
+					results = append(results, p)
+				}
+			}
+			if parts := append(results, others...); len(parts) > 0 {
+				out = append(out, object{"role": "tool", "parts": parts})
+			}
+		}
+		if len(open) == 0 {
+			continue
+		}
+		if len(out) == first {
+			out = append(out, object{"role": "tool"})
+		}
+		var parts []any
+		for _, id := range open {
+			parts = append(parts, failedResult(id, cutOff))
+		}
+		out[first]["parts"] = append(parts, partsOf(out[first])...)
+	}
+	return out
+}
+
 // checkResult says why an output isn't that of a tool call, or nil.
 func checkResult(raw json.RawMessage) error {
 	from, err := decodeObject(string(raw))

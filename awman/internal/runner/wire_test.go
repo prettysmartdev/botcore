@@ -146,3 +146,28 @@ func TestAnOutputWithSomethingNewIsTaken(t *testing.T) {
 		t.Errorf("the next turn was told %s", got)
 	}
 }
+
+// Whatever a turn has stored, the next ones are given a history that aw takes.
+func TestAMessageThatAwDoesNotKnowStopsNoLaterTurn(t *testing.T) {
+	x := startHosted(t, setup{})
+	first := true
+	x.d.Agent(func(ctx context.Context, run *daemontest.Run) error {
+		if !first {
+			return x.aw(ctx, run) // which reads its history as strictly as aw
+		}
+		first = false
+		status, answer := x.model(run, "model/1", `[{"type":"text-delta","text":"ok"},{"type":"stop","reason":"end-turn"}]`,
+			userHi, `{"role":"evil","video":1}`, `{"role":"assistant","parts":[`+strings.Join(bad[:len(bad)-1], ",")+`]}`) // no result of another turn can be named
+		if status != http.StatusNoContent {
+			t.Errorf("the end got %d, %s", status, answer)
+		}
+		return nil
+	})
+	x.must("one")
+	for _, prompt := range []string{"two", "three"} {
+		x.must(prompt)
+		if got := x.lastAsked(); !strings.Contains(got, `"hi"`) || !strings.Contains(got, unread) || !strings.Contains(got, `"ok"`) {
+			t.Errorf("turn %s was told %s", prompt, got)
+		}
+	}
+}

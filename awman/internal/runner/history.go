@@ -163,13 +163,15 @@ func newSaid() *said {
 	return &said{messages: map[string]link{}, results: map[string]string{}}
 }
 
-// note reads one event. It reports whether the event is of the journal.
+// note reads one event. It reports whether the event is of the journal. One that
+// can't be read changes nothing.
 func (r *said) note(e core.Event) (ours bool, err error) {
 	switch e.Type {
 	case EventJournalBegin:
 		var d journalBegin
-		err = json.Unmarshal(e.Data, &d)
-		r.prompt, r.history = d.Prompt, d.History
+		if err = json.Unmarshal(e.Data, &d); err == nil {
+			r.prompt, r.history = d.Prompt, d.History
+		}
 	case EventJournalMessages:
 		var d journalMessages
 		if err = json.Unmarshal(e.Data, &d); err == nil && len(d.Names) != len(d.Messages) {
@@ -185,22 +187,26 @@ func (r *said) note(e core.Event) (ours bool, err error) {
 		}
 	case EventJournalAsk:
 		var d journalAsk
-		err = json.Unmarshal(e.Data, &d)
-		r.asks = append(r.asks, d.Asked)
+		if err = json.Unmarshal(e.Data, &d); err == nil {
+			r.asks = append(r.asks, d.Asked)
+		}
 	case EventJournalAnswer:
 		var d journalAnswer
-		err = json.Unmarshal(e.Data, &d)
-		// An id can come again, so only a call that began after the answer can
-		// be one that it asked for.
-		r.answer, r.calls = &d, nil
+		if err = json.Unmarshal(e.Data, &d); err == nil {
+			// An id can come again, so only a call that began after the answer
+			// can be one that it asked for.
+			r.answer, r.calls = &d, nil
+		}
 	case EventJournalCall:
 		var d journalCall
-		err = json.Unmarshal(e.Data, &d)
-		r.calls = append(r.calls, d.Key)
+		if err = json.Unmarshal(e.Data, &d); err == nil {
+			r.calls = append(r.calls, d.Key)
+		}
 	case EventJournalResult:
 		var d journalResult
-		err = json.Unmarshal(e.Data, &d)
-		r.results[d.Key] = d.Output
+		if err = json.Unmarshal(e.Data, &d); err == nil {
+			r.results[d.Key] = d.Output
+		}
 	default:
 		return false, nil
 	}
@@ -212,28 +218,24 @@ var none = journal.Hash{}.String()
 
 // conversation is all that was said up to the end of the turn: what the last
 // answer of the model answers, the answer itself, and a result for each tool call
-// in it. Without an answer, it is what the model was about to be asked.
-func (r *said) conversation() ([]object, error) {
+// in it. Without an answer, it is what the model was about to be asked. There is
+// always one: every later turn would have to read the same log.
+func (r *said) conversation() []object {
 	if r.answer == nil {
 		if asked, ok := r.lastAsked(); ok {
-			return r.told(asked)
+			return pair(r.told(asked))
 		}
-		before, err := r.told(r.history)
-		if err != nil || r.prompt == "" {
-			return before, err
+		before := pair(r.told(r.history))
+		if r.prompt == "" {
+			return before
 		}
-		return append(before, object{"role": "user", "parts": []any{textPart(r.prompt)}}), nil
+		return append(before, object{"role": "user", "parts": []any{textPart(r.prompt)}})
 	}
-	messages, err := r.told(r.answer.Asked)
-	if err != nil {
-		return nil, err
-	}
-	answer, err := decodeObject(r.answer.Message)
-	if err != nil {
-		return nil, err
-	}
+	messages := r.told(r.answer.Asked)
+	said, _ := decodeObject(r.answer.Message)
+	answer := readMessage(said)
 	if len(partsOf(answer)) == 0 {
-		return messages, nil
+		return pair(messages)
 	}
 	messages = append(messages, answer)
 	calls := slices.Clone(r.calls)
@@ -246,16 +248,16 @@ func (r *said) conversation() ([]object, error) {
 		id, _ := part["id"].(string)
 		at := callWith(calls, id)
 		if at < 0 {
-			results = append(results, failedResult(part["id"], notRun))
+			results = append(results, failedResult(id, notRun))
 			continue
 		}
-		results = append(results, r.result(calls[at], part["id"]))
+		results = append(results, r.result(calls[at], id))
 		calls = slices.Delete(calls, at, at+1) // an answer may use an id twice
 	}
 	if len(results) > 0 {
 		messages = append(messages, object{"role": "tool", "parts": results})
 	}
-	return messages, nil
+	return pair(messages)
 }
 
 // callWith finds the first call with an id. The key of a call is its id, or the
@@ -316,32 +318,35 @@ func (r *said) begins(beginning, whole string) bool {
 }
 
 // told is the conversation with this name, with the stored results in the place
-// of the references to them.
-func (r *said) told(name string) ([]object, error) {
+// of the references to them. If the log has a hole, it begins after that.
+func (r *said) told(name string) []object {
 	var messages []object
 	for name != none && name != "" {
 		m, ok := r.messages[name]
-		if !ok {
-			return nil, errors.New("a message of the conversation is not in the thread's log")
+		if !ok || len(messages) > len(r.messages) {
+			messages = append(messages, object{"role": "user", "parts": []any{textPart(unread)}})
+			break
 		}
-		message, err := decodeObject(m.json)
-		if err != nil {
-			return nil, err
-		}
-		parts := partsOf(message)
-		for i, p := range parts {
-			part, _ := p.(object)
-			key, ok := part["stored"].(string)
-			if !ok || part["type"] != "tool-result" {
-				continue
-			}
-			parts[i] = r.result(key, part["call-id"])
-		}
-		messages = append(messages, message)
+		message, _ := decodeObject(m.json) // of what can't be read it says so
+		r.fill(message)
+		messages = append(messages, readMessage(message))
 		name = m.before
 	}
 	slices.Reverse(messages)
-	return messages, nil
+	return messages
+}
+
+// fill puts the stored results into a message.
+func (r *said) fill(message object) {
+	parts := partsOf(message)
+	for i, p := range parts {
+		part, _ := p.(object)
+		key, ok := part["stored"].(string)
+		id, hasID := part["call-id"].(string)
+		if ok && hasID && part["type"] == "tool-result" {
+			parts[i] = r.result(key, id)
+		}
+	}
 }
 
 // shorten makes a conversation fit into limit bytes. It leaves out what is

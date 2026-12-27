@@ -203,16 +203,18 @@ func (r *record) begin(ctx context.Context) error {
 			// the journal has nothing to go on from.
 			fresh := newSaid()
 			ours, err := fresh.note(e)
-			if err != nil {
-				return unreadable(e, err)
-			}
 			if ours {
 				if *into = fresh; into == &before {
 					last = e.Turn
 				}
 			}
+			if err := r.unread(e, into == &now, err); err != nil {
+				return err
+			}
 		} else if _, err := (*into).note(e); err != nil {
-			return unreadable(e, err)
+			if err := r.unread(e, into == &now, err); err != nil {
+				return err
+			}
 		}
 	}
 	if now != nil {
@@ -231,11 +233,7 @@ func (r *record) begin(ctx context.Context) error {
 		ran = true
 		var history []string
 		if before != nil {
-			messages, err := before.conversation()
-			if err != nil {
-				return nil, fmt.Errorf("putting the thread's conversation together: %w", err)
-			}
-			history = shorten(messages, maxHistory)
+			history = shorten(before.conversation(), maxHistory)
 		}
 		// Each has its name before anything that is too large for the log is
 		// left out of it.
@@ -282,8 +280,19 @@ func (r *record) begin(ctx context.Context) error {
 	return nil
 }
 
-func unreadable(e core.Event, err error) error {
-	return fmt.Errorf("the event %d of the thread (%s) can't be read: %w", e.Seq, e.Type, err)
+// unread deals with an event that can't be read. Of an earlier turn, the
+// conversation is made without it. This turn must not go on: what is missing may
+// have been done.
+func (r *record) unread(e core.Event, now bool, err error) error {
+	if err == nil {
+		return nil
+	}
+	err = fmt.Errorf("the event %d of the thread (%s) can't be read: %w", e.Seq, e.Type, err)
+	if now {
+		return err
+	}
+	r.log.Error("the conversation goes on without a part of it", "error", err)
+	return nil
 }
 
 // History implements journal.Log.
