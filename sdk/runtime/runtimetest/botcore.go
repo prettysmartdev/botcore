@@ -1,6 +1,7 @@
 package runtimetest
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -22,8 +23,10 @@ const (
 	// that a runner that lets go without a word doesn't fail the test.
 	leaseTTL    = 5 * time.Second
 	maxAttempts = 5
-	maxRefBytes = 4 << 10
-	eventsPage  = 100
+	// maxHandbacks is how often a runner that stops can hand a turn back uncounted.
+	maxHandbacks = 10
+	maxRefBytes  = 4 << 10
+	eventsPage   = 100
 )
 
 // The statuses of a turn that hasn't ended.
@@ -81,6 +84,7 @@ type turn struct {
 	rt        wire.RuntimeInfo
 	epoch     int64
 	attempts  int
+	handbacks int
 	cancelled bool
 	woken     bool // what a parked turn waits for has arrived
 	steps     []*step
@@ -731,7 +735,7 @@ func (b *botcore) park(t *turn, s *step) wire.Outcome {
 	if !t.rt.Park {
 		return wire.Outcome{Decision: wire.Wait, RetryAfter: 5 * time.Millisecond}
 	}
-	t.status, t.attempts, t.woken = parked, 0, false
+	t.status, t.attempts, t.handbacks, t.woken = parked, 0, 0, false
 	b.write(t, s.Key, "turn.parked", map[string]any{"on": s.Kind, "key": s.Key})
 	b.release()
 	return wire.Outcome{Decision: wire.Parked}
@@ -919,10 +923,13 @@ func (b *botcore) SaveRefs(l wire.Lease, s wire.Save) error {
 		}
 		b.saveRefs(s.Refs)
 		if s.Release {
-			if t := b.turn(s.Unstarted); t != nil && b.accepted(t) && len(t.steps) == 0 {
-				b.write(t, "", "turn.requeued", map[string]any{"attempt": t.attempts})
-				t.status = queued
+			if t := b.turn(cmp.Or(s.Unstarted, s.Stopped)); t != nil && b.accepted(t) && t.handbacks < maxHandbacks {
+				if s.Unstarted != "" && len(t.steps) == 0 {
+					b.write(t, "", "turn.requeued", map[string]any{"attempt": t.attempts})
+					t.status = queued
+				}
 				t.attempts--
+				t.handbacks++
 			}
 			b.release()
 		}

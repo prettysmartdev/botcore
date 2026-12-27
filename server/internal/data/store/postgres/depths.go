@@ -34,6 +34,31 @@ var (
 		SELECT coalesce(d.tenant, ''), ` + micros(`statement_timestamp() - min(o.since)`) + `
 		FROM oldest o LEFT JOIN named d USING (tenant) GROUP BY 1`
 
+	// $1 is as in seenLately, and $2 how many runtimes keep their names. Tokens and
+	// runners are few, and have no index for this. The threads of a runner whose lease
+	// has run out are ready.
+	loadQuery = `WITH known AS (
+			SELECT unnest(runtimes) AS name, 0 AS place FROM tokens WHERE kind = 'runner' AND revoked_at IS NULL
+			UNION ALL
+			SELECT r ->> 'name', 1 FROM runners, jsonb_array_elements(runtimes) r WHERE ` + seenLately + `
+		), named AS MATERIALIZED (
+			SELECT name FROM known GROUP BY name ORDER BY min(place), name LIMIT $2
+		), counted AS (
+			SELECT runtime, count(*) AS ready, 0 AS running, min(ready_at) AS since FROM threads
+			WHERE ` + unowned + ` AND ready_at <= statement_timestamp() GROUP BY runtime
+			UNION ALL
+			SELECT runtime, count(*) FILTER (WHERE lease_until < statement_timestamp()),
+				count(*) FILTER (WHERE lease_until >= statement_timestamp()),
+				min(greatest(ready_at, lease_until)) FILTER (WHERE lease_until < statement_timestamp()) FROM threads
+			WHERE ready_at IS NOT NULL AND (settle OR owner IS NOT NULL) AND owner IS NOT NULL
+				AND ready_at <= statement_timestamp() GROUP BY runtime
+		), load AS (
+			SELECT name, 0 AS ready, 0 AS running, NULL::timestamptz AS since FROM named
+			UNION ALL
+			SELECT coalesce(n.name, ''), c.ready, c.running, c.since FROM counted c LEFT JOIN named n ON n.name = c.runtime
+		)
+		SELECT name, sum(ready)::bigint, ` + micros(`statement_timestamp() - min(since)`) + `, sum(running)::bigint FROM load GROUP BY name`
+
 	inboxDepthQuery = `SELECT count(*), ` + micros(`statement_timestamp() - min(created_at)`) + ` FROM inbox WHERE decided_at IS NULL`
 
 	outboxDepthQuery = fmt.Sprintf(`SELECT count(*), `+micros(`statement_timestamp() - min(created_at)`)+`
@@ -71,6 +96,15 @@ func (s *Store) Depths(ctx context.Context, most int) (out store.Depths, err err
 		_, err := pgx.ForEachRow(rows, []any{&t.Tenant, &us}, func() error {
 			t.Waited = time.Duration(us) * time.Microsecond
 			out.Ready = append(out.Ready, t)
+			return nil
+		})
+		return err
+	})
+	b.Queue(loadQuery, runnerGone, store.DepthsRuntimes).Query(func(rows pgx.Rows) error {
+		var l store.RuntimeLoad
+		_, err := pgx.ForEachRow(rows, []any{&l.Runtime, &l.Ready, &us, &l.Running}, func() error {
+			l.Oldest = time.Duration(us) * time.Microsecond
+			out.Runtimes = append(out.Runtimes, l)
 			return nil
 		})
 		return err

@@ -1,0 +1,211 @@
+{{- if .Values.pooler.enabled }}
+{{- $name := printf "%s-pooler" (include "botcore.fullname" .) }}
+{{- $p := .Values.pooler }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "botcore.labels" (list . "pooler") | nindent 4 }}
+data:
+  pgbouncer.ini: |
+    {{- include "botcore.poolerConfig" . | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "botcore.labels" (list . "pooler") | nindent 4 }}
+spec:
+  replicas: {{ int $p.replicas }}
+  # One that is stopping still has its connections to Postgres.
+  minReadySeconds: 30
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      {{- include "botcore.selector" (list . "pooler") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "botcore.selector" (list . "pooler") | nindent 8 }}
+        app.kubernetes.io/part-of: botcore
+      annotations:
+        checksum/config: {{ include "botcore.poolerConfig" . | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      {{- with .Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- range . }}
+        - name: {{ . }}
+        {{- end }}
+      {{- end }}
+      securityContext:
+        {{- include "botcore.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: pgbouncer
+          image: {{ include "botcore.imageOf" (list $p.image "") | quote }}
+          imagePullPolicy: {{ $p.image.pullPolicy }}
+          command: [pgbouncer, /etc/pgbouncer/pgbouncer.ini]
+          ports:
+            - name: postgres
+              containerPort: 6432
+              protocol: TCP
+          startupProbe:
+            tcpSocket:
+              port: postgres
+            periodSeconds: 1
+            failureThreshold: 30
+          livenessProbe:
+            tcpSocket:
+              port: postgres
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          readinessProbe:
+            tcpSocket:
+              port: postgres
+            periodSeconds: 5
+            timeoutSeconds: 3
+          lifecycle:
+            preStop:
+              exec:
+                # SIGINT has PgBouncer finish the transactions that are open and then
+                # end. At a SIGTERM it would wait for its clients to leave, and botcore
+                # keeps its connections. The first sleep is for the Service to forget it.
+                command: [sh, -c, "sleep 5; kill -INT 1; sleep 20"]
+          resources:
+            {{- toYaml $p.resources | nindent 12 }}
+          securityContext:
+            {{- include "botcore.securityContext" . | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/pgbouncer
+              readOnly: true
+            {{- if .Values.database.caSecret.name }}
+            - name: database-ca
+              mountPath: /etc/botcore/database-ca
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: config
+          projected:
+            sources:
+              - configMap:
+                  name: {{ $name }}
+              - secret:
+                  name: {{ .Values.database.existingSecret.name }}
+                  items:
+                    - key: {{ $p.userlistKey }}
+                      path: userlist.txt
+        {{- include "botcore.databaseVolume" . | nindent 8 }}
+      topologySpreadConstraints:
+        {{- range list "kubernetes.io/hostname" "topology.kubernetes.io/zone" }}
+        - maxSkew: 1
+          topologyKey: {{ . }}
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "botcore.selector" (list $ "pooler") | nindent 14 }}
+          matchLabelKeys: [pod-template-hash]
+        {{- end }}
+      {{- include "botcore.placement" . | nindent 6 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "botcore.labels" (list . "pooler") | nindent 4 }}
+spec:
+  selector:
+    {{- include "botcore.selector" (list . "pooler") | nindent 4 }}
+  ports:
+    - name: postgres
+      port: 6432
+      targetPort: postgres
+      protocol: TCP
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "botcore.labels" (list . "pooler") | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      {{- include "botcore.selector" (list . "pooler") | nindent 6 }}
+{{- if .Values.networkPolicy.enabled }}
+---
+# Only botcore gets to the pooler, and the pooler only to Postgres.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "botcore.labels" (list . "pooler") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "botcore.selector" (list . "pooler") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - ports:
+        - port: postgres
+          protocol: TCP
+      from:
+        - podSelector:
+            matchLabels:
+              {{- include "botcore.selector" (list . "server") | nindent 14 }}
+  egress:
+    {{- include "botcore.dnsEgress" . | nindent 4 }}
+    {{- include "botcore.databaseEgress" . | nindent 4 }}
+{{- end }}
+{{- end }}
+
+{{- define "botcore.poolerConfig" -}}
+{{- $p := .Values.pooler -}}
+[databases]
+* = host={{ $p.host }} port={{ int $p.port }}
+
+[pgbouncer]
+listen_addr = *
+listen_port = 6432
+unix_socket_dir =
+auth_type = scram-sha-256
+auth_file = /etc/pgbouncer/userlist.txt
+pool_mode = {{ $p.mode }}
+; The bound for Postgres. Nothing goes over it, whatever the number of users.
+default_pool_size = {{ int $p.poolSize }}
+max_db_connections = {{ int $p.poolSize }}
+max_client_conn = {{ int $p.maxClientConnections }}
+; botcore prepares its statements. Without this, that fails in the mode "transaction".
+max_prepared_statements = 500
+; After a failover, look again soon.
+server_login_retry = 1
+; A client that can't have a connection gets an error, and botcore tries again.
+query_wait_timeout = 15
+tcp_keepidle = 15
+tcp_keepintvl = 5
+tcp_keepcnt = 3
+server_tls_sslmode = {{ $p.serverTLS }}
+{{- if has $p.serverTLS (list "verify-ca" "verify-full") }}
+server_tls_ca_file = {{ ternary "/etc/botcore/database-ca/ca.crt" "/etc/ssl/certs/ca-certificates.crt" (ne .Values.database.caSecret.name "") }}
+{{- end }}
+log_connections = 0
+log_disconnections = 0
+{{- end }}

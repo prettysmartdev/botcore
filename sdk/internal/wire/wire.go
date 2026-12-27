@@ -89,11 +89,12 @@ func New(o Options) *Conn {
 		h.grant = o.Grant.String() // never empty
 	}
 	auth := connect.WithInterceptors(h)
+	through := transport{o.HTTPClient}
 	return &Conn{
 		o:       o,
 		err:     CheckURL(o.URL),
-		runtime: botcorev1connect.NewRuntimeServiceClient(o.HTTPClient, o.URL, auth),
-		client:  botcorev1connect.NewClientServiceClient(o.HTTPClient, o.URL, auth),
+		runtime: botcorev1connect.NewRuntimeServiceClient(through, o.URL, auth),
+		client:  botcorev1connect.NewClientServiceClient(through, o.URL, auth),
 	}
 }
 

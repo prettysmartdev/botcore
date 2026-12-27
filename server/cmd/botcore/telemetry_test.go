@@ -326,6 +326,27 @@ func TestMetricsAtAnAddressOfTheirOwn(t *testing.T) {
 	if page := get(t, ops+"/metrics"); !strings.Contains(page, "\nbotcore_db_connections_max{") {
 		t.Errorf("/metrics is\n%s", page)
 	}
+	if _, err := http.Get(api + "/botcore.v1.ClientService/GetThread"); err != nil { // without a token
+		t.Fatal(err)
+	}
+	if page := get(t, ops+"/metrics"); strings.Contains(page, "\nbotcore_calls_total{") || !strings.Contains(page, "\nbotcore_schema_outdated") {
+		t.Errorf("before the first call, /metrics is\n%s", page)
+	}
+	call, err := http.NewRequest("POST", api+"/botcore.v1.ClientService/ListThreads", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	call.Header.Set("Botcore-Protocol-Version", command.ProtocolVersion)
+	call.Header.Set("Content-Type", "application/json")
+	call.Header.Set("Authorization", "Bearer "+cfg.Token)
+	if res, err := http.DefaultClient.Do(call); err != nil {
+		t.Fatal(err)
+	} else {
+		_ = res.Body.Close()
+	}
+	if page := get(t, ops+"/metrics"); !regexp.MustCompile(`(?m)^botcore_calls_total\{.*kind="unary".*\} 1$`).MatchString(page) {
+		t.Errorf("after a call, /metrics is\n%s", page)
+	}
 	if text := get(t, ops+"/livez"); text != "alive\n" {
 		t.Errorf("/livez says %q", text)
 	}

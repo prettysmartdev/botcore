@@ -1,0 +1,596 @@
+# botcore on Kubernetes
+
+The [Helm chart](../deploy/chart/botcore/README.md) installs botcore in one of two ways:
+
+- **With the operator**, which is the default. You describe installations, tokens and runners as
+  [resources](#the-operator), and the operator does the steps of an upgrade in the right order.
+  [All their fields](kubernetes-resources.md) have a page of their own.
+- **Without it**, with `operator.enabled=false`. The chart makes plain resources, and you do some steps
+  by hand.
+
+You need Kubernetes 1.30 or newer, Helm 3 or 4, and a Postgres. The chart brings none, but has
+[a small one](../deploy/chart/botcore/examples/postgres.yaml) for trying botcore out.
+
+## Install
+
+Make a namespace, and a Secret with the URL of the database:
+
+```sh
+kubectl create namespace botcore
+kubectl -n botcore create secret generic botcore-database \
+  --from-literal=url='postgres://botcore:PASSWORD@db.example.com/botcore?sslmode=verify-full'
+```
+
+Or, to try it out, the Postgres of the examples, which has that Secret with it:
+
+```sh
+kubectl -n botcore apply -f deploy/chart/botcore/examples/postgres.yaml
+```
+
+In the user, the password and the name of the database, write `@` as `%40` and `/` as `%2F`. A URL with
+more than one `@` is refused, but for those in its options.
+
+Then install the chart:
+
+```sh
+helm install botcore oci://ghcr.io/prettysmartdev/charts/botcore --version VERSION \
+  -n botcore --set database.existingSecret.name=botcore-database
+```
+
+The namespace can have the label `pod-security.kubernetes.io/enforce=restricted`. Every pod of the
+chart keeps to that.
+
+Give the pods as many connections as Postgres has for them: `database.maxConnections` is
+`max_connections` of Postgres, 100 by default. The chart refuses values with which botcore could
+need more, and says the numbers. [Its README](../deploy/chart/botcore/README.md#connections-to-postgres)
+has the sum.
+
+## The first tokens and runners
+
+With the operator, both are resources, a [`BotcoreToken`](#tokens) and a [`RunnerPool`](#runners).
+[`runnerpool.yaml`](../deploy/chart/botcore/examples/runnerpool.yaml) is an example with a pool of
+runners and a token for a service:
+
+```sh
+kubectl -n botcore apply -f runnerpool.yaml
+kubectl -n botcore get runnerpool,botcoretoken
+```
+
+Without it, make the tokens with the command line in a pod of botcore. Each is shown once:
+
+```sh
+kubectl -n botcore exec deploy/botcore -c botcore -- /botcore token create service --scope acme --verbs read,write,decide
+kubectl -n botcore exec deploy/botcore -c botcore -- /botcore token create runner --runtime echo --tenant acme
+```
+
+Put the second into a Secret, and run your runners as in
+[`runner.yaml`](../deploy/chart/botcore/examples/runner.yaml). Its labels put them under the chart's
+NetworkPolicy for runners.
+
+Services in the cluster reach botcore at `http://botcore.botcore.svc:8080`, or with `https` if botcore
+has a certificate.
+
+## Upgrade
+
+Look at the notes of the release first. They say whether it changes botcore's tables.
+
+### With the operator
+
+Helm installs the definitions of the resources once and never changes them. So bring them up to date
+first, and then the rest:
+
+```sh
+helm show crds oci://ghcr.io/prettysmartdev/charts/botcore --version VERSION |
+  kubectl apply --server-side --force-conflicts -f -
+helm upgrade botcore oci://ghcr.io/prettysmartdev/charts/botcore --version VERSION -n botcore -f values.yaml
+```
+
+`helm upgrade` returns before the operator is done. `kubectl -n botcore get botcore` shows how far it is.
+The new version of the operator then asks the database, with the new image of botcore, what tables it has:
+
+- **The tables are right.** The instances are replaced one after the other, and there is no downtime.
+- **They have to be migrated.** All instances stop. Once no pod is left, the migration runs, and then the new instances start. Until then nothing answers.
+- **They are newer than the image.** The upgrade is refused with the condition `Degraded`, the reason `DowngradeRefused` and an Event. Nothing is changed, and the old instances go on. If the URL of the database has changed too, they have stopped before the operator could know that, and none runs.
+- **The database can't be reached.** Nothing is changed until it can.
+- **The cluster wouldn't take what is to be made**, for example because a request for memory is over its limit, or because of a quota. The operator asks for that before it changes or stops anything, whether the tables have to change or not. What runs stays as it is, down to the Service and the address that the runners of a `RunnerPool` have, and the condition has the reason `ObjectRefused` and what the cluster said. A cluster can also refuse the pods alone, which nobody knows before they are made: then `Degraded` has what Kubernetes says.
+
+If a migration fails, it is tried again until it works, and no instance runs meanwhile. That is on purpose: a correct database comes before a short downtime. If you put the old image back before anything was changed, the old instances start again, once no pod is left that was told to stop.
+
+A migration that takes longer than `migration.activeDeadlineSeconds`, 30 minutes by default, is stopped and tried again. The condition is `Degraded` meanwhile, with the reason `MigrationFailed`. botcore changes the tables version by version: those that were finished stay, and the next try goes on with the one after them. Of that one, only the transaction that was going on is undone. A version can have several, and the earlier ones stay too. So a single transaction that needs more time than that never gets done until you raise the number. With millions of threads, look at the notes of the release first for how long its migration takes. The other Jobs of the operator only take a moment, and are stopped after 10 minutes.
+
+[What a downtime does to turns that run](#turns-that-run-in-a-downtime) is the same as without the operator.
+
+An old instance that can't be stopped, such as one on a node that was lost, holds the migration up. The condition says `InstanceSurvives` and which pod it is. Look at its node. The operator never deletes such a pod by force, because it could still run. If the pod should have ended before the upgrade, nothing is stopped and the old version goes on. If its node is lost only then, all instances have stopped already, and none runs, not with the old image either, until the pod is gone. Once you are sure that the node is off, delete its Node object, or the pod with `kubectl delete pod --grace-period=0 --force`.
+
+When the URL of the database changes, all instances stop, and only then does the operator ask the database and start new ones. The operator can't tell a new password from another database, and instances of two databases must never work beside each other. So a new password costs a short downtime: the old instances have to end, two Jobs run, and the new ones start. Choose the moment for it, and keep the old password valid until the new instances run. An instance on a node that was lost holds this up too, and then none runs until its pod is gone, so look for one before. With a URL that is wrong, nothing runs until it is right again: the condition says `CheckFailed`. With one of a database whose tables are too new for the image, it says `DowngradeRefused`, and nothing runs either. The same goes for `database.schema`, for the URL that goes past a pooler, and for the name of a Secret.
+
+A new certificate of the database's authority replaces the instances one after the other. What else changes in a Secret, such as its annotations, changes nothing here. If the Secret or its key is gone, what runs goes on. If only another one of them is gone, for example that of the certificate, a new URL still stops all instances.
+
+A container reads the URL when it starts, and the operator can only compare the Secret with what it last gave the instances. So change the URL only while the operator runs, and give it time to stop the instances before you change it again. If the URL changes while the operator is away, or changes and changes back before it has looked, an instance that starts in between works on the other database beside the rest. If you can't be sure of that, set `suspend: true` first, wait until no instance runs, change the URL and set it to `false` again.
+
+`suspend: true` stops all instances and keeps the operator away from the database. Set it before you restore a database or move it, and set it back when the database and its URL are as they should be. [Then look at the tokens](#after-a-restore).
+
+### Without the operator
+
+If the tables stay as they are, `helm upgrade` is all. It replaces the pods one after the other, and
+there are never fewer that are ready.
+
+If they change, botcore has to be stopped first. That is a downtime: nothing is lost, but nothing is
+answered or run until the new version is there.
+
+```sh
+kubectl -n botcore scale deploy/botcore --replicas=0
+kubectl -n botcore wait --for=delete pod --timeout=2m \
+  -l app.kubernetes.io/instance=botcore,app.kubernetes.io/component=server
+helm upgrade botcore oci://ghcr.io/prettysmartdev/charts/botcore --version VERSION -n botcore -f values.yaml --timeout 30m
+kubectl -n botcore scale deploy/botcore --replicas=2
+```
+
+Before it changes anything else, `helm upgrade` runs `botcore migrate` in a Job and waits for it. The last
+line is for a Deployment with autoscaling, whose number of pods Helm leaves alone.
+
+If you forget to stop the pods, the Job changes nothing and fails, `helm upgrade` fails with it, and the
+old version goes on. `kubectl -n botcore logs job/botcore-migrate` says why. A migration that was
+interrupted goes on where it was with the next `helm upgrade`.
+
+The chart asks the cluster whether pods of the release are running. Tools that only render it, such as
+Argo CD, can't. There the Job only ever makes the tables of an empty database. For an upgrade that changes
+them, stop botcore, set `migration.mode` to `always` for this one time, and set it back afterwards.
+
+### Back to an older version
+
+An older botcore refuses tables that are newer than it. `botcore migrate` never makes them older. So go back
+only if the upgrade left the tables alone, or restore a backup from before it.
+
+- **With the operator,** `helm rollback` puts the old image back. If the tables are still right for it, the
+  instances are replaced one after the other. If not, the downgrade is refused as above, and the instances that
+  run go on.
+- **Without it,** `helm rollback` runs no Job, so nothing asks before. If the tables are too new, the old version's
+  pods never get ready, and the pods that run stay. Then go forward again, with `helm upgrade` to the newer version.
+
+Helm never changes the definitions of the resources, also not back. The newer ones do for an older operator.
+
+### Turns that run in a downtime
+
+The calls of apps fail until botcore is back. A submit that has a key can be repeated until it is accepted, and
+its turn runs once.
+
+Runners go on with the turns that they have, and store the results once botcore is back. But if a runner
+can't reach botcore for 20 seconds, it stops its turns. That is two thirds of `BOTCORE_LEASE_TTL`. Another
+runner then goes on with them, but a turn fails if its runtime can't replay, or if it was in the middle of a
+step with the effect `once`.
+
+If that matters to you, stop your runners first, with `replicas: 0`, or with `scaling: {mode: None, min: 0}`
+for a `RunnerPool`. Give them the time to finish: a turn that is handed back goes on elsewhere only if its
+runtime can replay, and else fails as well. That time is `FinishTimeout` in the runner's code, and the grace
+period of the pod has to have room for it. Start them again after the upgrade. Turns that are submitted until botcore stops wait for them.
+
+## Uninstall
+
+```sh
+helm uninstall botcore -n botcore
+```
+
+With the operator, a Job first deletes the `Botcore` with its tokens and pools, and waits for that. If the
+operator doesn't run at that moment, the Job fails and Helm stops. Get the operator to run again, or
+remove the finalizers of the tokens by hand; they then stay valid in the database.
+
+The Job waits for less than 5 minutes, and Helm by default no longer than that. If the runners of a pool
+may take longer to end, delete the pools first, and wait until they are gone.
+
+The Job is a hook of Helm's, `pre-delete`. Tools that render the chart and apply it
+themselves don't all run it: with Argo CD, that depends on the version. If yours doesn't, delete the resources
+[in the right order](#to-remove-it) before you delete the application.
+
+What stays:
+
+- The database, and every Secret and resource that you made yourself.
+- The three definitions, because deleting them deletes every `Botcore` in the cluster:
+  `kubectl get crd | grep botcore.prettysmart.dev`.
+- With the operator, its Lease `botcore-operator.botcore.prettysmart.dev`, which holds nothing.
+- After a failed upgrade, the Job `botcore-migrate` for a day, so that you can read its log.
+
+### Install again on the same database
+
+With the operator, the installation goes on with the database that it finds, and migrates it if the version is
+newer. Without the operator, the Job of an install only makes the tables of an empty database, because the chart
+can't see what else uses one that isn't empty. So if you install a version with newer tables than those that are
+there, the Job fails, and says that they have to be migrated. Make sure that nothing else works with the
+database, and install with `--set migration.mode=always` this one time.
+
+### Switch between the two ways
+
+The Deployment has the same name with the operator and without it, and neither takes over the other's. So
+uninstall, and install again the other way with the same Secret. That is a downtime, and the database keeps everything.
+
+- **From the chart alone to the operator:** the tokens that you made go on working. Make `BotcoreToken`s and
+  `RunnerPool`s at your own pace.
+- **From the operator to the chart alone:** the uninstall ends the pools and revokes the tokens of all
+  `BotcoreToken`s. Make new tokens by hand after the install, and give them to your services and runners. Tokens
+  that you made with the command line stay.
+
+Some values are only for one of the two, such as most of `lifecycle`. The chart says so if one doesn't fit.
+
+## Gateways and streams
+
+Runners and live readers keep streams open for hours. So a gateway has to:
+
+- pass on what comes at once, without collecting it.
+- set no limit on how long a call takes.
+- leave a stream alone on which nothing comes for a while. A reader of a quiet tenant is such a stream.
+
+It should also speak HTTP/2 to botcore, without TLS (h2c) if botcore has no certificate. Everything works over
+HTTP/1.1 too, but with HTTP/2 the streams of many readers and runners share a few connections. The port of the
+Service says so with `appProtocol`, which gateways for the Gateway API follow.
+
+When a gateway ends a stream at a limit, the SDK connects again and goes on where it was. A reader misses nothing and
+sees nothing twice, but each time it takes a moment, so no limit is better.
+[Operations](../aspec/devops/operations.md#behind-a-proxy) has more.
+
+Runners that are in the cluster should go to the Service directly.
+
+### Gateway API
+
+```yaml
+httpRoute:
+  enabled: true
+  parentRefs:
+    - name: botcore
+  hostnames: [botcore.example.com]
+```
+
+The chart makes the route, and turns its limits on time off. The Gateway is yours.
+[`gateway-envoy.yaml`](../deploy/chart/botcore/examples/gateway-envoy.yaml) has one for Envoy Gateway, where the
+route is enough: it also keeps quiet streams.
+
+### Ingress
+
+For Traefik, which only speaks HTTP/2 to botcore without TLS if it is told to:
+
+```yaml
+ingress:
+  enabled: true
+  className: traefik
+  hosts: [botcore.example.com]
+  tlsSecret: botcore-example-com
+service:
+  annotations:
+    traefik.ingress.kubernetes.io/service.serversscheme: h2c # https if botcore has a certificate
+```
+
+Another controller has other annotations for the same: HTTP/2 to the backend, no buffering, and no limits on
+time.
+
+### TLS from botcore itself
+
+botcore can have a certificate of its own, from a Secret of the type `kubernetes.io/tls`:
+
+```yaml
+tls:
+  existingSecret: botcore-tls
+```
+
+or from cert-manager, with a `Certificate` that the chart makes:
+
+```yaml
+certificate:
+  enabled: true
+  issuerRef:
+    name: internal
+```
+
+A renewed certificate is used without a restart. The kubelet can take a minute or two to bring it into the
+pod.
+
+## The pooler
+
+PgBouncer lets more pods share the connections of Postgres.
+[`values-pooler.yaml`](../deploy/chart/botcore/examples/values-pooler.yaml) shows the Secret and the values.
+It runs in the mode `transaction`, where botcore looks for news every second by itself (`bus: poll`).
+[Operations](../aspec/devops/operations.md#behind-a-pooler) has the modes, and what works in which.
+
+You need it only if the sum above doesn't fit into `max_connections`, and that can't be raised.
+
+## Metrics, alerts and traces
+
+```yaml
+metrics:
+  podMonitor:
+    enabled: true
+  prometheusRule:
+    enabled: true
+  dashboard:
+    enabled: true
+telemetry:
+  endpoint: http://otel-collector.monitoring:4318
+```
+
+The first two need the Prometheus Operator. Prometheus often picks them by a label, which
+`metrics.podMonitor.labels` and `metrics.prometheusRule.labels` add. The metrics need no token, so the
+NetworkPolicy lets only the namespace `monitoring` at them: `networkPolicy.monitoring` changes that.
+
+Without the Prometheus Operator, scrape the port `ops` of the pods at `/metrics`.
+
+## Scaling
+
+The autoscaler goes by CPU, for which the cluster needs the metrics server. With an adapter that brings
+metrics of Prometheus to the autoscaler, it can go by botcore's own as well:
+
+```yaml
+autoscaling:
+  metrics:
+    - type: Pods
+      pods:
+        metric:
+          name: botcore_calls_per_second # rate(botcore_calls_total[1m]), a rule of the adapter
+        target:
+          type: AverageValue
+          averageValue: "200"
+```
+
+### Sizing
+
+The defaults are 250m of CPU and 256Mi of memory with a limit of 512Mi. This is what one pod with them did:
+
+| Threads that are busy | Turns per second | CPU of the pod | Memory at most | Connections at most |
+|---|---|---|---|---|
+| 0 | 0 | | 14 MiB | 10 |
+| 10 | 10 | 0.35 cores | 25 MiB | 11 |
+| 25 | 24 | 0.60 cores | 32 MiB | 13 |
+| 50 | 47 | 0.92 cores | 38 MiB | 13 |
+| 100 | 75 | 1.16 cores | 46 MiB | 13 |
+
+A turn took a second on average, with two steps and eight pieces of text, and three readers followed all of
+them. The pod may have 15 connections with the default `poolSize`. With 200 busy threads it did 55 turns per
+second, and some submits failed as `unavailable`, because writes had all the connections that they may use.
+
+These numbers are from a test cluster on one machine with 4 cores, which also ran Postgres, the
+runners and the clients. It was 89% busy at 100 threads, so that row is as much the limit of the machine
+as of the pod. They say what a pod needs for a load like this one, and not what botcore can do on machines
+of its own, with a database elsewhere, with thousands of readers, with long texts or over days. Measure
+your own load before you rely on a number.
+
+So the 250m are for a pod with few turns, up to about 7 per second here. One that has more takes more, if the
+node has it to spare. If you know that yours will have, request it: 1 core for about 50 turns per second.
+
+There is no limit for CPU. botcore would be slowed down at one even when the node has time left, and a
+runner whose lease isn't renewed in time looks lost. The limit for memory protects the node.
+
+## Network policies
+
+The chart limits who may connect to what, if the cluster's network enforces NetworkPolicies:
+
+| Pods | Who reaches them | What they reach |
+|---|---|---|
+| botcore | Everybody at the API, or `networkPolicy.clients`. `networkPolicy.monitoring` at the port for metrics and health | Postgres, the DNS, the collector for telemetry |
+| The Job for the migration | Nobody | Postgres and the DNS |
+| The pooler | botcore | Postgres and the DNS |
+| The operator | Nobody, or `networkPolicy.monitoring` at its metrics | Everything, because the address of the cluster's API differs everywhere |
+| Runners with the labels of the example | Nobody | botcore, the DNS and `networkPolicy.runners.extraEgress` |
+
+A NetworkPolicy knows pods and addresses, and no names. So for a Postgres outside of the cluster the chart
+allows port 5432 at any address, unless `networkPolicy.database` has its addresses. If these can change, use
+the firewall of the database as well.
+
+Where policies are enforced, the network needs a moment to learn the address of a new pod, and refuses its
+connections until then. So the migration waits for the database, and a new pod of botcore does for up to 30
+seconds (`botcore serve --wait 30s`). After that it starts again. A setting that is wrong, such as a password or a
+certificate of Postgres that the URL doesn't accept, isn't waited for: the log says it at once.
+
+## Several installations
+
+- In several namespaces: install the chart in each. Each has its own operator, which looks after its
+  namespace. Or one for all: `operator.watchNamespaces: ["*"]` in the first, and `operator.install=false`
+  in the others.
+- In one database: give each a Postgres schema of its own, which has to exist, with `database.schema`.
+  `database.maxConnections` is then the part of the connections that each may have.
+
+## The operator
+
+The operator installs botcore, migrates its database, makes tokens and runs runners. You describe them as three resources:
+
+| Resource | What it is |
+|---|---|
+| `Botcore` | One installation: its instances, how to reach them, and its database |
+| `BotcoreToken` | A token, which the operator writes into a Secret, rotates and revokes |
+| `RunnerPool` | Runners with one image, with their own token, that are scaled by what is queued |
+
+[All fields](kubernetes-resources.md) has the whole list. Everything that the operator does you can also do yourself, see
+[By hand](#by-hand).
+
+### Installations
+
+The chart makes this resource from its values. Without the chart, you write it yourself, with the URL of the database
+in a Secret as [above](#install):
+
+```yaml
+apiVersion: botcore.prettysmart.dev/v1alpha1
+kind: Botcore
+metadata:
+  name: botcore
+spec:
+  image: ghcr.io/prettysmartdev/botcore:1.2.3
+  replicas: 2
+  database:
+    urlSecret: {name: botcore-db}
+```
+
+```sh
+kubectl get botcore,botcoretoken,runnerpool
+kubectl describe botcore botcore   # the conditions, and the Events of what happened
+```
+
+The operator makes a Deployment, a Service, a ServiceAccount, a PodDisruptionBudget, a NetworkPolicy and, with `autoscaling`, a HorizontalPodAutoscaler, all with the name of the resource. The Secret `NAME-fingerprint` has a random key, with which the operator sees whether the database's URL has changed. They go with it when it is deleted. The database stays. If there is something with that name already that the operator hasn't made, it leaves it alone and says so.
+
+To upgrade, change `spec.image`. [What happens then](#with-the-operator) depends on the tables.
+
+#### Its connections
+
+Each instance has `poolSize` connections, up to `catchUps` and one more for live readers, and two for the bus `postgres`: 15 with the defaults. The operator starts no more instances than fit into `maxConnections`, less `reservedConnections`, two for itself and those of two more instances, which there can be during an update. With the defaults that is 4. If you ask for more, it runs as many as fit, and the condition `Degraded` with the reason `ConnectionBound` has the numbers.
+
+#### Its conditions
+
+| Condition | True means |
+|---|---|
+| `Ready` | At least one instance answers |
+| `Migrated` | The tables are what the running image needs |
+| `Progressing` | Something is going on. The reason says what |
+| `Degraded` | Something is wrong. The reason and the message say what |
+
+Reasons of `Degraded`: `SecretMissing`, `CheckFailed`, `DowngradeRefused`, `OldLayout`, `InstanceSurvives`, `MigrationFailed`, `TooFewConnections`, `ConnectionBound`, `TablesNewer`, `NameTaken`, `ObjectRefused`. The last two come at a `BotcoreToken` and a `RunnerPool` as well. While a pool or its token is refused, its pods stay as they were and are still scaled.
+
+Events: `RollingUpdate`, `Stopping`, `MigrationStarted`, `Migrated`, `GenerationRaised`, `UpgradeRefused`, and one with the reason of `Degraded` whenever that begins.
+
+### Tokens
+
+```yaml
+apiVersion: botcore.prettysmart.dev/v1alpha1
+kind: BotcoreToken
+metadata:
+  name: shop
+spec:
+  botcore: {name: botcore}
+  kind: service        # or runner, or admin
+  scope: acme/shop
+  verbs: [read, write]
+```
+
+The Secret `shop` then has two keys: `token`, and `url`, where botcore is in the cluster. The database gets only the SHA-256 of the token.
+
+- **To rotate it,** write something else into `spec.rotation`, such as the date. The Secret gets a new token, and the old one works for `spec.overlap` more, 10 minutes by default. Programs that read the token at their start have to be restarted in that time.
+- **The runners of a `RunnerPool`** are replaced by the operator. Their old token works for as long as a pod is there that may have it, also while that pod ends. A pod reads the Secret when it starts, so one that was made before a rotation may have the token from before it or any later one. All of those stay. So if the new pods never get ready, for example because of a wrong image, the old ones go on, and so does the old token, without a limit. The condition of the `BotcoreToken` says which token and which pods those are. To end it at once, run `botcore token revoke ID`.
+- **If you change what it may do,** it is rotated too.
+- **If you delete the Secret, or change the token in it,** the operator makes a new one, because nobody else has the old one. The old one is revoked after the overlap.
+- **If you delete the resource,** its tokens are revoked, and only then does it go. With a `RunnerPool` that is deleted, that happens after its pods have ended, which can take `gracePeriodSeconds`. The condition then says `WaitingForPods`. If you delete only the `BotcoreToken` of a pool, it is revoked at once, and the pool gets another one.
+- **After a restore of the database,** the operator stores the token again if the backup is from before it. If the database has it as revoked, it makes a new one. [Revoke again](#after-a-restore) what was revoked since the backup.
+
+Whoever may read Secrets in the namespace can read the token.
+
+#### After a restore
+
+A restored database has its tokens as they were at the time of the backup. One that was revoked later is valid again. That goes for tokens of the command line, for those of `BotcoreToken`s that were deleted since, and for those that a rotation had replaced. The operator stores what is missing, but it doesn't know of tokens that it no longer looks after. So revoke them again, as a step of every restore:
+
+1. If the old database still answers, store what `botcore token list` says before you restore. It has all tokens with their ids, also the revoked ones. Better, keep such a list outside of the database all the time. The Event `Revoked` of the operator has the id too.
+2. After the restore, before `suspend` goes back to false, compare that list with what `botcore token list` says now. The command line only needs the database's URL, and no instance.
+3. Run `botcore token revoke ID` for each one that shouldn't work.
+
+If you have no such list, revoke every token that you don't know. The ids that a `BotcoreToken` uses are in its status.
+
+A move to another database is no different for the old one: whatever tokens it has at that time go on working there. That goes for those in the Secrets, which the operator stores in the new database too, and for those that a rotation has just replaced: the operator revokes them only in the database that the installation uses when their time has come. If the old database stays, and somebody could start botcore on it again, look at `botcore token list` there before you do, and revoke what shouldn't work.
+
+#### A token that can't be revoked
+
+If the database can't be reached, a deleted `BotcoreToken` stays, and the operator goes on trying. After 10 minutes it tries every 5 minutes, and the condition has the reason `RevokeFailed`. If the database is gone for good, let the resource go:
+
+```sh
+kubectl annotate botcoretoken shop botcore.prettysmart.dev/force-delete=true
+```
+
+If the database is still there, the token then works on. Revoke it yourself with `botcore token revoke ID`. The Event `NotRevoked` has the ids. The same goes for a namespace that is deleted: nothing can run there any more, so nothing is revoked. Delete the `BotcoreToken`s first if the database stays.
+
+### Runners
+
+```yaml
+apiVersion: botcore.prettysmart.dev/v1alpha1
+kind: RunnerPool
+metadata:
+  name: support
+spec:
+  botcore: {name: botcore}
+  image: registry.example.com/support-runner:7
+  runtimes: [support]
+  tenants: [acme]
+  slots: 10
+  env:
+    - name: MODEL_KEY
+      valueFrom: {secretKeyRef: {name: model, key: key}}
+  networkPolicy:
+    egress:
+      - ports: [{port: 443, protocol: TCP}]   # the model
+  scaling: {min: 0, max: 20}
+```
+
+The image gets these variables, and your program has to use them:
+
+| Variable | |
+|---|---|
+| `BOTCORE_URL`, `BOTCORE_TOKEN` | Where botcore is, and the pool's own token |
+| `BOTCORE_RUNNER_SLOTS` | `slots`: how many threads the pod may hold at once |
+| `BOTCORE_RUNNER_GRACE_SECONDS` | `gracePeriodSeconds`: when the pod is killed after it was told to stop |
+
+The Deployment, the ServiceAccount, the NetworkPolicy and the `BotcoreToken` of a pool are called `NAME-runner`.
+
+The SDKs read none of them by themselves. How long a runner goes on after it was told to stop is in its code: `FinishTimeout` (0 by default) for turns that run, and then `PauseTimeout` (30 seconds by default) to hand back what is left. In TypeScript they are `finishTimeout` and `pauseTimeout`. The operator can't see them, so `gracePeriodSeconds` has to be at least their sum and 5 more: the default of 60 has room for a `FinishTimeout` of 25 seconds. If it is shorter, the pod is killed in the middle, and its turns wait until their leases run out.
+
+When a pool changes, a new pod has to be ready for `minReadySeconds`, 10 by default, before an old one is stopped. Without a `readinessProbe`, a pod is ready as soon as it runs, so an image that ends right after its start doesn't replace the old pods, and one that runs without working does. If your runner can say that it works, give the pool a `readinessProbe`. There is a `livenessProbe` too. It shouldn't go by whether the runner reaches botcore: a restart doesn't help there, and breaks off its turns. Both are as in a pod, and the kubelet can ask them although the NetworkPolicy lets nobody else in.
+
+With TLS at botcore, the pods also get `SSL_CERT_DIR` and `NODE_EXTRA_CA_CERTS`, so that Go and Node trust the authority in `ca.crt`. A pool that sets one of the two itself keeps its own.
+
+Nobody can connect to the pods, and they can connect to botcore and the DNS only, and to what `networkPolicy.egress` has. `egress: [{}]` allows everything.
+
+#### Scaling
+
+| Mode | Who sets the number of pods |
+|---|---|
+| `Operator` | The operator, by what waits and runs for the pool's runtimes. It needs nothing else in the cluster |
+| `KEDA` | KEDA, with a ScaledObject that the operator makes. It reads the same numbers from your Prometheus |
+| `HPA` | A HorizontalPodAutoscaler that the operator makes. It needs an adapter for external metrics |
+| `None` | You: there are always `min` pods |
+
+In the mode `Operator`:
+
+- The number is what waits and runs, divided by `slots` and rounded up, between `min` and `max`.
+- If a turn waits longer than `maxWaitSeconds` all the same, there are more, up to twice as many.
+- More pods come at once. Fewer come only after fewer have been enough for `scaleDownAfterSeconds`.
+- With `min: 0` there is no pod while nothing waits or runs. The operator looks every 5 seconds, and botcore counts every 15. So the first turn waits up to 20 seconds, and for as long as the pod takes to start.
+- If botcore can't be asked, or its metrics don't have one of the pool's runtimes, the number stays, and the condition `Scaling` is false with the reason `NumbersMissing`.
+- If two pools serve the same runtime, each counts all turns of it, because nobody can tell which of the two a turn will go to. There can be more pods than needed, never too few. Give the pools different runtimes if that costs too much.
+
+A pod that goes takes no new turns. It finishes what it has within its `FinishTimeout`, and hands back the rest. Another runner goes on with that if the runtime can replay. That is no attempt the first 10 times since the turn last parked, whether it had begun on the pod or not. After that each time counts. If the runtime can't replay, the turn fails, so give such a runtime a `FinishTimeout` as long as its turns.
+
+In the mode `HPA`, the adapter has to make the metric `botcore_runtime_turns_wanted` with the label `runtime_id`:
+
+```
+max by (runtime_id) (botcore_runtime_turns_ready) + max by (runtime_id) (botcore_runtime_turns_running)
+```
+
+The metrics have an identifier in place of a runtime's name. The operator gets those of a pool's runtimes from botcore when it stores the token of the pool, and keeps them in the status of the `BotcoreToken` `NAME-runner`. So it has no token of its own, and a runtime needs no thread before its pool can be scaled. Until that token is stored, also in another database after a change or a restore, the condition `Scaling` is false with the reason `NumbersMissing`.
+
+### The program
+
+It runs as a Deployment, with one pod or more. Only one of them works at a time: the others wait for its Lease.
+
+| Flag | Default | |
+|---|---|---|
+| `--watch-namespaces` | all | The namespaces to work in, with commas between them. With it, the operator needs its rights only there. The chart sets it from `operator.watchNamespaces`, by default to its own namespace |
+| `--leader-elect` | `true` | Turn it off only for a single process on your own machine |
+| `--metrics-bind-address` | `127.0.0.1:8080` | The operator's own metrics. On any address but a loopback one they have TLS, and whoever reads them needs a token of the cluster that may `get` `/metrics` |
+| `--health-probe-bind-address` | `:8081` | `/healthz` and `/readyz` |
+
+It needs `POD_NAMESPACE`, its own namespace. [`operator/config/rbac/role.yaml`](../operator/config/rbac/role.yaml) has the rights that it needs, besides those for its Lease and for Events in its own namespace. It can read all Secrets of the namespaces that it works in, because Kubernetes can't limit that to those that it makes. So anyone who can run a program as the operator can read them too.
+
+Two operators must not work in the same namespace, unless they share a Lease.
+
+While the operator is away, everything that it has made goes on. Nothing is scaled, rotated or upgraded.
+
+#### To remove it
+
+The operator has to be there to revoke tokens. Delete the resources first, and the operator last:
+
+```sh
+kubectl delete runnerpool,botcoretoken --all
+kubectl delete botcore --all
+```
+
+`botcore-operator remove --namespace NS --name NAME` does the same for one installation, with the pools and tokens that refer to it, and waits until all is gone. The Helm chart runs that before an [uninstall](#uninstall).
+
+### By hand
+
+| The operator | You |
+|---|---|
+| Asks what the tables are | `botcore migrate --check` ends with 0 (up to date), 3 (migrate), 4 (newer) or 5 (can't be reached) |
+| Upgrades with the same tables | Change the image of the Deployment |
+| Upgrades with a migration | Scale the Deployment to 0, wait until no pod is left, run `botcore migrate`, change the image, and scale it back. An autoscaler does nothing while the number is 0 |
+| Makes a token | `botcore token create service --scope acme/shop --verbs read,write`, and put it into a Secret |
+| Rotates a token | Create another one, change the Secret, restart what uses it, and `botcore token revoke` the old one |
+| Runs a pool | A Deployment with the token in `BOTCORE_TOKEN`, and a HorizontalPodAutoscaler or a ScaledObject on the metrics above |

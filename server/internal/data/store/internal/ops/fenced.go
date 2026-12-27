@@ -139,24 +139,33 @@ func (f *Fenced) changed(c store.TurnChange) {
 	did.Turns = append(did.Turns, c)
 }
 
-var unstartTurn = SQL(`UPDATE turns SET status = 'queued', attempts = attempts - 1, epoch = 0,
-		runtime_version = CASE WHEN attempts > 1 THEN runtime_version ELSE '' END,
-		started_at = CASE WHEN attempts > 1 THEN started_at END
-	WHERE id = $1 AND thread_id = $2 AND status = 'running' AND epoch = $3
+var unstartTurn = SQL(`UPDATE turns SET status = 'queued', attempts = attempts - 1, handbacks = handbacks + 1, epoch = 0,
+		runtime_version = CASE WHEN attempts > 1 OR ran THEN runtime_version ELSE '' END,
+		started_at = CASE WHEN attempts > 1 OR ran THEN started_at END
+	WHERE id = $1 AND thread_id = $2 AND status = 'running' AND epoch = $3 AND handbacks < $4
 	  AND NOT EXISTS (SELECT 1 FROM steps WHERE turn_id = turns.id)
 	RETURNING attempts + 1`)
 
 // UnstartTurn implements store.Fenced.
-func (f *Fenced) UnstartTurn(ctx context.Context, turn string) (int, error) {
+func (f *Fenced) UnstartTurn(ctx context.Context, turn string, most int) (int, error) {
 	var undone int
-	err := get(ctx, f.t, []any{&undone}, unstartTurn, Ident(turn), f.thread.ID, f.thread.Epoch)
+	err := get(ctx, f.t, []any{&undone}, unstartTurn, Ident(turn), f.thread.ID, f.thread.Epoch, most)
 	if errors.Is(err, ErrNoRow) {
 		return 0, nil
 	}
 	return undone, err
 }
 
-var parkTurn = SQL(`UPDATE turns SET status = 'parked', attempts = 0, resume = FALSE WHERE id = $1 AND status = 'running' RETURNING ` + trace)
+var uncountTurn = SQL(`UPDATE turns SET attempts = attempts - 1, handbacks = handbacks + 1, ran = TRUE, epoch = 0
+	WHERE id = $1 AND thread_id = $2 AND status = 'running' AND epoch = $3 AND attempts > 0 AND handbacks < $4`)
+
+// UncountTurn implements store.Fenced.
+func (f *Fenced) UncountTurn(ctx context.Context, turn string, most int) error {
+	_, err := do(ctx, f.t, uncountTurn, Ident(turn), f.thread.ID, f.thread.Epoch, most)
+	return err
+}
+
+var parkTurn = SQL(`UPDATE turns SET status = 'parked', attempts = 0, handbacks = 0, resume = FALSE WHERE id = $1 AND status = 'running' RETURNING ` + trace)
 
 // ParkTurn implements store.Fenced.
 func (f *Fenced) ParkTurn(ctx context.Context, turn string) error {

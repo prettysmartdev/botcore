@@ -24,6 +24,7 @@ const (
 	notStarted = "botcore is starting"
 	isStopping = "botcore is stopping"
 	isReady    = "ready"
+	isOutdated = "this instance is older than the database's tables"
 )
 
 // health knows whether the instance can take calls. All who ask at the same time
@@ -56,14 +57,22 @@ func (h *health) serving() {
 	}
 }
 
-// stop makes the instance not ready from now on, and returns when no check runs
-// any more, so that the database can close. It breaks one off that does.
-func (h *health) stop() {
+// never makes the instance not ready from now on, for a reason that stays. It waits
+// for nothing: a check that runs is broken off.
+func (h *health) never(reason string) {
 	h.mu.Lock()
-	h.always = isStopping
-	asking := h.asking
+	h.always = reason
 	h.mu.Unlock()
 	h.end()
+}
+
+// stop makes the instance not ready from now on, and returns when no check runs
+// any more, so that the database can close.
+func (h *health) stop() {
+	h.never(isStopping)
+	h.mu.Lock()
+	asking := h.asking
+	h.mu.Unlock()
 	if asking != nil {
 		<-asking
 	}

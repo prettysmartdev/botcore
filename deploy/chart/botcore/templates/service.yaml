@@ -1,0 +1,27 @@
+{{- if not .Values.operator.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "botcore.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "botcore.labels" (list . "server") | nindent 4 }}
+  {{- with .Values.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.service.type }}
+  selector:
+    {{- include "botcore.selector" (list . "server") | nindent 4 }}
+  # The port "ops" isn't here, because /metrics needs no token. The kubelet and
+  # Prometheus go to the pods.
+  ports:
+    - name: api
+      port: {{ int .Values.service.port }}
+      targetPort: api
+      protocol: TCP
+      # So that a gateway speaks HTTP/2 to the pods, which has room for many streams on
+      # one connection.
+      appProtocol: {{ ternary "https" "kubernetes.io/h2c" (ne (include "botcore.tlsSecret" .) "") }}
+{{- end }}

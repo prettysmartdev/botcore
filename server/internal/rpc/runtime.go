@@ -375,7 +375,17 @@ func (s *runtimeServer) Heartbeat(ctx context.Context, req *connect.Request[botc
 
 func (s *runtimeServer) SaveRefs(ctx context.Context, req *connect.Request[botcorev1.SaveRefsRequest]) (*connect.Response[botcorev1.SaveRefsResponse], error) {
 	id := caller(ctx)
-	last, cerr := s.cmds.SaveRefs(ctx, id, leaseIn(req.Msg.GetLease()), req.Msg.GetRefs(), req.Msg.GetRelease(), req.Msg.GetUnstartedTurnId())
+	var last int64
+	var cerr *command.Error
+	stopped := req.Msg.GetStoppedTurnId()
+	switch {
+	case stopped == "":
+		last, cerr = s.cmds.SaveRefs(ctx, id, leaseIn(req.Msg.GetLease()), req.Msg.GetRefs(), req.Msg.GetRelease(), req.Msg.GetUnstartedTurnId())
+	case !req.Msg.GetRelease() || req.Msg.GetUnstartedTurnId() != "":
+		cerr = &command.Error{Code: command.CodeInvalid, Message: "a stopped turn can only be handed back with release, and without an unstarted one"}
+	default:
+		last, cerr = s.cmds.GiveUp(ctx, id, leaseIn(req.Msg.GetLease()), req.Msg.GetRefs(), stopped)
+	}
 	if cerr != nil {
 		return nil, toConnect(cerr)
 	}

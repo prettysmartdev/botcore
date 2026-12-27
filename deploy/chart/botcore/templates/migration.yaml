@@ -1,0 +1,112 @@
+{{- if and (not .Values.operator.enabled) .Values.migration.enabled }}
+{{- $name := include "botcore.fullname" . }}
+{{- if .Values.networkPolicy.enabled }}
+# The policies of the release aren't there yet when it is installed. In a namespace that
+# denies everything by default, the migration would get nowhere without this one.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-migrate
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "botcore.labels" (list . "migrate") | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-5"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "botcore.selector" (list . "migrate") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    {{- include "botcore.dnsEgress" . | nindent 4 }}
+    {{- include "botcore.databaseEgress" . | nindent 4 }}
+---
+{{- end }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}-migrate
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "botcore.labels" (list . "migrate") | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "0"
+    # One that failed stays, with its log, until the next try or for
+    # migration.ttlSecondsAfterFinished.
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: {{ int .Values.migration.backoffLimit }}
+  activeDeadlineSeconds: {{ int .Values.migration.activeDeadlineSeconds }}
+  ttlSecondsAfterFinished: {{ int .Values.migration.ttlSecondsAfterFinished }}
+  # Another try doesn't help if a setting is wrong (2), the tables are older and mustn't be
+  # changed (3), or are newer (4) or older than any that can be migrated (6).
+  podFailurePolicy:
+    rules:
+      - action: FailJob
+        onExitCodes:
+          containerName: migrate
+          operator: In
+          values: [2, 3, 4, 6]
+      - action: Ignore
+        onPodConditions:
+          - type: DisruptionTarget
+            status: "True"
+  template:
+    metadata:
+      labels:
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- include "botcore.selector" (list . "migrate") | nindent 8 }}
+        app.kubernetes.io/part-of: botcore
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      restartPolicy: Never
+      # Not the release's own, which isn't there yet when it is installed.
+      serviceAccountName: {{ ternary "default" (include "botcore.serviceAccountName" .) .Values.serviceAccount.create }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- range . }}
+        - name: {{ . }}
+        {{- end }}
+      {{- end }}
+      securityContext:
+        {{- include "botcore.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: migrate
+          image: {{ include "botcore.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: {{ include "botcore.migrateArgs" . }}
+          env:
+            # Never through the pooler: a migration can take longer than one lets it.
+            {{- include "botcore.databaseEnv" (list . .Values.database.existingSecret.key) | nindent 12 }}
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            {{- include "botcore.securityContext" . | nindent 12 }}
+          terminationMessagePolicy: FallbackToLogsOnError
+          {{- if .Values.database.caSecret.name }}
+          volumeMounts:
+            - name: database-ca
+              mountPath: /etc/botcore/database-ca
+              readOnly: true
+          {{- end }}
+      {{- if .Values.database.caSecret.name }}
+      volumes:
+        {{- include "botcore.databaseVolume" . | nindent 8 }}
+      {{- end }}
+      {{- include "botcore.placement" . | nindent 6 }}
+{{- end }}

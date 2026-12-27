@@ -21,7 +21,8 @@ import (
 )
 
 // stopTimeout is how long open calls have to finish when an instance stops, and
-// how long they have to return after they were cut off.
+// how long they have to return after they were cut off. It is less if the whole stop
+// has little time.
 const stopTimeout = 3 * time.Second
 
 // Options are what an instance has besides its configuration.
@@ -55,6 +56,11 @@ type Instance struct {
 	grace time.Duration // stopTimeout
 	// answerWithin and cutAfter are the constants of these names.
 	answerWithin, cutAfter time.Duration
+	// drain is how long it goes on after it was told to stop, and limit how long the
+	// stop may take after that.
+	drain, limit time.Duration
+	// leaving says that callers should take their next call elsewhere.
+	leaving atomic.Bool
 
 	srv    *http.Server // nil without a listener
 	ln     net.Listener
@@ -82,7 +88,10 @@ func Open(ctx context.Context, cfg config.Config, o Options) (*Instance, error) 
 	if o.App.Logger == nil {
 		o.App.Logger = slog.Default()
 	}
-	i := &Instance{log: o.App.Logger, grace: stopTimeout, answerWithin: answerWithin, cutAfter: cutAfter, calls: calls{none: make(chan struct{})}, metrics: o.Metrics, finish: o.Finish}
+	if cfg.StopTimeout <= 0 {
+		cfg.StopTimeout = 5 * stopTimeout
+	}
+	i := &Instance{log: o.App.Logger, grace: min(stopTimeout, cfg.StopTimeout/4), drain: cfg.DrainDelay, limit: cfg.StopTimeout, answerWithin: answerWithin, cutAfter: cutAfter, calls: calls{none: make(chan struct{})}, metrics: o.Metrics, finish: o.Finish}
 	if i.finish == nil {
 		i.finish = func(context.Context) {}
 	}
@@ -122,7 +131,7 @@ func Open(ctx context.Context, cfg config.Config, o Options) (*Instance, error) 
 // configure makes the HTTP server: HTTP/1.1 and HTTP/2 on one port, with TLS if
 // there is a certificate, else without, for a proxy in front that ends it.
 func (i *Instance) configure(cfg config.Config) error {
-	secure, err := cfg.TLS()
+	secure, err := cfg.TLS(i.log)
 	if err != nil {
 		return err
 	}
@@ -193,6 +202,11 @@ func (i *Instance) LocalHandler() http.Handler {
 // counted lets a call in until Run stops. Then Run waits for it or cuts it off.
 func (i *Instance) counted(serve http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if i.leaving.Load() {
+			// The caller makes its next call over a new connection, which a balancer
+			// takes elsewhere. With HTTP/2 the calls that are open on this one go on.
+			w.Header().Set("Connection", "close")
+		}
 		if !i.calls.enter() {
 			http.Error(w, "botcore has stopped", http.StatusServiceUnavailable)
 			return
@@ -224,6 +238,10 @@ func (i *Instance) warnWithoutToken(ctx context.Context) {
 // everything, always in the same order, and returns what failed. It can be
 // called once.
 //
+// If there is a time to drain, it goes on for that long after ctx has ended, and says
+// that it isn't ready. The stop after that takes no longer than its limit. If something
+// hangs then, such as the database, it returns without waiting for that.
+//
 // The database closes last, after the engine, the bridges and the calls, because
 // all of them use it.
 func (i *Instance) Run(ctx context.Context) error {
@@ -240,7 +258,9 @@ func (i *Instance) Run(ctx context.Context) error {
 	}
 	i.log.Info("botcore is serving", about...)
 
-	working, stopWork := context.WithCancel(ctx)
+	// The engine works on for a moment after ctx has ended, if there is a time to
+	// drain.
+	working, stopWork := context.WithCancel(context.WithoutCancel(ctx))
 	defer stopWork()
 	engine := start(func() error {
 		err := i.app.Run(working)
@@ -249,62 +269,140 @@ func (i *Instance) Run(ctx context.Context) error {
 		}
 		return err
 	})
+	ending := make(chan struct{}) // closed when the stop begins
 	listener := start(func() error {
 		if i.srv == nil {
-			<-working.Done()
+			<-ending
 			return nil
 		}
 		return i.listen()
 	})
 	ops := start(func() error {
 		if i.ops == nil {
-			<-working.Done()
+			<-ending
 			return nil
 		}
 		return served(i.opsLn, i.ops.Serve(i.opsLn))
 	})
 	i.health.serving()
+	outdated := make(chan struct{}) // closed when the tables are newer than this build
+	watch := start(func() error {
+		if i.app.AwaitNewer(working) {
+			close(outdated)
+		}
+		return nil
+	})
 	select {
 	case <-ctx.Done():
+	case <-outdated:
+		i.retire(stopWork)
+		// Nothing works any more, but it can be asked what it is.
+		select {
+		case <-ctx.Done():
+		case <-listener.done:
+		case <-ops.done:
+		}
 	case <-engine.done:
 	case <-listener.done:
 	case <-ops.done:
 	}
-	asked, began := ctx.Err() != nil, time.Now()
-	if err := errors.Join(listener.failure(), ops.failure(), engine.failure()); err != nil {
+	asked := ctx.Err() != nil
+	failure := func() error { return errors.Join(listener.failure(), ops.failure(), engine.failure()) }
+	if i.drain > 0 && asked && !i.calls.refuses() && failure() == nil {
+		// Whoever sends calls here hears first that it should stop.
+		i.log.Info("botcore is about to stop, and still takes calls until load balancers have noticed", "for", i.drain)
+		i.health.never(isStopping)
+		i.leaving.Store(true)
+		select {
+		case <-time.After(i.drain):
+		case <-outdated:
+			// Nobody can use it any more, so there is nothing to wait for either.
+			i.retire(stopWork)
+		case <-engine.done:
+		case <-listener.done:
+		case <-ops.done:
+		}
+	}
+	began := time.Now()
+	if err := failure(); err != nil {
 		i.log.Error("botcore is stopping, because a part of it failed", "calls_have", i.grace, "err", err)
 	} else {
 		i.log.Info("botcore is stopping", "calls_have", i.grace)
 	}
 
-	// Whoever sends calls here hears first that it should stop. This waits for
-	// nothing: a check that runs is broken off.
-	i.health.stop()
+	i.health.never(isStopping)
+	i.leaving.Store(true)
+	close(ending)
 	// No new claims. Submits that wait for their threads end with the engine: their
 	// calls withdraw them and answer, so they take nothing of the time that calls
 	// have, and the database is there for that.
 	stopWork()
 	i.calls.refuse()
 	i.endStreams()
-	unfinished := i.finishCalls(asked)
-	<-listener.done
-	<-engine.done // and the bridges
-	i.flush()
-	closing := i.close()
-	if closing != nil {
-		closing = fmt.Errorf("closing the database: %w", closing)
-		i.log.Error("the database didn't close as it should", "err", closing)
+	var unfinished, closing error
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		err := i.finishCalls(asked)
+		<-listener.done
+		<-engine.done // and the bridges
+		<-watch.done
+		i.health.stop()
+		i.flush()
+		failed := i.close()
+		if failed != nil {
+			failed = fmt.Errorf("closing the database: %w", failed)
+			i.log.Error("the database didn't close as it should", "err", failed)
+		}
+		unfinished, closing = err, failed
+	}()
+	// The telemetry gets its time also if the database takes all of the rest.
+	last := min(finishWithin, i.limit/4)
+	inTime := true
+	select {
+	case <-closed:
+	case <-time.After(i.limit - last):
+		inTime = false
+		// Whatever hangs goes on for as long as the process does, and closes the
+		// database then. No commit is cut in half by that: the database has all of a
+		// transaction, or nothing.
+		i.log.Error("botcore ends without waiting any longer; perhaps the database does not answer", "after", time.Since(began).Round(time.Millisecond),
+			"calls", i.calls.count())
 	}
 	// What the stop did is in it too.
-	last, cancel := context.WithTimeout(context.Background(), finishWithin)
-	i.finish(last)
-	cancel()
+	final, cancel := context.WithTimeout(context.Background(), last)
+	defer cancel()
+	sent := start(func() error { i.finish(final); return nil })
+	select {
+	case <-sent.done:
+	case <-final.Done():
+	}
 	if i.ops != nil {
 		_ = i.ops.Close() // up to here it says that botcore is stopping
+	}
+	if !inTime {
+		return errors.Join(listener.failure(), ops.failure(), engine.failure())
 	}
 	<-ops.done
 	i.log.Info("botcore has stopped", "after", time.Since(began).Round(time.Millisecond))
 	return errors.Join(listener.err, ops.err, engine.err, unfinished, closing)
+}
+
+// retire ends all work of an instance that is older than the database's tables,
+// because nobody knows what it would do to them. It goes on saying why.
+func (i *Instance) retire(stopWork func()) {
+	i.log.Error("a newer botcore has migrated the database, so this instance has stopped working and refuses every call; replace it with the newer one")
+	i.app.Retire()
+	i.health.never(isOutdated)
+	i.leaving.Store(true)
+	stopWork()
+	i.calls.refuse()
+	i.endStreams()
+	select {
+	case <-i.calls.none:
+	case <-time.After(i.grace):
+		i.cutOff()
+	}
 }
 
 // flush lets the other instances know of what the last calls committed, submits
@@ -403,14 +501,23 @@ func (c *calls) leave() {
 	}
 }
 
-// refuse lets no call begin any more. It is called once.
+// refuse lets no call begin any more.
 func (c *calls) refuse() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.refused {
+		return
+	}
 	c.refused = true
 	if c.open == 0 {
 		close(c.none)
 	}
+}
+
+func (c *calls) refuses() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.refused
 }
 
 func (c *calls) count() int {

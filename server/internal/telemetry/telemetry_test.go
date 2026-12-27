@@ -81,6 +81,12 @@ func TestLabels(t *testing.T) {
 				}
 				continue
 			}
+			if call.Name == "ObserveSchema" {
+				if _, err := m.ObserveSchema(func() bool { return true }); err != nil {
+					t.Fatal(err)
+				}
+				continue
+			}
 			if call.Name == "Observe" {
 				if _, err := m.Observe(everything()); err != nil {
 					t.Fatal(err)
@@ -163,7 +169,7 @@ func everything() (func() telemetry.Instance, func() *telemetry.Database) {
 	one, second := 1, time.Second
 	return func() telemetry.Instance { return telemetry.Instance{Runners: 1, Slots: 1, SlotsInUse: &one} }, func() *telemetry.Database {
 		return &telemetry.Database{Unfinished: []telemetry.TenantTurns{{Tenant: "acme", Status: "queued", Turns: 1}},
-			Ready: []telemetry.TenantAge{{Tenant: "acme", Age: second}}, FeedHeld: &second}
+			Ready: []telemetry.TenantAge{{Tenant: "acme", Age: second}}, Runtimes: []telemetry.RuntimeLoad{{Runtime: "r", Ready: 1, Oldest: second, Running: 1}}, FeedHeld: &second}
 	}
 }
 

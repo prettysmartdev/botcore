@@ -128,7 +128,8 @@ message TurnInfo {
   string id = 1;
   repeated Message input = 2;
   // 1 for the first run. It rises each time the turn is accepted after a lost
-  // runner.
+  // runner, and mostly stays the same after one that stopped and said so with
+  // stopped_turn_id. So 1 doesn't mean that no step has run.
   int32 attempt = 3;
   // Where the spans of this turn belong. It is the same for each run. Not set if
   // the turn is not traced.
@@ -394,9 +395,18 @@ message SaveRefsRequest {
   // With release: a turn the runner has accepted under this lease, or may have
   // accepted, and never began to run, because it had to stop. The turn goes back
   // to queued and its attempt is not counted, so a runtime that can't replay
-  // doesn't fail a turn it never saw. A turn that was only offered needs no
-  // mention.
+  // doesn't fail a turn it never saw. One that has a step from an earlier run is
+  // treated as with stopped_turn_id. Both have the limit that is described there,
+  // together. A turn that was only offered needs no mention.
   string unstarted_turn_id = 4;
+  // With release, and not with unstarted_turn_id: the turn that runs under this
+  // lease and that the runner stopped only because it has to stop itself. The turn
+  // goes on elsewhere, and its last start is not counted as an attempt. A runner
+  // must not say it of a turn that it gives up for any other reason. A turn can be
+  // why its runner stops, so botcore takes back 10 starts at most until the turn
+  // parks, and counts each one after that as if the runner was lost. A botcore that doesn't know this field
+  // counts the attempt.
+  string stopped_turn_id = 5;
 }
 
 message SaveRefsResponse {

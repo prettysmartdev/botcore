@@ -16,14 +16,23 @@ import (
 // model.SchemaError and is left alone. It returns the versions that it applied, in
 // order, and none if the tables were at Version already.
 func MigrateSQLite(ctx context.Context, db *sql.DB) ([]int, error) {
-	applied, err := migrateSQLite(ctx, db)
+	return migrateAllSQLite(ctx, db, false)
+}
+
+// MigrateNewSQLite is to MigrateSQLite what MigrateNewPostgres is to MigratePostgres.
+func MigrateNewSQLite(ctx context.Context, db *sql.DB) ([]int, error) {
+	return migrateAllSQLite(ctx, db, true)
+}
+
+func migrateAllSQLite(ctx context.Context, db *sql.DB, onlyNew bool) ([]int, error) {
+	applied, err := migrateSQLite(ctx, db, onlyNew)
 	if err != nil {
 		return nil, fmt.Errorf("migrate the database schema: %w", err)
 	}
 	return applied, nil
 }
 
-func migrateSQLite(ctx context.Context, db *sql.DB) (applied []int, _ error) {
+func migrateSQLite(ctx context.Context, db *sql.DB, onlyNew bool) (applied []int, _ error) {
 	// Closing the connection waits for a rollback that the end of ctx began in the
 	// background, so the caller can close the database.
 	c, err := db.Conn(ctx)
@@ -40,7 +49,7 @@ func migrateSQLite(ctx context.Context, db *sql.DB) (applied []int, _ error) {
 	if err != nil {
 		return nil, err
 	}
-	todo, err := migrations("sqlite", found)
+	todo, err := migrations("sqlite", found, onlyNew)
 	if err != nil {
 		return nil, err
 	}

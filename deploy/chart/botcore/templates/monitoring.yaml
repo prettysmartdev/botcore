@@ -1,0 +1,71 @@
+{{- $name := include "botcore.fullname" . }}
+{{- if .Values.metrics.podMonitor.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "botcore.labels" (list . "server") | nindent 4 }}
+    {{- with .Values.metrics.podMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  # The label "job" is the name of this installation.
+  jobLabel: app.kubernetes.io/instance
+  selector:
+    matchLabels:
+      {{- include "botcore.selector" (list . "server") | nindent 6 }}
+  podMetricsEndpoints:
+    - port: ops
+      path: /metrics
+      interval: {{ .Values.metrics.podMonitor.interval }}
+{{- end }}
+{{- if .Values.metrics.prometheusRule.enabled }}
+{{- $disabled := .Values.metrics.prometheusRule.disabled }}
+{{- if eq (include "botcore.bus" .) "poll" }}{{ $disabled = append $disabled "BotcoreBusAway" }}{{ end }}
+---
+# deploy/observability/alerts.yaml of the repository.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "botcore.labels" (list . "server") | nindent 4 }}
+    {{- with .Values.metrics.prometheusRule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    {{- range (.Files.Get "files/alerts.yaml" | fromYaml).groups }}
+    - name: {{ .name }}
+      rules:
+        {{- range .rules }}
+        {{- if not (has .alert $disabled) }}
+        {{- toYaml (list .) | nindent 8 }}
+        {{- end }}
+        {{- end }}
+    {{- end }}
+{{- end }}
+{{- if .Values.metrics.dashboard.enabled }}
+---
+# deploy/observability/dashboard.json of the repository.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-dashboard
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "botcore.labels" (list . "server") | nindent 4 }}
+    {{- with .Values.metrics.dashboard.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with .Values.metrics.dashboard.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+data:
+  botcore.json: |
+    {{- .Files.Get "files/dashboard.json" | nindent 4 }}
+{{- end }}

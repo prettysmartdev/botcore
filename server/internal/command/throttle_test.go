@@ -2,8 +2,6 @@ package command
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -14,6 +12,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	tokenform "github.com/prettysmartdev/botcore/server/token"
 )
 
 func TestTries(t *testing.T) {
@@ -88,7 +87,7 @@ func TestWrongTokensDontKeepOutRightOnes(t *testing.T) {
 	}
 	guess := func(i int) string {
 		if i%2 == 0 {
-			_, token := newToken()
+			_, token := tokenform.New()
 			return token
 		}
 		return fmt.Sprint("guess ", i)
@@ -168,7 +167,7 @@ func TestReadsOfUnknownTokensAreBounded(t *testing.T) {
 	made := make([]string, 5*looksAtOnce)
 	for i := range made {
 		var id string
-		id, made[i] = newToken()
+		id, made[i] = tokenform.New()
 		st.unknown[id] = true
 	}
 	wrong := make(chan *Error, len(made))
@@ -202,7 +201,7 @@ func TestUnknownTokensAreRemembered(t *testing.T) {
 	st := &asked{Store: r.st}
 	a := newAccess(st, "", slog.New(slog.DiscardHandler))
 	a.refusalDelay = 0
-	id, token := newToken()
+	id, token := tokenform.New()
 	try := func() *Error {
 		_, e := a.Identify(t.Context(), Credentials{Token: token, Version: ProtocolVersion})
 		return e
@@ -215,8 +214,7 @@ func TestUnknownTokensAreRemembered(t *testing.T) {
 	if n, most := st.one.Load(), int64(time.Since(began)/missTTL)+1; n > most {
 		t.Errorf("%d reads for %d calls; want at most %d", n, calls, most)
 	}
-	sum := sha256.Sum256([]byte(token))
-	if _, err := r.st.CreateToken(t.Context(), model.Token{ID: id, Kind: model.TokenAdmin, Hash: hex.EncodeToString(sum[:])}); err != nil {
+	if _, err := r.st.CreateToken(t.Context(), model.Token{ID: id, Kind: model.TokenAdmin, Hash: tokenform.Hash(token)}); err != nil {
 		t.Fatal(err)
 	}
 	await.Until(t, "the new token to work", func() bool { return try() == nil })
@@ -238,7 +236,7 @@ func TestRefusedTokensAreLogged(t *testing.T) {
 	if _, e := r.tok.Revoke(t.Context(), Local(), id); e != nil {
 		t.Fatal(e)
 	}
-	unknownID, unknown := newToken()
+	unknownID, unknown := tokenform.New()
 	const guess = "a guess of somebody"
 	round := func() {
 		for range 3 {

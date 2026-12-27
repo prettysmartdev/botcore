@@ -47,5 +47,11 @@ export function fromConnect(signal: AbortSignal, err: unknown): unknown {
 function isNetwork(err: ConnectError): boolean {
   const broken = (e: unknown): e is Error =>
     e instanceof Error && !(e instanceof ConnectError) && typeof (e as NodeJS.ErrnoException).code === "string";
-  return !err.isWireError && (err.code === Code.Aborted || findCause(err, broken) !== undefined);
+  return !err.isWireError && (err.code === Code.Aborted || cutShort.test(err.rawMessage) || findCause(err, broken) !== undefined);
 }
+
+/**
+ * What Connect says of a stream that ended before it was complete. A proxy can end one like that, as
+ * if it were over. botcore ends each stream with a message that says so.
+ */
+const cutShort = /^protocol error: (missing EndStreamResponse|incomplete envelope|promised \d+ bytes)/;

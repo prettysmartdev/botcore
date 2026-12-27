@@ -1,0 +1,831 @@
+---
+# Source: botcore/templates/networkpolicy.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agents
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: agents
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: botcore
+      app.kubernetes.io/instance: agents
+      app.kubernetes.io/component: server
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - port: api
+          protocol: TCP
+      from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: botcore
+              app.kubernetes.io/instance: agents
+              app.kubernetes.io/component: runner
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: app
+    - ports:
+        - port: ops
+          protocol: TCP
+      from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+
+---
+# Source: botcore/templates/networkpolicy.yaml
+# What the instances and the migration may connect to.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agents-egress
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: agents
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: botcore
+      app.kubernetes.io/instance: agents
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values: [server, migrate]
+  policyTypes: [Egress]
+  egress:
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    - ports:
+        - port: 5432
+          protocol: TCP
+      to:
+        - ipBlock:
+            cidr: 10.20.0.0/16
+    # The collector of telemetry.endpoint.
+    - ports:
+        - port: 4318
+          protocol: TCP
+
+---
+# Source: botcore/templates/networkpolicy.yaml
+# For runners that somebody runs beside botcore. They dial out, so nobody has to reach
+# them.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agents-runners
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: agents
+    app.kubernetes.io/component: runner
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: botcore
+      app.kubernetes.io/instance: agents
+      app.kubernetes.io/component: runner
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    - ports:
+        - port: api
+          protocol: TCP
+      to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: botcore
+              app.kubernetes.io/instance: agents
+              app.kubernetes.io/component: server
+    - ports:
+      - port: 443
+        protocol: TCP
+
+---
+# Source: botcore/templates/poddisruptionbudget.yaml
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: agents
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: agents
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+spec:
+  maxUnavailable: 1
+  # A pod that isn't ready does no work, so it mustn't hold up the drain of a node. That
+  # matters while the database is away, when none is.
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: botcore
+      app.kubernetes.io/instance: agents
+      app.kubernetes.io/component: server
+
+---
+# Source: botcore/templates/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: agents
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: agents
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+# botcore never talks to the cluster's API.
+automountServiceAccountToken: false
+
+---
+# Source: botcore/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: agents
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: agents
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: agents
+    app.kubernetes.io/component: server
+  # The port "ops" isn't here, because /metrics needs no token. The kubelet and
+  # Prometheus go to the pods.
+  ports:
+    - name: api
+      port: 8080
+      targetPort: api
+      protocol: TCP
+      # So that a gateway speaks HTTP/2 to the pods, which has room for many streams on
+      # one connection.
+      appProtocol: https
+
+---
+# Source: botcore/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agents
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: agents
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+spec:
+  minReadySeconds: 30
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: botcore
+      app.kubernetes.io/instance: agents
+      app.kubernetes.io/component: server
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: botcore
+        app.kubernetes.io/instance: agents
+        app.kubernetes.io/component: server
+        app.kubernetes.io/part-of: botcore
+    spec:
+      serviceAccountName: agents
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 35
+      imagePullSecrets:
+        - name: registry
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: botcore
+          image: "ghcr.io/prettysmartdev/botcore:0.0.0-dev@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+          imagePullPolicy: IfNotPresent
+          args: [serve, --wait, 30s]
+          env:
+            - name: BOTCORE_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: botcore-database
+                  key: url
+            - name: PGOPTIONS
+              value: "-c search_path=agents"
+            - name: PGSSLROOTCERT
+              value: /etc/botcore/database-ca/ca.crt
+            - name: BOTCORE_DB_POOL_SIZE
+              value: "10"
+            - name: BOTCORE_CATCH_UPS
+              value: "4"
+            - name: BOTCORE_BUS
+              value: postgres
+            - name: BOTCORE_LISTEN
+              value: ":8080"
+            - name: BOTCORE_OPS_LISTEN
+              value: ":9090"
+            - name: BOTCORE_TLS_CERT
+              value: /etc/botcore/tls/tls.crt
+            - name: BOTCORE_TLS_KEY
+              value: /etc/botcore/tls/tls.key
+            - name: BOTCORE_DRAIN_DELAY
+              value: 10s
+            - name: BOTCORE_STOP_TIMEOUT
+              value: 15s
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: "http://collector.monitoring:4318"
+            - name: OTEL_EXPORTER_OTLP_HEADERS
+              valueFrom:
+                secretKeyRef:
+                  name: collector
+                  key: headers
+            - name: BOTCORE_METRICS_TENANT_LABELS
+              value: "false"
+            - name: BOTCORE_MAX_TEXT_BYTES
+              value: "8388608"
+            - name: BOTCORE_POLL_INTERVAL
+              value: "2s"
+            - name: OTEL_TRACES_SAMPLER
+              value: parentbased_traceidratio
+            - name: OTEL_TRACES_SAMPLER_ARG
+              value: "0.1"
+            - name: BOTCORE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  key: token
+                  name: first-token
+          ports:
+            - name: api
+              containerPort: 8080
+              protocol: TCP
+            - name: ops
+              containerPort: 9090
+              protocol: TCP
+          # botcore opens its ports once it has reached the database. It waits 30 seconds for
+          # that. After them the process ends with an error and is started again.
+          startupProbe:
+            httpGet:
+              path: /livez
+              port: ops
+            periodSeconds: 2
+            timeoutSeconds: 3
+            failureThreshold: 30
+          # Never /readyz: it says no while the database is away, and a restart doesn't
+          # help with that.
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: ops
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: ops
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 2
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
+          resources:
+            limits:
+              memory: 512Mi
+            requests:
+              cpu: 250m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          terminationMessagePolicy: FallbackToLogsOnError
+          volumeMounts:
+            - name: tls
+              mountPath: /etc/botcore/tls
+              readOnly: true
+            - name: database-ca
+              mountPath: /etc/botcore/database-ca
+              readOnly: true
+      volumes:
+        - name: tls
+          secret:
+            secretName: agents-tls
+        - name: database-ca
+          secret:
+            secretName: botcore-database-ca
+            items:
+              - key: ca.crt
+                path: ca.crt
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: botcore
+              app.kubernetes.io/instance: agents
+              app.kubernetes.io/component: server
+          # Only the pods of the same version count, so that they are spread after a
+          # rolling update too.
+          matchLabelKeys: [pod-template-hash]
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: botcore
+              app.kubernetes.io/instance: agents
+              app.kubernetes.io/component: server
+          # Only the pods of the same version count, so that they are spread after a
+          # rolling update too.
+          matchLabelKeys: [pod-template-hash]
+      
+      priorityClassName: high
+      nodeSelector:
+        kubernetes.io/arch: amd64
+
+---
+# Source: botcore/templates/horizontalpodautoscaler.yaml
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: agents
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: agents
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: agents
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - pods:
+        metric:
+          name: botcore_calls_per_second
+        target:
+          averageValue: "200"
+          type: AverageValue
+      type: Pods
+
+---
+# Source: botcore/templates/ingress.yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: agents
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: agents
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+spec:
+  ingressClassName: traefik
+  tls:
+    - secretName: botcore-example-com
+      hosts:
+        - botcore.example.com
+  rules:
+    - host: "botcore.example.com"
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: agents
+                port:
+                  name: api
+
+---
+# Source: botcore/templates/certificate.yaml
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: agents
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: agents
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+spec:
+  secretName: agents-tls
+  issuerRef:
+    group: cert-manager.io
+    kind: Issuer
+    name: internal
+  dnsNames:
+    - agents
+    - agents.botcore
+    - agents.botcore.svc
+    - agents.botcore.svc.cluster.local
+    - botcore.example.com
+  duration: 2160h
+  renewBefore: 720h
+  usages: [server auth]
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+
+---
+# Source: botcore/templates/httproute.yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: agents
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: agents
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+spec:
+  parentRefs:
+    - name: public
+      namespace: gateway
+  hostnames:
+    - botcore.example.com
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      # The streams of runners and readers have no end, so a gateway mustn't set one.
+      timeouts:
+        backendRequest: 0s
+        request: 0s
+      backendRefs:
+        - name: agents
+          port: 8080
+
+---
+# Source: botcore/templates/monitoring.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: agents
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: agents
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+spec:
+  # The label "job" is the name of this installation.
+  jobLabel: app.kubernetes.io/instance
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: botcore
+      app.kubernetes.io/instance: agents
+      app.kubernetes.io/component: server
+  podMetricsEndpoints:
+    - port: ops
+      path: /metrics
+      interval: 30s
+
+---
+# Source: botcore/templates/monitoring.yaml
+# deploy/observability/alerts.yaml of the repository.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: agents
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: agents
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+spec:
+  groups:
+    - name: botcore
+      rules:
+        - alert: BotcoreTurnsWait
+          annotations:
+            description: A thread{{ with $labels.tenant_id }} of {{ if eq . "other" }}a tenant
+              that has no series of its own{{ else }}the tenant {{ . }}{{ end }}{{ end }}
+              has been ready for {{ $value | humanizeDuration }}. {{ with $labels.tenant_id
+              }}{{ if ne . "other" }}`botcore tenants {{ . }}` prints the tenant's name.{{
+              end }}{{ end }}
+            summary: 'Turns wait for a runner: there are too few slots, or none for that runtime'
+          expr: max by (tenant_id) (botcore_turn_oldest_ready_seconds) > 60
+          labels:
+            severity: critical
+        - alert: BotcoreLiveReadersHeldUp
+          annotations:
+            description: A transaction that may store events has been open for {{ $value |
+              humanizeDuration }}.
+            summary: Live readers get nothing new until that transaction ends
+          expr: max(botcore_feed_oldest_transaction_seconds) > 5
+          labels:
+            severity: critical
+        - alert: BotcoreOutboxStuck
+          annotations:
+            description: The oldest job has been in the outbox for {{ $value | humanizeDuration
+              }}.
+            summary: Jobs aren't accepted, or no instance has a bridge for their queue
+          expr: max(botcore_outbox_oldest_seconds) > 300
+          labels:
+            severity: warning
+        - alert: BotcoreTurnsLost
+          annotations:
+            description: Turns{{ with $labels.runtime_id }}{{ if ne . "other" }} of the runtime
+              {{ . }}{{ end }}{{ end }} have been losing their runner for 15 minutes. {{ with
+              $labels.runtime_id }}{{ if ne . "other" }}`botcore runtimes {{ . }}` prints
+              the runtime's name.{{ end }}{{ end }}
+            summary: Runners die or are cut off in the middle of turns
+          expr: sum by (runtime_id) ((increase(botcore_turns_lost_total[5m]) > 0) or (botcore_turns_lost_total
+            unless last_over_time(botcore_turns_lost_total[1h] offset 5m)) or (botcore_turns_lost_total
+            and count_over_time(botcore_turns_lost_total[5m]) < on (job, instance) group_left
+            () max by (job, instance) (count_over_time(botcore_runners[5m]))))
+          for: 15m
+          labels:
+            severity: warning
+        - alert: BotcoreUnknownOutcome
+          annotations:
+            description: Steps{{ with $labels.runtime_id }}{{ if ne . "other" }} of the runtime
+              {{ . }}{{ end }}{{ end }} have ended with an unknown outcome in the last hour.
+              {{ with $labels.runtime_id }}{{ if ne . "other" }}`botcore runtimes {{ . }}`
+              prints the runtime's name.{{ end }}{{ end }}
+            summary: Nobody knows whether something that must happen only once has happened
+          expr: sum by (runtime_id) ((increase(botcore_steps_total{outcome="unknown"}[1h])
+            > 0) or (botcore_steps_total{outcome="unknown"} unless last_over_time(botcore_steps_total{outcome="unknown"}[1h]
+            offset 1h)) or (botcore_steps_total{outcome="unknown"} and count_over_time(botcore_steps_total{outcome="unknown"}[1h])
+            < on (job, instance) group_left () max by (job, instance) (count_over_time(botcore_runners[1h]))))
+          labels:
+            severity: warning
+        - alert: BotcoreUnavailable
+          annotations:
+            description: Calls have been told for 10 minutes that botcore is unavailable,
+              because of {{ $labels.cause }}.
+            summary: Callers are sent away, and `cause` says why
+          expr: sum by (cause) (rate(botcore_unavailable_total{cause!="cut_short"}[5m])) >
+            0
+          for: 10m
+          labels:
+            severity: warning
+        - alert: BotcoreBusAway
+          annotations:
+            description: 'The instance {{ $labels.instance }} has not heard the others for
+              10 minutes. With BOTCORE_BUS=poll that is how it should be: leave this alert
+              out.'
+            summary: The instance finds everything by polling, which is slower. Not with `BOTCORE_BUS=poll`
+          expr: min by (instance) (botcore_bus_listening) == 0
+          for: 10m
+          labels:
+            severity: warning
+        - alert: BotcoreOldInstance
+          annotations:
+            description: A newer botcore has migrated the database, and the instance {{ $labels.instance
+              }} still runs.
+            summary: The instance is older than the tables and does nothing any more. Replace
+              it
+          expr: max by (instance) (botcore_schema_outdated) == 1
+          for: 5m
+          labels:
+            severity: warning
+        - alert: BotcoreGenerationRaised
+          annotations:
+            description: The store generation has changed in the last 10 minutes.
+            summary: The database was restored or somebody raised the generation, and all
+              live readers load again
+          expr: changes(max(botcore_store_generation)[10m:1m]) > 0
+          labels:
+            severity: warning
+        - alert: BotcoreNoMetrics
+          annotations:
+            description: Prometheus has had none of the metrics that botcore reads from its
+              database for 5 minutes.
+            summary: No instance is there, or none can ask the database. Then the alerts above
+              that ask it say nothing either
+          expr: absent(botcore_store_generation)
+          for: 5m
+          labels:
+            severity: critical
+---
+# Source: botcore/templates/migration.yaml
+# The policies of the release aren't there yet when it is installed. In a namespace that
+# denies everything by default, the migration would get nowhere without this one.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agents-migrate
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: agents
+    app.kubernetes.io/component: migrate
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-5"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: botcore
+      app.kubernetes.io/instance: agents
+      app.kubernetes.io/component: migrate
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    - ports:
+        - port: 5432
+          protocol: TCP
+      to:
+        - ipBlock:
+            cidr: 10.20.0.0/16
+
+---
+# Source: botcore/templates/migration.yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: agents-migrate
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: agents
+    app.kubernetes.io/component: migrate
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "0"
+    # One that failed stays, with its log, until the next try or for
+    # migration.ttlSecondsAfterFinished.
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 1800
+  ttlSecondsAfterFinished: 86400
+  # Another try doesn't help if a setting is wrong (2), the tables are older and mustn't be
+  # changed (3), or are newer (4) or older than any that can be migrated (6).
+  podFailurePolicy:
+    rules:
+      - action: FailJob
+        onExitCodes:
+          containerName: migrate
+          operator: In
+          values: [2, 3, 4, 6]
+      - action: Ignore
+        onPodConditions:
+          - type: DisruptionTarget
+            status: "True"
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: botcore
+        app.kubernetes.io/instance: agents
+        app.kubernetes.io/component: migrate
+        app.kubernetes.io/part-of: botcore
+    spec:
+      restartPolicy: Never
+      # Not the release's own, which isn't there yet when it is installed.
+      serviceAccountName: default
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      imagePullSecrets:
+        - name: registry
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: "ghcr.io/prettysmartdev/botcore:0.0.0-dev@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+          imagePullPolicy: IfNotPresent
+          args: ["migrate", "--wait", "60s", "--output", "/dev/termination-log"]
+          env:
+            # Never through the pooler: a migration can take longer than one lets it.
+            - name: BOTCORE_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: botcore-database
+                  key: url
+            - name: PGOPTIONS
+              value: "-c search_path=agents"
+            - name: PGSSLROOTCERT
+              value: /etc/botcore/database-ca/ca.crt
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          terminationMessagePolicy: FallbackToLogsOnError
+          volumeMounts:
+            - name: database-ca
+              mountPath: /etc/botcore/database-ca
+              readOnly: true
+      volumes:
+        - name: database-ca
+          secret:
+            secretName: botcore-database-ca
+            items:
+              - key: ca.crt
+                path: ca.crt
+      
+      priorityClassName: high
+      nodeSelector:
+        kubernetes.io/arch: amd64
+

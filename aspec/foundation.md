@@ -6,7 +6,7 @@ Purpose: run persistent agents whose threads survive crashes, restarts and moves
 
 botcore queues turns, decides which process owns a thread, stores every output event and streams it to any number of readers. It does not contain agents, call models or manage sandboxes. Those belong to the runners that connect to it.
 
-The spec describes the finished system. What isn't built yet is marked "(planned)", with its issue where there is one, such as "(planned, #17)".
+The spec describes the finished system. What isn't built yet is marked "(planned)", with its issue where there is one, such as "(planned, #N)".
 
 What sets it apart:
 - Custom, ACP, Open Responses and Google AX (planned) agents behind one contract, each with stated guarantees.
@@ -78,15 +78,19 @@ Guidance:
 | `ax/` | The Google AX runtime and its in-sandbox server (planned) |
 | `awman/` | Go module: `botcore-awman`, the runner beside an awman daemon (in progress, #27) |
 | `conformance/` | The suite that drives each SDK as a separate process, on Postgres and on SQLite |
+| `e2e/` | Go module: the suite that runs botcore in a cluster of Kubernetes, with its load generator and test runners |
 | `example/` | A custom agent, a program that embeds botcore, and the failure tests |
 | `npm/cli/` | npm package `@botcore/cli`, which fetches and starts the binary |
 | `deploy/observability/` | A Grafana dashboard and Prometheus alerts for the server's metrics |
-| `docs/` | The quickstarts, for people outside this repository |
+| `deploy/chart/botcore/` | The Helm chart |
+| `operator/` | Go module: the operator for Kubernetes and its resources |
+| `docs/` | The quickstarts and guides, for people outside this repository |
 | `tools/release/` | What packs and checks a release |
 | `tools/localrun/` | The test from an empty directory to a first reply |
 | `tools/layers/` | The check of the import rules |
 | `tools/outside/` | The check that the Go modules work without the rest of the repository |
 | `tools/observability/` | The check of the dashboard and the alerts. It isn't in `go.work`, because it needs much of Prometheus |
+| `tools/chart/` | The check of the Helm chart. It isn't in `go.work`, because it needs all of Helm |
 | `go.work` | Joins the Go modules for work in the repository |
 
 # Best Practices

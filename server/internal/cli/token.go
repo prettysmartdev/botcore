@@ -15,6 +15,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/command"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	tokenform "github.com/prettysmartdev/botcore/server/token"
 )
 
 // many is a flag that can be given several times.
@@ -27,13 +28,22 @@ func (m *many) Set(v string) error { *m = append(*m, v); return nil }
 func token(ctx context.Context, e Env, name string, args []string) int {
 	n := command.NewToken{}
 	scope, verbs, asJSON := "", "", false
+	var tokenID, hash, output string
+	ifExists := false
+	var wait time.Duration
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.BoolVar(&asJSON, "json", false, "")
 	want := 0
 	switch name {
-	case "token create":
+	case "token create", "token add":
 		want = 1
+		if name == "token add" {
+			fs.StringVar(&tokenID, "id", "", "")
+			fs.StringVar(&hash, "sha256", "", "")
+			fs.StringVar(&output, "output", "", "")
+			fs.DurationVar(&wait, "wait", 0, "")
+		}
 		fs.StringVar(&n.Name, "name", "", "")
 		fs.StringVar(&scope, "scope", "", "")
 		fs.StringVar(&verbs, "verbs", "", "")
@@ -42,9 +52,15 @@ func token(ctx context.Context, e Env, name string, args []string) int {
 		fs.Var((*many)(&n.Spawns), "spawn", "")
 	case "token revoke":
 		want = 1
+		fs.BoolVar(&ifExists, "if-exists", false, "")
+		fs.StringVar(&output, "output", "", "")
+		fs.DurationVar(&wait, "wait", 0, "")
 	}
 	misused := func(err error) int { return misused(e, name, err) }
 	pos, err := parseMixed(fs, args)
+	if err == nil {
+		err = checkWait(wait)
+	}
 	if err != nil {
 		return misused(err)
 	}
@@ -56,12 +72,35 @@ func token(ctx context.Context, e Env, name string, args []string) int {
 		c, _, _ := find(strings.Fields(name))
 		return misused(fmt.Errorf("an argument is missing; it is %q", "botcore "+synopsis(c)))
 	}
+	if name == "token add" && (tokenID == "" || hash == "") {
+		return misused(errors.New("--id and --sha256 say which token it is, and both are needed"))
+	}
 	cfg, _, err := config.Resolve(nil, e.Getenv)
 	if err != nil {
 		return misused(err)
 	}
+	if scope != "" {
+		n.Scope = strings.Split(scope, "/")
+	}
+	if verbs != "" {
+		n.Verbs = strings.Split(verbs, ",")
+	}
+	if want == 1 {
+		n.Kind = pos[0]
+	}
 
-	if err := func() error {
+	// result is for a program that runs the command, and only add and revoke have one.
+	result := tokenResult{Kind: n.Kind, Result: string(command.TokenFailed)}
+	if name == "token revoke" {
+		tokenID, result.Kind = pos[0], ""
+	}
+	if tokenform.CheckID(tokenID) == nil { // it may be a whole token by mistake
+		result.ID = tokenID
+	}
+	err = func() error {
+		if err := awaitDatabase(ctx, e, name, cfg, wait); err != nil {
+			return err
+		}
 		t, err := command.OpenTokens(ctx, cfg, slog.New(slog.NewTextHandler(e.Stderr, nil)))
 		if err != nil {
 			return err
@@ -69,13 +108,6 @@ func token(ctx context.Context, e Env, name string, args []string) int {
 		defer func() { _ = t.Close() }() // what this did is committed
 		switch name {
 		case "token create":
-			n.Kind = pos[0]
-			if scope != "" {
-				n.Scope = strings.Split(scope, "/")
-			}
-			if verbs != "" {
-				n.Verbs = strings.Split(verbs, ",")
-			}
 			tok, secret, cerr := t.Create(ctx, command.Local(), n)
 			if cerr != nil {
 				return cerr
@@ -87,6 +119,26 @@ func token(ctx context.Context, e Env, name string, args []string) int {
 			}
 			fmt.Fprintf(e.Stderr, "Created the %s token %s. This is the only time that it is shown:\n", tok.Kind, tok.ID)
 			_, err := fmt.Fprintln(e.Stdout, secret)
+			return err
+		case "token add":
+			tok, added, cerr := t.Add(ctx, command.Local(), n, tokenID, hash)
+			result.Result = string(added)
+			if cerr != nil {
+				return cerr
+			}
+			// If this fails, the token is stored, and the same command again says so.
+			if result.RuntimeIDs, cerr = t.RuntimeIDs(ctx, command.Local(), n.Runtimes); cerr != nil {
+				result.Result = string(command.TokenFailed)
+				return cerr
+			}
+			if asJSON {
+				return nil // below
+			}
+			text := "Added the %s token %s.\n"
+			if added == command.TokenExists {
+				text = "The %s token %s is there already.\n"
+			}
+			_, err := fmt.Fprintf(e.Stdout, text, tok.Kind, tok.ID)
 			return err
 		case "token list":
 			all, cerr := t.List(ctx, command.Local())
@@ -103,19 +155,70 @@ func token(ctx context.Context, e Env, name string, args []string) int {
 			return printTokens(e.Stdout, all)
 		default:
 			tok, cerr := t.Revoke(ctx, command.Local(), pos[0])
+			if cerr != nil && cerr.Code == command.CodeNotFound {
+				result.Result = "not_found"
+				if ifExists {
+					if !asJSON {
+						fmt.Fprintln(e.Stderr, "There is no token with this id.")
+					}
+					return nil
+				}
+			}
 			if cerr != nil {
 				return cerr
 			}
+			result.Result, result.ID, result.Kind = "revoked", tok.ID, string(tok.Kind)
 			if asJSON {
-				return printJSON(e.Stdout, tokenOut(tok))
+				out := tokenOut(tok)
+				result.token = &out
+				return nil
 			}
 			_, err := fmt.Fprintf(e.Stdout, "Revoked the %s token %s.\n", tok.Kind, tok.ID)
 			return err
 		}
-	}(); err != nil {
-		return failed(e, name, err)
+	}()
+	exit := 0
+	if err != nil {
+		exit = failed(e, name, err)
 	}
-	return 0
+	if name == "token create" || name == "token list" {
+		return exit
+	}
+	switch {
+	case unreachable(err):
+		exit, result.Result = exitUnreachable, "unreachable"
+	case result.Result == string(command.TokenConflict):
+		exit = exitNeedsAction
+	case result.Result == string(command.TokenRevoked) && name == "token add":
+		exit = exitTooLate
+	}
+	result.problem = problemOf(err)
+	err = nil
+	if asJSON && result.token != nil {
+		result.token.Result = result.Result
+		err = printJSON(e.Stdout, result.token)
+	} else if asJSON {
+		err = printJSON(e.Stdout, result)
+	}
+	if err = errors.Join(err, writeResult(output, result)); err != nil && exit == 0 {
+		return failed(e, name, err)
+	} else if err != nil {
+		fmt.Fprintf(e.Stderr, "botcore %s: %v\n", name, err)
+	}
+	return exit
+}
+
+// tokenResult is what became of "botcore token add" and "botcore token revoke".
+type tokenResult struct {
+	Result string `json:"result"`
+	ID     string `json:"id,omitempty"`
+	Kind   string `json:"kind,omitempty"`
+	// RuntimeIDs are what the metrics call the runtimes of a runner token that was added,
+	// in the order of the flags. A hundred of them, the most that the operator for
+	// Kubernetes asks for, fit into the termination message of a container.
+	RuntimeIDs []string `json:"runtime_ids,omitempty"`
+	problem
+	token *tokenJSON // all of it, for stdout
 }
 
 // tokenJSON is a token as --json prints it. It never has the hash.
@@ -132,6 +235,8 @@ type tokenJSON struct {
 	Spawns    []string     `json:"spawns,omitempty"`
 	CreatedAt time.Time    `json:"created_at"`
 	RevokedAt *time.Time   `json:"revoked_at,omitempty"`
+	// Result is only there when it was just revoked.
+	Result string `json:"result,omitempty"`
 }
 
 func tokenOut(t model.Token) tokenJSON {

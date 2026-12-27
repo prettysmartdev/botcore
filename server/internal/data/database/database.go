@@ -9,12 +9,16 @@ package database
 
 import (
 	"context"
+	"crypto/x509"
 	"database/sql"
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"net"
 	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -95,6 +99,9 @@ type Options struct {
 	// only one transaction runs at a time, and one that is idle belongs to a
 	// process on the same host.
 	IdleTimeout, LockTimeout time.Duration
+	// PoolSize is how many connections to Postgres the pool may have. 0 means what
+	// the URL says, and without that a number that goes by the host's cores.
+	PoolSize int
 }
 
 // Open connects to the database. One that is not at schema.Version is a
@@ -124,7 +131,7 @@ func Open(ctx context.Context, url string, o Options) (*Database, error) {
 		return &Database{Store: s, close: s.Close, check: check,
 			pools: func() []Pool { return []Pool{filePool("write", s.DB()), filePool("read", s.Reader())} }}, nil
 	}
-	pool, err := connect(ctx, url)
+	pool, err := connect(ctx, url, o.PoolSize)
 	if err != nil {
 		return nil, err
 	}
@@ -152,10 +159,15 @@ func filePool(name string, db *sql.DB) Pool {
 		Waits: p.WaitCount, Waited: p.WaitDuration}
 }
 
+// one is the size of a pool for work that does one thing after the other. What the URL
+// says of the size is for a botcore that serves.
+const one = 1
+
 // Migrate brings botcore's own tables to schema.Version. A SQLite file that
-// isn't there is created. It returns the versions that it applied, and none if
+// isn't there is created. With onlyNew, tables of an older version are a
+// model.SchemaError and stay as they are. It returns the versions that it applied, and none if
 // the tables were at that version already.
-func Migrate(ctx context.Context, url string) ([]int, error) {
+func Migrate(ctx context.Context, url string, onlyNew bool) ([]int, error) {
 	path, isFile, err := sqliteFile(url)
 	if err != nil {
 		return nil, err
@@ -165,20 +177,77 @@ func Migrate(ctx context.Context, url string) ([]int, error) {
 		if err != nil {
 			return nil, marked(sqlite.IsOutage(ctx, err), fmt.Errorf("can't open %s: %w", path, err))
 		}
-		applied, err := schema.MigrateSQLite(ctx, s.DB())
+		migrate := schema.MigrateSQLite
+		if onlyNew {
+			migrate = schema.MigrateNewSQLite
+		}
+		applied, err := migrate(ctx, s.DB())
 		if err == nil {
 			err = s.NoteFile(ctx)
 		}
 		err = errors.Join(err, s.Close())
 		return applied, marked(sqlite.IsOutage(ctx, err), err)
 	}
-	pool, err := connect(ctx, url)
+	pool, err := connect(ctx, url, one)
 	if err != nil {
 		return nil, err
 	}
 	defer pool.Close()
-	applied, err := schema.MigratePostgres(ctx, pool)
+	migrate := schema.MigratePostgres
+	if onlyNew {
+		migrate = schema.MigrateNewPostgres
+	}
+	applied, err := migrate(ctx, pool)
 	return applied, marked(postgres.IsOutage(ctx, err), err)
+}
+
+// Inspect returns the version of botcore's tables, 0 if there are none, and the store's
+// generation, nil if it can't be read. It changes nothing and waits for no lock of
+// botcore's. Tables of any version are no error, and all others are those of Open.
+func Inspect(ctx context.Context, url string) (version int, generation *int64, err error) {
+	path, isFile, err := sqliteFile(url)
+	if err != nil {
+		return 0, nil, err
+	}
+	// It is in the tables of every version so far, but nobody knows about later ones.
+	const readGeneration = `SELECT generation FROM feed`
+	var wrong *model.SchemaError
+	if isFile {
+		s, err := sqlite.Open(ctx, path, false)
+		if errors.Is(err, fs.ErrNotExist) {
+			return 0, nil, nil
+		}
+		if err != nil {
+			return 0, nil, marked(sqlite.IsOutage(ctx, err), fmt.Errorf("can't open %s: %w", path, err))
+		}
+		defer func() { _ = s.Close() }()
+		if err := schema.CheckSQLite(ctx, s.Reader()); err != nil && !errors.As(err, &wrong) {
+			return 0, nil, marked(sqlite.IsOutage(ctx, err), err)
+		}
+		var g int64
+		if s.Reader().QueryRowContext(ctx, readGeneration).Scan(&g) == nil {
+			generation = &g
+		}
+	} else {
+		pool, err := connect(ctx, url, one)
+		if err != nil {
+			return 0, nil, err
+		}
+		defer pool.Close()
+		ctx, cancel := context.WithTimeout(ctx, connectTimeout)
+		defer cancel()
+		if err := schema.CheckPostgres(ctx, pool); err != nil && !errors.As(err, &wrong) {
+			return 0, nil, marked(postgres.IsOutage(ctx, err), err)
+		}
+		var g int64
+		if pool.QueryRow(ctx, readGeneration).Scan(&g) == nil {
+			generation = &g
+		}
+	}
+	if wrong != nil {
+		return wrong.Found, generation, nil
+	}
+	return schema.Version, generation, nil
 }
 
 // sqliteFile returns the path in a SQLite URL, or false for a Postgres one.
@@ -199,12 +268,39 @@ func sqliteFile(url string) (path string, ok bool, err error) {
 	return path, true, nil
 }
 
-func connect(caller context.Context, url string) (*pgxpool.Pool, error) {
+// options is where the options of a URL begin.
+var options = regexp.MustCompile(`\?[A-Za-z_][\w.]*=`)
+
+// separated refuses a Postgres URL with an @ or a / inside of its user, password or
+// database that isn't escaped. The driver ends the password at the first of them, so
+// everything after it would be read as something else.
+func separated(url string) error {
+	_, rest, _ := strings.Cut(url, "://")
+	if i := strings.IndexAny(rest, "@/"); i >= 0 && rest[i] == '@' {
+		rest = rest[i+1:]
+	}
+	if at := options.FindStringIndex(rest); at != nil {
+		rest = rest[:at[0]]
+	}
+	if strings.Contains(rest, "@") {
+		return config.Invalid(errors.New("the database URL has more than one @, or a / before it. " +
+			"In the user, the password and the name of the database, write @ as %40 and / as %2F"))
+	}
+	return nil
+}
+
+func connect(caller context.Context, url string, size int) (*pgxpool.Pool, error) {
+	if err := separated(url); err != nil {
+		return nil, err
+	}
 	cfg, err := pgxpool.ParseConfig(url)
 	if err != nil {
 		return nil, config.Invalid(fmt.Errorf("the database URL is not usable: %w", err))
 	}
-	if !strings.Contains(url, "pool_max_conns") {
+	if size > 0 {
+		cfg.MaxConns = int32(min(size, math.MaxInt32))
+		cfg.MinConns, cfg.MinIdleConns = min(cfg.MinConns, cfg.MaxConns), min(cfg.MinIdleConns, cfg.MaxConns)
+	} else if !strings.Contains(url, "pool_max_conns") {
 		cfg.MaxConns++ // the store keeps one free of transactions
 	}
 	if !strings.Contains(url, "connect_timeout") && os.Getenv("PGCONNECT_TIMEOUT") == "" {
@@ -230,7 +326,8 @@ func connect(caller context.Context, url string) (*pgxpool.Pool, error) {
 }
 
 // refused says why there is no connection. If the server is there but knows no
-// such user, password or database, waiting doesn't help: the URL is wrong. ctx
+// such user, password or database, or can't have the TLS that the URL asks for,
+// waiting doesn't help: the URL is wrong. ctx
 // is the caller's. If it is done, that is the reason.
 func refused(ctx context.Context, err error) error {
 	var fix *model.FixError
@@ -243,8 +340,24 @@ func refused(ctx context.Context, err error) error {
 		return config.Invalid(err)
 	}
 	var pg *pgconn.PgError
-	if errors.As(err, &pg) && (strings.HasPrefix(pg.Code, "28") || pg.Code == "3D000") {
+	if errors.As(err, &pg) && (strings.HasPrefix(pg.Code, "28") || pg.Code == "3D000") || refusedTLS(err) {
 		return config.Invalid(fmt.Errorf("the database refused the connection: %w", err))
 	}
 	return marked(ctx.Err() == nil, fmt.Errorf("can't reach the database: %w", err))
+}
+
+// refusedTLS reports whether the server has no TLS or not a certificate that the URL
+// accepts. If the URL allows a connection without TLS too, that was tried as well, and
+// this isn't the reason.
+func refusedTLS(err error) bool {
+	var to *pgconn.ConnectError
+	if !errors.As(err, &to) || to.Config.TLSConfig == nil ||
+		slices.ContainsFunc(to.Config.Fallbacks, func(f *pgconn.FallbackConfig) bool { return f.TLSConfig == nil }) {
+		return false
+	}
+	var unknown x509.UnknownAuthorityError
+	var name x509.HostnameError
+	var invalid x509.CertificateInvalidError
+	return errors.As(err, &unknown) || errors.As(err, &name) || errors.As(err, &invalid) ||
+		strings.Contains(err.Error(), "server refused TLS connection") // the driver has no value for it
 }

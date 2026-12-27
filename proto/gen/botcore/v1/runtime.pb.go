@@ -796,7 +796,8 @@ type TurnInfo struct {
 	Id    string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	Input []*Message             `protobuf:"bytes,2,rep,name=input,proto3" json:"input,omitempty"`
 	// 1 for the first run. It rises each time the turn is accepted after a lost
-	// runner.
+	// runner, and mostly stays the same after one that stopped and said so with
+	// stopped_turn_id. So 1 doesn't mean that no step has run.
 	Attempt int32 `protobuf:"varint,3,opt,name=attempt,proto3" json:"attempt,omitempty"`
 	// Where the spans of this turn belong. It is the same for each run. Not set if
 	// the turn is not traced.
@@ -2705,11 +2706,20 @@ type SaveRefsRequest struct {
 	// With release: a turn the runner has accepted under this lease, or may have
 	// accepted, and never began to run, because it had to stop. The turn goes back
 	// to queued and its attempt is not counted, so a runtime that can't replay
-	// doesn't fail a turn it never saw. A turn that was only offered needs no
-	// mention.
+	// doesn't fail a turn it never saw. One that has a step from an earlier run is
+	// treated as with stopped_turn_id. Both have the limit that is described there,
+	// together. A turn that was only offered needs no mention.
 	UnstartedTurnId string `protobuf:"bytes,4,opt,name=unstarted_turn_id,json=unstartedTurnId,proto3" json:"unstarted_turn_id,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// With release, and not with unstarted_turn_id: the turn that runs under this
+	// lease and that the runner stopped only because it has to stop itself. The turn
+	// goes on elsewhere, and its last start is not counted as an attempt. A runner
+	// must not say it of a turn that it gives up for any other reason. A turn can be
+	// why its runner stops, so botcore takes back 10 starts at most until the turn
+	// parks, and counts each one after that as if the runner was lost. A botcore that doesn't know this field
+	// counts the attempt.
+	StoppedTurnId string `protobuf:"bytes,5,opt,name=stopped_turn_id,json=stoppedTurnId,proto3" json:"stopped_turn_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *SaveRefsRequest) Reset() {
@@ -2766,6 +2776,13 @@ func (x *SaveRefsRequest) GetRelease() bool {
 func (x *SaveRefsRequest) GetUnstartedTurnId() string {
 	if x != nil {
 		return x.UnstartedTurnId
+	}
+	return ""
+}
+
+func (x *SaveRefsRequest) GetStoppedTurnId() string {
+	if x != nil {
+		return x.StoppedTurnId
 	}
 	return ""
 }
@@ -3237,12 +3254,13 @@ const file_botcore_v1_runtime_proto_rawDesc = "" +
 	"\awaiting\x18\x04 \x01(\bR\awaiting\x12&\n" +
 	"\x0frunning_turn_id\x18\x05 \x01(\tR\rrunningTurnId\x12\x1f\n" +
 	"\vnot_renewed\x18\x06 \x01(\bR\n" +
-	"notRenewed\"\xf4\x01\n" +
+	"notRenewed\"\x9c\x02\n" +
 	"\x0fSaveRefsRequest\x12'\n" +
 	"\x05lease\x18\x01 \x01(\v2\x11.botcore.v1.LeaseR\x05lease\x129\n" +
 	"\x04refs\x18\x02 \x03(\v2%.botcore.v1.SaveRefsRequest.RefsEntryR\x04refs\x12\x18\n" +
 	"\arelease\x18\x03 \x01(\bR\arelease\x12*\n" +
-	"\x11unstarted_turn_id\x18\x04 \x01(\tR\x0funstartedTurnId\x1a7\n" +
+	"\x11unstarted_turn_id\x18\x04 \x01(\tR\x0funstartedTurnId\x12&\n" +
+	"\x0fstopped_turn_id\x18\x05 \x01(\tR\rstoppedTurnId\x1a7\n" +
 	"\tRefsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"-\n" +

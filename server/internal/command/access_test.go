@@ -19,6 +19,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	tokenform "github.com/prettysmartdev/botcore/server/token"
 )
 
 // accessRig is an instance and the tokens of its database.
@@ -423,6 +424,11 @@ func TestTokenOperationsNeedAnAdmin(t *testing.T) {
 	for name, id := range map[string]Identity{"nobody": {}, "a grant": r.identify(testToken, "read,write,decide;acme")} {
 		_, _, e := r.tok.Create(t.Context(), id, NewToken{Kind: "admin"})
 		code(t, "create by "+name, e, CodeDenied)
+		made, token := tokenform.New()
+		_, _, e = r.tok.Add(t.Context(), id, NewToken{Kind: "admin"}, made, tokenform.Hash(token))
+		code(t, "add by "+name, e, CodeDenied)
+		_, e = r.tok.RuntimeIDs(t.Context(), id, []string{"agent"})
+		code(t, "the identifiers of runtimes for "+name, e, CodeDenied)
 		_, e = r.tok.List(t.Context(), id)
 		code(t, "list by "+name, e, CodeDenied)
 		_, e = r.tok.Revoke(t.Context(), id, "x")
@@ -434,6 +440,36 @@ func TestTokenOperationsNeedAnAdmin(t *testing.T) {
 	code(t, "an unknown id", e, CodeNotFound)
 	if strings.Contains(e.Message, "secret") {
 		t.Errorf("the error shows what may be a token: %v", e)
+	}
+}
+
+// A token that botcore only knows the hash of lets its owner in, with what it was
+// stored with and no more.
+func TestAddedToken(t *testing.T) {
+	r := newAccessRig(t)
+	made, token := tokenform.New()
+	if _, added, e := r.tok.Add(t.Context(), Local(), NewToken{Kind: "service", Scope: []string{"acme"}, Verbs: []string{"read"}}, made, tokenform.Hash(token)); e != nil || added != TokenAdded {
+		t.Fatalf("%s, %v", added, e)
+	}
+	id := r.identify(token)
+	if !id.Allows(VerbRead, model.Scope{"acme", "a"}) || id.Allows(VerbWrite, model.Scope{"acme"}) || id.Allows(VerbRead, model.Scope{"other"}) {
+		t.Errorf("the token gives %+v", id)
+	}
+	_, e := r.app.Access.Identify(t.Context(), Credentials{Token: token + "A", Version: ProtocolVersion})
+	code(t, "another secret", e, CodeUnauthenticated)
+	// Two that add the same at once are both right.
+	made, token = tokenform.New()
+	var all [8]Added
+	var wg sync.WaitGroup
+	for i := range all {
+		wg.Go(func() {
+			_, all[i], _ = r.tok.Add(t.Context(), Local(), NewToken{Kind: "admin"}, made, tokenform.Hash(token))
+		})
+	}
+	wg.Wait()
+	slices.Sort(all[:])
+	if all[0] != TokenAdded || all[1] != TokenExists || all[7] != TokenExists {
+		t.Errorf("eight at once came to %q", all)
 	}
 }
 
@@ -579,6 +615,10 @@ func TestRunnerTokenGetsOnlyItsOwn(t *testing.T) {
 	for name, e := range calls(service, theirs.Lease, foreignTurn) {
 		code(t, name+" by a service", e, CodeDenied)
 	}
+	_, e := c.GiveUp(ctx, acme, theirs.Lease, nil, foreignTurn)
+	code(t, "give up with another token's lease", e, CodeLeaseLost)
+	_, e = c.GiveUp(ctx, service, theirs.Lease, nil, foreignTurn)
+	code(t, "give up by a service", e, CodeDenied)
 	// Neither can it have the offer taken back.
 	if e := c.WithdrawOffer(ctx, acme, theirs.Lease); e != nil {
 		t.Error(e)

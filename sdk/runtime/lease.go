@@ -44,6 +44,9 @@ type hold struct {
 	// work ends with owned, or earlier when the runner stops. Turns run under
 	// it.
 	work context.Context
+	// taking ends with work, or earlier when the runner only lets the turns finish
+	// that it has. New ones are accepted and asked for under it.
+	taking context.Context
 
 	// expiry is the self-stop: it fires when the lease has gone unrenewed for
 	// two thirds of its length, before botcore would give it to someone else. It
@@ -51,7 +54,7 @@ type hold struct {
 	// it is off while none runs and the hold only talks to botcore. Then botcore
 	// says whether the lease still stands.
 	expiry *time.Timer
-	undo   func() bool
+	undo   func()
 
 	wake  chan struct{} // a turn may be waiting
 	leave chan struct{} // closed to make an idle hold give the thread up
@@ -76,9 +79,10 @@ type hold struct {
 	accepting, cancelled core.TurnID
 }
 
-// newHold takes on a thread that a turn was offered of. ctx ends when the runner stops, and grace when it
-// can't wait any longer for its instances.
-func newHold(ctx, grace context.Context, conn *wire.Conn, o wire.Offer, log *slog.Logger) *hold {
+// newHold takes on a thread that a turn was offered of. ctx ends when the runner takes no
+// more turns, turns when it doesn't wait any longer for those that run, and grace when
+// it can't wait any longer for its instances.
+func newHold(ctx, turns, grace context.Context, conn *wire.Conn, o wire.Offer, log *slog.Logger) *hold {
 	h := &hold{
 		lease: o.Lease, ttl: o.TTL, calls: conn.Held(o.Lease, o.TTL), log: log,
 		wake: make(chan struct{}, 1), leave: make(chan struct{}), closed: make(chan struct{}),
@@ -89,13 +93,17 @@ func newHold(ctx, grace context.Context, conn *wire.Conn, o wire.Offer, log *slo
 	h.work = work
 	h.expiry = time.AfterFunc(time.Hour, h.expired)
 	h.expiry.Stop()
-	h.undo = context.AfterFunc(ctx, func() {
-		if errors.Is(context.Cause(ctx), wire.ErrCrashed) {
+	taking, full := context.WithCancelCause(work)
+	h.taking = taking
+	undoTaking := context.AfterFunc(ctx, func() { full(context.Cause(ctx)) })
+	undoWork := context.AfterFunc(turns, func() {
+		if errors.Is(context.Cause(turns), wire.ErrCrashed) {
 			h.lose(core.ErrLeaseLost)
 			return
 		}
-		stop(context.Cause(ctx))
+		stop(context.Cause(turns))
 	})
+	h.undo = func() { undoTaking(); undoWork() }
 	return h
 }
 

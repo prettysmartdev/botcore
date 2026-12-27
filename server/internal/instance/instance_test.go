@@ -113,7 +113,7 @@ func newRig(t *testing.T, listen bool, o command.AppOptions, prepare func(*rig))
 	if r.in, err = Open(t.Context(), cfg, Options{App: o, Listen: listen}); err != nil {
 		t.Fatal(err)
 	}
-	r.in.grace = 10 * patience
+	r.in.grace, r.in.limit = 10*patience, 100*patience
 	closeDB := r.in.close
 	r.in.close = func() error {
 		if !r.bridge.ended.Load() {

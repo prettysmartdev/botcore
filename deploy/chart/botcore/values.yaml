@@ -1,0 +1,297 @@
+# The settings of the chart, with their defaults. README.md in this directory explains each,
+# and values.schema.json refuses names and types that aren't here. The one that you have to
+# set is database.existingSecret.name.
+
+# In place of the chart's name, and of <release>-<name>, in the names of the resources.
+nameOverride: ""
+fullnameOverride: ""
+
+image:
+  repository: ghcr.io/prettysmartdev/botcore
+  # The version of botcore. Empty is the one that the chart was released with.
+  tag: ""
+  # sha256:… If it is given, it decides which image runs, and the tag is only for readers.
+  digest: ""
+  pullPolicy: IfNotPresent
+  # Names of Secrets in the release's namespace.
+  pullSecrets: []
+
+# How many pods, while autoscaling is off.
+replicas: 2
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  # maxReplicas, database.poolSize and database.maxConnections belong together: the chart
+  # refuses what could take more connections than Postgres has.
+  maxReplicas: 4
+  # In percent of resources.requests.cpu. null leaves CPU out, if there are other metrics.
+  targetCPU: 70
+  # More metrics, as in spec.metrics of a HorizontalPodAutoscaler (autoscaling/v2).
+  metrics: []
+  # spec.behavior of the HorizontalPodAutoscaler.
+  behavior: {}
+
+database:
+  # A Secret in the release's namespace that you make. The key has the whole URL, such as
+  # postgres://botcore:PASSWORD@db.example.com/botcore?sslmode=verify-full
+  existingSecret:
+    name: ""
+    key: url
+  # A certificate authority of your own for the database, as a Secret with a file in PEM.
+  # For a URL with sslmode=verify-full or verify-ca.
+  caSecret:
+    name: ""
+    key: ca.crt
+  # The Postgres schema for botcore's tables, which has to exist. Empty is what the role
+  # and the URL say, usually "public". It is for several installations in one database.
+  schema: ""
+  # Connections that each pod's pool for calls may have. With it, live readers and the
+  # bus, a pod has 15 at most.
+  poolSize: 8
+  # How many live readers that are behind may read at once in a pod, with a connection
+  # each. null is half of poolSize.
+  catchUps: null
+  # max_connections of the Postgres server, or the part of it that botcore may have.
+  maxConnections: 100
+  # What is left of them for others: Postgres itself (superuser_reserved_connections,
+  # 3 by default), backups, monitoring and people.
+  reservedConnections: 5
+
+# How the pods tell each other of news: "postgres" (LISTEN and NOTIFY) or "poll" (they
+# look every BOTCORE_POLL_INTERVAL). Empty is postgres, or poll behind a pooler whose
+# mode is "transaction", where postgres can't work.
+bus: ""
+
+# PgBouncer between botcore and Postgres. It lets many pods share few connections.
+pooler:
+  enabled: false
+  image:
+    repository: edoburu/pgbouncer
+    tag: v1.26.2-p0
+    digest: sha256:001ba8507c02529935f25116d7ca678b95a1112c7b1d8b682f6d986b8c76f28c
+    pullPolicy: IfNotPresent
+  replicas: 2
+  # "transaction" saves connections. "session" is for the bus "postgres", and saves none.
+  mode: transaction
+  # Where Postgres is.
+  host: ""
+  port: 5432
+  # server_tls_sslmode of PgBouncer, towards Postgres. With verify-ca or verify-full it
+  # uses database.caSecret, or else the authorities of the image.
+  serverTLS: verify-full
+  # Two more keys in the Secret of database.existingSecret: the URL that botcore gets in
+  # place of the other one, with the pooler as its host, and PgBouncer's auth_file.
+  urlKey: poolerUrl
+  userlistKey: userlist.txt
+  # Connections to Postgres that each pod of the pooler may have.
+  poolSize: 20
+  # Connections from botcore that each pod of the pooler takes.
+  maxClientConnections: 1000
+  resources:
+    requests:
+      cpu: 100m
+      memory: 32Mi
+    limits:
+      memory: 128Mi
+
+migration:
+  # Whether a Job runs "botcore migrate" before each install and upgrade. This, mode,
+  # backoffLimit and ttlSecondsAfterFinished are for a release without the operator, which
+  # has a Job of its own.
+  enabled: true
+  # When it may change tables that are there:
+  #   auto   if the chart sees that no pod of this release runs. It asks the cluster, so
+  #          with "helm template" and tools like Argo CD this is the same as onlyNew
+  #   onlyNew  never. It makes the tables in an empty database, and else fails if they are
+  #          older than this version needs
+  #   always  always. Stop all instances yourself before
+  mode: auto
+  # Failed tries before the Job gives up, and seconds until it is stopped, also with the
+  # operator. The versions of the tables that a stopped migration has finished stay, and the
+  # next one goes on from there. So one version alone must take less.
+  backoffLimit: 3
+  activeDeadlineSeconds: 1800
+  ttlSecondsAfterFinished: 86400
+
+# The other settings of "botcore serve", by the names of their variables:
+#   settings:
+#     BOTCORE_LEASE_TTL: 30s
+#     BOTCORE_MAX_STREAMS: "20000"
+settings: {}
+
+# More variables for the container, as in a pod. For OTEL_ variables that telemetry
+# doesn't have, for example.
+extraEnv: []
+
+# TLS from botcore itself, with a Secret of the type kubernetes.io/tls. A renewed
+# certificate is used without a restart.
+tls:
+  existingSecret: ""
+
+# A Certificate for cert-manager, which makes that Secret. It needs cert-manager.
+certificate:
+  enabled: false
+  issuerRef:
+    name: ""
+    kind: Issuer
+    group: cert-manager.io
+  # Besides the names of the Service in the cluster, which are always in it.
+  dnsNames: []
+  duration: 2160h
+  renewBefore: 720h
+
+service:
+  type: ClusterIP
+  port: 8080
+  annotations: {}
+
+# A route for the Gateway API. It needs its CRDs and a Gateway.
+httpRoute:
+  enabled: false
+  annotations: {}
+  # As in spec.parentRefs: the Gateways.
+  parentRefs: []
+  hostnames: []
+  # How long a call or a stream may take. 0s is without a limit, which streams need.
+  timeouts:
+    request: 0s
+    backendRequest: 0s
+
+# An Ingress, for clusters without the Gateway API.
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts: []
+  # The Secret with the certificate for these hosts. Empty is without TLS.
+  tlsSecret: ""
+
+lifecycle:
+  # How long a pod that is told to stop still takes calls while it says that it isn't
+  # ready, and how long it may take to stop after that. BOTCORE_DRAIN_DELAY and
+  # BOTCORE_STOP_TIMEOUT, in seconds.
+  drainDelaySeconds: 10
+  stopTimeoutSeconds: 15
+  # A sleep before the pod is told to stop. It isn't needed, because of the delay above.
+  preStopSleepSeconds: 0
+  # null is the sum of the three and 5 more.
+  terminationGracePeriodSeconds: null
+  # How long a new pod has to be ready before an old one is stopped. null is the time
+  # that a pod takes to stop at most, so that only one at a time still has connections
+  # to Postgres.
+  minReadySeconds: null
+  maxSurge: 1
+  maxUnavailable: 0
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 256Mi
+  limits:
+    memory: 512Mi
+
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: 1
+
+networkPolicy:
+  enabled: true
+  # Who may call botcore, as in spec.ingress[].from. Empty is everybody: each call needs
+  # a token anyway.
+  clients: []
+  # Who may read /metrics and the health of the pods, which need no token. The kubelet can
+  # always.
+  monitoring:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+  # Where Postgres is, as in spec.egress[].to. Empty is any address, at these ports. With
+  # the pooler, pooler.port is one of them by itself.
+  database: []
+  databasePorts: [5432]
+  # More that the pods may reach, as in spec.egress.
+  extraEgress: []
+  # A second policy, for runners that you run in this namespace with the labels
+  # app.kubernetes.io/component=runner and app.kubernetes.io/instance=<release>. Nobody can
+  # reach them, and they can reach botcore, the DNS and what extraEgress has.
+  runners:
+    enabled: true
+    extraEgress: []
+
+metrics:
+  # Whether metrics have a label for the tenant. false is for more than some hundred.
+  tenantLabels: true
+  # For the Prometheus Operator, whose CRDs these two need.
+  podMonitor:
+    enabled: false
+    labels: {}
+    interval: 30s
+  prometheusRule:
+    enabled: false
+    labels: {}
+    # Names of alerts to leave out. BotcoreBusAway is left out by itself without a bus.
+    disabled: []
+  # A ConfigMap with the dashboard, for Grafana's sidecar.
+  dashboard:
+    enabled: false
+    labels:
+      grafana_dashboard: "1"
+    annotations: {}
+
+# Spans and metrics for an OpenTelemetry collector, with OTLP over HTTP.
+telemetry:
+  # Such as http://otel-collector.monitoring:4318. Empty sends nothing.
+  endpoint: ""
+  # A Secret with OTEL_EXPORTER_OTLP_HEADERS, such as authorization=Bearer%20…
+  headersSecret:
+    name: ""
+    key: headers
+  traces: true
+  metrics: true
+  # The share of the turns that is traced, from 0 to 1. null is all.
+  sampleRatio: null
+  resourceAttributes: {}
+
+serviceAccount:
+  # Without one of its own, the pods use the one that is named, or "default". They
+  # get no token for the cluster's API in any case.
+  create: true
+  name: ""
+  annotations: {}
+
+podLabels: {}
+podAnnotations: {}
+priorityClassName: ""
+nodeSelector: {}
+tolerations: []
+affinity: {}
+# In place of the default, which spreads the pods over nodes and zones as far as it can.
+topologySpreadConstraints: null
+
+# The operator. With it, the chart makes one Botcore from the values above, and the
+# operator makes everything else from that. Without it, the chart makes that itself.
+operator:
+  enabled: true
+  # false if the operator of another release already watches this namespace. Two mustn't.
+  install: true
+  image:
+    repository: ghcr.io/prettysmartdev/botcore-operator
+    # Empty is the version that the chart was released with.
+    tag: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+  # More than one is safe: they choose a leader.
+  replicas: 1
+  # The namespaces whose resources it looks after. Empty is that of the release, which has
+  # to be one of them. ["*"] is all of them, which takes a ClusterRole.
+  watchNamespaces: []
+  # Its own metrics, on port 8443 with TLS, for whoever has a token of the cluster that
+  # may get /metrics. That takes a ClusterRole.
+  metrics: false
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 256Mi

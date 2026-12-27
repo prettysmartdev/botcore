@@ -248,6 +248,8 @@ func TestCallsRefusedUpFront(t *testing.T) {
 			add("end with "+name, e)
 			_, e = c.SaveRefs(ctx, id, l, nil, true, "")
 			add("refs with "+name, e)
+			_, e = c.GiveUp(ctx, id, l, nil, "u")
+			add("give up with "+name, e)
 			_, _, e = c.ListEvents(ctx, id, "t", 0, 0, &l)
 			add("events with "+name, e)
 			_, e = c.NextTurn(ctx, id, l, model.RuntimeInfo{})

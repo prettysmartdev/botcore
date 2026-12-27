@@ -46,7 +46,7 @@ Every change upholds these.
 8. **Deny by default.** A call may do what its token and its grant both allow, and nothing else. Layer 2 checks this in one place, for every way in. A grant is only ever narrowed. A refusal is an error, never a shorter answer. See [`security.md`](security.md).
 9. **One behaviour, one suite.** Where one interface has several implementations, one suite runs against all of them: the store suite for Postgres and SQLite, the queue suite for every driver, the bridge suite for every bridge, and the conformance suite for every SDK. A behaviour that isn't in the suite isn't promised.
 10. **Typed objects over loose functions.** Build a value with everything it needs (`NewThing(…) (*Thing, error)`), then run it (`thing.Run(ctx, …)`). Checks happen in the constructor; side effects happen in `Run`. Dependencies are passed in: no package-level state, no registration in `init`, and no reading of the environment below the entry point. Whoever starts a goroutine also stops it, through the context it was given.
-11. **Errors are designed.** Every failure a caller can see is a typed error with a code from [`apis.md`](apis.md), a clear message and, where there is one, a fix. The code is the same in every SDK. Code reachable from a request, a runner or a driver never panics. If a mistake makes it do so all the same, what works beside the calls loses one look, thread or job and not the server: the mistake is logged with its stack, everything that it held is given back, and the next look tries again.
+11. **Errors are designed.** Every failure a caller can see is a typed error with a code from [`apis.md`](apis.md), a clear message and, where there is one, a fix. The code is the same in every SDK. Code reachable from a request, a runner or a driver never panics. If a mistake makes it do so all the same, only one call, look, thread or job is lost and not the server: the mistake is logged with its stack, and everything that it held is given back. The caller gets an internal error, and beside the calls the next look tries again.
 12. **Fast to change, fast to release.** Blocking tests are quick and deterministic; load tests and long randomised runs go on a schedule. A release goes from decision to published, verified artifacts in under an hour.
 13. **Ask, don't guess.** When it is unclear where something belongs or a work item leaves a real choice open, ask the developer and record the answer here.
 
@@ -67,13 +67,13 @@ Each part of the model has one place that decides it. The behaviour itself is sp
 
 | Layer | Packages in `server/` | May import |
 |---|---|---|
-| Contract | `driver` | nothing of botcore's |
+| Contract | `driver`, `token` | nothing of botcore's |
 | L0 data | `internal/data/…` | `driver` |
 | L0 telemetry | `internal/telemetry` | nothing of botcore's |
 | L2 telemetry cost | `internal/telemetry/cost`, which has only tests | nothing. Its tests also L0, L1, L2 |
 | L1 engine | `internal/engine/…` | `driver`, L0, `internal/telemetry` |
-| L2 command | `internal/command` | `driver`, L0, L1, `internal/telemetry` |
-| L3 frontend | `internal/rpc`, `internal/cli`, `submit` | `driver`, L2, `internal/data/model`; `rpc` and `cli` also `internal/data/config` and `internal/telemetry`, and `rpc` also `proto/` |
+| L2 command | `internal/command` | `driver`, `token`, L0, L1, `internal/telemetry` |
+| L3 frontend | `internal/rpc`, `internal/cli`, `submit` | `driver`, L2, `internal/data/model`; `rpc` and `cli` also `internal/data/config` and `internal/telemetry`, `rpc` also `proto/`, and `cli` also `token` |
 | L3 view | `internal/tui` | `core` and `client` of the SDK |
 | L4 instance | `internal/instance` | `driver`, L2, `internal/rpc`, `internal/data/model`, `internal/data/config` |
 | L4 entry | `cmd/botcore`, the module's root package | `driver`, L2, `internal/instance`, `internal/data/config`; `cmd/botcore` also `internal/cli` and `internal/tui` |
@@ -91,6 +91,9 @@ An import is not the only way to a lower layer: a type alias, a field or a resul
 The Go interfaces a package outside the server can implement: `Queue`, `Wake`, `Next` and `QueueInfo`; `Bridge`, `OnJob`, `Job` and `BridgeInfo`; and `Tx`, the store's transaction with the `pgx.Tx` or `*sql.Tx` underneath. It holds no behaviour. A change here is a breaking change for every driver, so it is treated like a change to the schema.
 
 Two suites say what a driver has to do: `queuetest` for a `Queue` and `bridgetest` for a `Bridge`. They are public packages beside the contract, so that a driver's own module can run them, and they need nothing from it but the driver and, for a bridge, the app's side of its queue. Inside they stand on the server's own layers and a real database, and no internal type is in their signatures. `driver` itself knows nothing of them. Each has a stand-in: a queue driver that repeats, delays and loses wakes, and a bridge to a plain table.
+
+### The form of tokens (`server/token`)
+Makes tokens in the form that botcore takes, and hashes them as botcore does. A program outside that hands out tokens uses it, and the command layer does too, so that there is one place that knows the form.
 
 ### Layer 0: data (`server/internal/data`)
 Values, storage and configuration. No network besides the database, no goroutines of its own. A decision that needs what a transaction has read under a lock is made in that transaction, by pure rules in this layer and by the operations in `store/internal/ops`. All other policy belongs to the layers above.
@@ -202,8 +205,10 @@ A change to the SDK is finished when it exists in every language and the conform
 - `awman/` (in progress, #27): the runner that drives the awman daemon on its machine, for coding agents in sandboxes. It imports the public API of `sdk/runtime`, as any user's runtime would, and stays outside the sandbox. All of it is internal to its binary, `botcore-awman`.
 - `ax/` (planned): the Google AX runtime and the server that runs in its sandbox. The runtime imports the public API of `sdk/runtime`, as any user's runtime would. The protocol between the two halves is private to `ax/`.
 - `npm/cli/`: the npm package `@botcore/cli`, a launcher for the binary. It knows the names and the checksums of a release's archives and nothing about what the binary does, so a new command needs no change there.
+- `operator/`: the operator for Kubernetes, a Go module and a binary of its own. It runs botcore's image, reads what `botcore migrate` and `botcore token` answer in their Jobs, and reads the metrics of a running botcore. It has no token of its own and never calls the API. So it imports `server/token`, to make tokens, and nothing else of botcore's. Inside, `api` has the resources, `render` makes the objects from them without a cluster, `scaling` and `instances` decide and count, and `controller` is the only part that writes to a cluster. The Helm chart in `deploy/chart` renders the same objects, and a test in `render` compares the two.
 - `example/`: an agent and its programs, one of which embeds botcore. It imports the public packages of the SDK, the module root of `server/` and `server/driver`, as a user's program would, and nothing else. Its tests also run the suites for drivers and use `botcoretest`, as another module would.
 - `conformance/`: drives each SDK as a separate process against a real botcore, kills it at chosen points and compares what was stored. It imports neither side: it starts them as programs, so it cannot depend on how either is built. It uses the generated code to call the client API, and reads the journal, the refs and the outbox, which that API doesn't show, from the database, Postgres or SQLite. Runners reach botcore through a proxy in the suite, so a kill point is the same moment in every language and needs no code in a runner. The client and BFF parts are driven by commands to a second program, and what it says is compared with botcore's own API. These programs use only the SDK's public API: `conformance/runners/go` for Go, and `ts/src/conformance` for TypeScript, which the npm package leaves out. [`conformance/README.md`](../../conformance/README.md) has their contracts.
+- `e2e/`: the suite for Kubernetes, a Go module that is only tests and the programs that they run in a cluster: runners and a load generator, on `core`, `client` and `runtime` of the SDK. It knows botcore, the operator and the chart only from outside, by their images and through `kubectl` and `helm`, and looks into botcore's tables with `psql`.
 - `testkit/`: what tests that run whole processes share, those of `example/` and the conformance suite: it reserves an address, makes a token and an empty database, and starts, stops and kills a botcore or a runner. It is a module because the two are, and one of them may import neither side. It imports nothing of botcore's, only tests import it, and it is never published. `server` and `sdk` don't use it, because their `go.mod` is for others.
 
 ## Enforcing the structure
@@ -239,6 +244,7 @@ A change to the SDK is finished when it exists in every language and the conform
 | Message bus | `engine/bus` |
 | Work or an event that must reach a connected process | an interface in the engine, implemented in `rpc` |
 | Browser format | `bff` in each SDK |
+| Kubernetes: a field of a resource | `operator/api`, then `make generate`. What it does is in `operator/internal/render`, and in the chart if that has it too |
 | Something to install, or a step of a release | `tools/release`, `Dockerfile`, `npm/cli`, [`cicd.md`](../devops/cicd.md) |
 
 ## Layout
@@ -272,8 +278,13 @@ botcore/
 ├── rust/                       # Rust crate (planned)
 ├── bridges/                    # Go modules: pgboss/ dbos/ river/ (planned)
 ├── ax/                         # Go module: the runtime and its in-sandbox server (planned)
+├── operator/                   # Go module: the operator for Kubernetes
+│   ├── api/  config/           # the resources, their CRDs and what the operator may do
+│   ├── cmd/botcore-operator/
+│   └── internal/               # controller/ render/ scaling/ instances/ reference/ clustertest/
 ├── awman/                      # Go module: the runner beside an awman daemon (in progress, #27)
 ├── conformance/                # drives each SDK as a separate process
+├── e2e/                        # Go module: runs everything together in a cluster
 ├── docs/                       # quickstarts
 ├── tools/                      # layers/, outside/ and localrun/: checks that CI runs; release/
 └── .github/workflows/

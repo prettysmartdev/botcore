@@ -64,12 +64,12 @@ const (
 
 // migrations returns what a database at version found still needs, in
 // order. A database newer than Version, or with a layout from before the first
-// migration, is an error.
+// migration, is an error. With onlyNew, so is an older one that has tables.
 //
 // The files of a database are numbered from first up to Version with none
 // missing.
-func migrations(database string, found int) ([]migration, error) {
-	if wrong := (&model.SchemaError{Found: found}); found > Version || wrong.Is(model.ErrOldLayout) {
+func migrations(database string, found int, onlyNew bool) ([]migration, error) {
+	if wrong := (&model.SchemaError{Found: found}); found > Version || wrong.Is(model.ErrOldLayout) || onlyNew && 0 < found && found < Version {
 		return nil, wrong
 	}
 	dir := path.Join("migrations", database)

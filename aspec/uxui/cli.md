@@ -8,14 +8,14 @@ Storage location: none. State is in the database. Only `botcore dev` keeps files
 
 ### Command structure
 Top level command groups:
-- `botcore serve`: run an instance
+- `botcore serve`: run an instance. With `--wait DURATION`, such as `--wait 30s`, it goes on trying to reach a database that it can't reach at the start, as the commands below do, and then ends with 1. That is for a new pod, whose first connections can be refused. By default it tries once.
 - `botcore dev`: run a botcore for the project in this directory, see below
 - `botcore tui`: show the threads and the runners of any botcore in the terminal, see below
 - `botcore init`: write a small runner and a client into a project
 - `botcore doctor`: check the database, the clock, the port and whether a runner and a client can connect
 - `botcore version`, or `botcore --version`: the version, the commit, and the versions of the schema and of the protocol
-- `botcore migrate`: bring botcore's own tables to this version. It says which versions it applied, or that there was nothing to do. It refuses tables that are newer than it, and those from before the first release, and changes nothing in them.
-- `botcore token`: create, list and revoke service, runner and admin tokens
+- `botcore migrate`: bring botcore's own tables to this version. It says which versions it applied, or that there was nothing to do. It refuses tables that are newer than it, and those from before the first release, and changes nothing in them. With `--check` it only looks, see below.
+- `botcore token`: create, add, list and revoke service, runner and admin tokens
 - `botcore tenants` and `botcore runtimes`: the names behind the identifiers in the metrics and the traces, see below
 - `botcore generation raise`: tell readers to reload after a restore that botcore can't notice by itself
 
@@ -27,10 +27,32 @@ Help:
 - `botcore token create service --scope TENANT[/TIER...] --verbs read,write,decide`: any of the three verbs, and the scope to stay within
 - `botcore token create runner --runtime NAME --tenant NAME [--spawn NAME]`: all can be repeated. `--spawn` names a runtime that the runner's turns may start children on and that it doesn't run itself. Those in `--runtime` need no `--spawn`. A token can't be changed, so another list takes another token.
 - `botcore token create admin`
+- `botcore token add KIND --id ID --sha256 HEX`, with the flags of `create` for that kind: stores a token that was made elsewhere, without seeing it. The Go package `server/token` makes such tokens. [`security.md`](../architecture/security.md) has the form. A repeat with the same id, hash, kind and grant changes nothing and is no failure, whatever the name is. Another hash, kind or grant under the id is refused, and so is a token that was revoked. For a runner token, the result has `runtime_ids`: the identifiers that the metrics have for its runtimes, in the order of the flags. They are the same whether a runtime has had a thread or not.
 - `botcore token list`: all tokens, also the revoked ones, without their secrets
-- `botcore token revoke ID`: the id from the list, which is also the part of the token after `bct_`
-- `create` also takes `--name TEXT`, and all three take `--json`.
+- `botcore token revoke ID`: the id from the list, which is also the part of the token after `bct_`. A token that is revoked already stays as it is. An id that no token has is a failure, except with `--if-exists`.
+- `create` and `add` also take `--name TEXT`, and all four take `--json`.
 - They work directly on the database in `BOTCORE_DATABASE_URL`. `create` prints the token alone to stdout and the rest to stderr, so a script can take it.
+
+### Migrate
+- `botcore migrate --check` changes nothing and waits for no migration that runs. It says whether there is something to do, by its exit code and with `--json`.
+- `botcore migrate --only-new` migrates a database without botcore's tables, and does what is left to do in one that is at this version. It refuses one with older tables, because old instances may still work on them, also if another botcore made them just now. That is for an installer that can't stop them.
+- With `--json`, they print `result`, `needs`, the schema version of this botcore, and `has`, that of the database, which is 0 without botcore's tables and missing if it isn't known. `generation` is the store's, as text, because it is too large for a number in some languages. `applied` lists the versions that this run has reached, `version` is that of botcore, and `message` and `fix` say what went wrong.
+- After a migration that failed, run it again, even if `--check` says that there is nothing to do: some work comes after the last version is reached.
+
+### Commands that a program runs
+`botcore migrate`, `token add` and `token revoke` are made for a job in a cluster too. `--output FILE` writes the result to a file, as one line of JSON of at most 4096 bytes, whatever it is. That can be the termination log of a container. Only a mistake in the command line writes nothing. New fields can come, and the texts can change.
+
+`--wait DURATION`, such as `--wait 30s`, is for all three, also with `--check` and `--only-new`. While the database can't be reached, they try to connect again every second until the time is over, and end with 5 then. In a cluster with network policies, the first connections of a new pod can be refused for a moment. Only connecting is tried again. A wrong password, a server without the TLS that the URL asks for or with a certificate that it doesn't accept, a database that is newer, or a migration that fails ends the command at once. Without the option they try once.
+
+| Exit code | `migrate` | `token add` | `token revoke` |
+|---|---|---|---|
+| 0 | `up_to_date`, or `migrated` | `added`, or `exists` | `revoked`, or `not_found` with `--if-exists` |
+| 1 | `failed` | `failed` | `failed`, or `not_found` |
+| 2 | a mistake in the command line or in a setting | the same | the same |
+| 3 | `migration_needed`, with `--check` or `--only-new` | `conflict`: the id has another token | |
+| 4 | `newer`: the database is newer than this botcore | `revoked` | |
+| 5 | `unreachable`: the database can't be reached, and the same command may work later | the same | the same |
+| 6 | `old_layout`: the tables are from before the first release | | |
 
 ### Tenants and runtimes
 - `botcore tenants [ID...]` and `botcore runtimes [ID...]` print the identifier and the name of each tenant or runtime that has or had a thread, sorted by name. With identifiers from the metrics or the traces, such as `t_lmqmuyzth33n`, they print only those. One that nothing has is left out.
@@ -109,14 +131,14 @@ The address is `--url`, else `BOTCORE_URL`, else that of `botcore dev` in `DIR`,
 
 ### Flag structure
 Flag guidance:
-- Every setting has an environment variable and a flag of the same name. The flag wins. Only `serve` has these flags. `migrate`, `token`, `generation` and `doctor` take the URL of the database from the environment, because it is a secret. `dev`, `tui`, `init`, `doctor` and `version` have a few flags of their own.
+- Every setting has an environment variable and a flag of the same name. The flag wins. Only `serve` has these flags. Its `--wait` is an option of the start and has no variable. `migrate`, `token`, `generation` and `doctor` take the URL of the database from the environment, because it is a secret. `dev`, `tui`, `init`, `doctor` and `version` have a few flags of their own.
 - Secrets are read from the environment only, so they don't show up in process lists. `botcore dev --postgres` and `botcore tui --token` are the exceptions, and both can be left out: Postgres reads `PGPASSWORD`, and `tui` reads `BOTCORE_TOKEN`.
 
 ### Inputs and outputs
 I/O Guidance:
 - stdout: results. `--json` for machine use. A new token is printed once.
 - stderr: logs and errors, and the usage after a mistake
-- The exit code is 0 on success, 2 for a mistake in the command line or in the value of a setting, and 1 on any other failure.
+- The exit code is 0 on success, 2 for a mistake in the command line or in the value of a setting, and 1 on any other failure. `migrate`, `token add` and `token revoke` tell some failures apart, see above.
 
 ### Errors
 An error says what is wrong and what to do about it. These come first for most people, so they have advice of their own:

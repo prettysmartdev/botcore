@@ -1,0 +1,85 @@
+# Without the operator, and with nearly everything that can be turned on.
+fullnameOverride: agents
+operator:
+  enabled: false
+image:
+  digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  pullSecrets: [registry]
+database:
+  existingSecret:
+    name: botcore-database
+  caSecret:
+    name: botcore-database-ca
+  schema: agents
+  poolSize: 10
+  catchUps: 4
+  maxConnections: 200
+autoscaling:
+  maxReplicas: 6
+  targetCPU: null
+  metrics:
+    - type: Pods
+      pods:
+        metric:
+          name: botcore_calls_per_second
+        target:
+          type: AverageValue
+          averageValue: "200"
+migration:
+  mode: always
+settings:
+  BOTCORE_MAX_TEXT_BYTES: 8388608
+  BOTCORE_POLL_INTERVAL: 2s
+extraEnv:
+  - name: BOTCORE_TOKEN
+    valueFrom:
+      secretKeyRef:
+        name: first-token
+        key: token
+certificate:
+  enabled: true
+  issuerRef:
+    name: internal
+  dnsNames: [botcore.example.com]
+httpRoute:
+  enabled: true
+  parentRefs:
+    - name: public
+      namespace: gateway
+  hostnames: [botcore.example.com]
+ingress:
+  enabled: true
+  className: traefik
+  hosts: [botcore.example.com]
+  tlsSecret: botcore-example-com
+networkPolicy:
+  clients:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: app
+  database:
+    - ipBlock:
+        cidr: 10.20.0.0/16
+  runners:
+    extraEgress:
+      - ports:
+          - port: 443
+            protocol: TCP
+metrics:
+  tenantLabels: false
+  podMonitor:
+    enabled: true
+  prometheusRule:
+    enabled: true
+    disabled: [BotcoreInboxStuck]
+telemetry:
+  endpoint: http://collector.monitoring:4318
+  headersSecret:
+    name: collector
+    key: headers
+  sampleRatio: 0.1
+lifecycle:
+  preStopSleepSeconds: 5
+priorityClassName: high
+nodeSelector:
+  kubernetes.io/arch: amd64

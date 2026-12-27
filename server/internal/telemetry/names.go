@@ -17,8 +17,9 @@ type IDs interface {
 }
 
 // Other is the label of what must not or can't be named: the runtime of a turn that
-// no runner has ever started, because anybody may have made that up, and all tenants
-// together that are too many to have a series each. No identifier looks like it.
+// no runner has ever started, because anybody may have made that up, or of one that no
+// token names and no runner offers, and all tenants together that are too many to have
+// a series each. No identifier looks like it.
 const Other = "other"
 
 // tenant and runtime are labels. An empty name is Other.

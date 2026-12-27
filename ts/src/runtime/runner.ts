@@ -56,8 +56,16 @@ export interface Config {
    */
   idleTimeout?: number;
   /**
+   * How long running turns may go on after the runner was told to stop, before they are told to
+   * stop too. The runner takes no new turns meanwhile and gives its idle threads up at once. The
+   * default, 0, tells them at once. A turn that is told to stop goes on from its journal on another
+   * runner, or fails if its runtime can't replay. So set this for such a runtime, to longer than a
+   * turn takes. Your platform has to wait for finishTimeout and pauseTimeout together.
+   */
+  finishTimeout?: number;
+  /**
    * Bounds one pause and the storing of its refs. The default, also for 0, is 30 seconds. When the
-   * runner stops, it waits this long at most for its running turns to stop and all its
+   * runner stops, it waits this long at most, after finishTimeout, for its running turns to stop and all its
    * instances to pause, together. If your platform kills a process some time after asking
    * it to stop, use less than that.
    */
@@ -93,11 +101,12 @@ export interface Config {
  * reconnects by itself when the connection breaks, and turns that are running carry on
  * meanwhile.
  *
- * When the signal ends, the running turns are told to stop. Then the runner pauses its
- * instances, stores their refs and gives its threads up, so that other runners can carry on
- * at once. `run` returns when that is done. After {@link Config.pauseTimeout} it gives up on
- * what is left, whose leases then run out by themselves. It does wait for the runtime's own
- * code to return.
+ * When the signal ends, the runner takes no new turns. Those that run have
+ * {@link Config.finishTimeout} to end by themselves, and are then told to stop. The runner pauses
+ * its instances, stores their refs and gives its threads up, so that other runners can carry on
+ * at once. Being stopped like that is no attempt that counts against a turn, up to 10 times.
+ * `run` returns when that is done. After {@link Config.pauseTimeout} it gives up on what is left,
+ * whose leases then run out by themselves. It does wait for the runtime's own code to return.
  *
  * It throws if the configuration is wrong, or if botcore refuses the runner in a way that
  * trying again won't change.
@@ -124,10 +133,13 @@ class Runner {
   readonly #hello: Hello;
   readonly #runtimes = new Map<string, Runtime>();
   readonly #idleTimeout: number;
+  readonly #finishTimeout: number;
   readonly #pauseTimeout: number;
 
-  // Ends when the runner stops.
+  // Ends when the runner stops, which then takes no new turns.
   readonly #running = new Lifetime();
+  // Turns run under it. It ends finishTimeout after #running.
+  readonly #turns = new Lifetime();
   // Outlives #running, for giving the threads up.
   readonly #grace = new Lifetime();
   // When #grace ends, once the runner stops.
@@ -145,14 +157,16 @@ class Runner {
     checkURL(url);
     if (!runtimes?.length) throw invalid("the runner has no runtimes");
     // 0 is the default, as it is in the SDK for Go.
-    for (const name of ["maxThreads", "idleTimeout", "pauseTimeout"] as const) {
+    for (const name of ["maxThreads", "idleTimeout", "finishTimeout", "pauseTimeout"] as const) {
       if (Number.isNaN(Number(config[name] ?? 0))) throw invalid(`${name} is not a number`);
     }
     const maxTurns = config.maxThreads || defaultMaxThreads;
     this.#idleTimeout = config.idleTimeout || defaultIdleTimeout;
+    this.#finishTimeout = config.finishTimeout || 0;
     this.#pauseTimeout = config.pauseTimeout || defaultPauseTimeout;
     if (maxTurns < 0) throw invalid("maxThreads is negative");
     if (!Number.isInteger(maxTurns)) throw invalid("maxThreads is not a whole number");
+    if (this.#finishTimeout < 0) throw invalid("finishTimeout is negative");
     if (this.#pauseTimeout < 0) throw invalid("pauseTimeout is negative");
 
     this.#hello = { runnerId: runnerId || randomUUID(), maxTurns, runtimes: [] };
@@ -169,7 +183,14 @@ class Runner {
   }
 
   async run(signal: AbortSignal | undefined): Promise<void> {
-    const stop = () => this.#running.end(signal?.reason === crashed ? crashed : new Error("the runner is stopping"));
+    let late: NodeJS.Timeout | undefined;
+    const stop = () => {
+      if (this.#running.ended) return;
+      const why = signal?.reason === crashed ? crashed : new Error("the runner is stopping");
+      if (this.#finishTimeout === 0 || why === crashed) this.#turns.end(why);
+      else late = timer(() => this.#turns.end(why), this.#finishTimeout);
+      this.#running.end(why);
+    };
     const undo = signal && onAbort(signal, stop);
     const beating = this.#heartbeats(this.#grace.signal);
     this.#conn.telemetry.threadsMax(this.#hello.maxTurns);
@@ -178,10 +199,17 @@ class Runner {
     } finally {
       undo?.();
       stop();
+      const done = (async () => {
+        while (this.#tasks.size > 0) await Promise.all(this.#tasks);
+      })();
+      let undoLate = () => {};
+      await Promise.race([done, new Promise<void>((resolve) => (undoLate = onAbort(this.#turns.signal, resolve)))]);
+      undoLate();
       this.#stopBy = now() + this.#pauseTimeout;
       const limit = timer(() => this.#grace.end(outOfTime()), this.#pauseTimeout);
-      while (this.#tasks.size > 0) await Promise.all(this.#tasks);
+      await done;
       clearTimeout(limit);
+      clearTimeout(late);
       // The leases are renewed until the last thread is given up.
       this.#grace.end(new Error("the runner has stopped"));
       await beating;
@@ -208,6 +236,7 @@ class Runner {
       } catch (err) {
         if (signal.aborted) return;
         if (hasCode(err, "denied") || hasCode(err, "unsupported_version") || hasCode(err, "invalid")) {
+          this.#turns.end(new Error("the runner is stopping")); // it would refuse what they store too
           throw new Error(`botcore refused the runner: ${errorText(toError(err))}`, { cause: err });
         }
         if (opened) this.#conn.telemetry.reconnect();
@@ -248,7 +277,7 @@ class Runner {
       return;
     }
     const runtime = this.#hello.runtimes.find((r) => r.name === o.runtime);
-    const h = new Hold(this.#running.signal, this.#grace.signal, this.#conn, o, runtime ?? noRuntime, log, this.#margin);
+    const h = new Hold(this.#running.signal, this.#turns.signal, this.#grace.signal, this.#conn, o, runtime ?? noRuntime, log, this.#margin);
     if (old) {
       // A newer epoch means that the older one is over.
       old.loseLease();
@@ -284,24 +313,26 @@ class Runner {
     let session: Session | undefined;
     // A turn that botcore may have started and that runTurn was not called for.
     let unstarted = "";
+    // The turn that ran here until it was told to stop.
+    let stopped = "";
     try {
       // A runner that is stopping accepts nothing any more.
-      while (offer && !h.work.ended) {
+      while (offer && !h.taking.ended) {
         unstarted = offer.turn;
         const got = await this.#accept(h, offer);
         if (!got) break; // nobody knows whether it started
         const a = got.assignment;
         unstarted = a?.turn.id ?? "";
-        if (h.work.ended) break;
+        if (h.taking.ended) break;
         offer = got.offer;
         if (a) {
           const ran = await this.#turn(h, session, a);
-          ({ session, unstarted, offer } = ran);
+          ({ session, unstarted, stopped, offer } = ran);
           if (!ran.stay) break;
         }
         if (!offer && session) offer = await this.#idle(h);
       }
-      await this.#giveUp(h, session, unstarted);
+      await this.#giveUp(h, session, unstarted, stopped);
     } finally {
       if (session) await this.#close(h, session);
     }
@@ -318,14 +349,14 @@ class Runner {
     h.unrely();
     h.setAccepting(offer.turn);
     try {
-      const got = await h.calls.acceptTurn(h.work.signal, offer.turn, h.runtime);
+      const got = await h.calls.acceptTurn(h.taking.signal, offer.turn, h.runtime);
       if (got.assignment) h.accepted(got.sent, got.assignment.ttl);
       return got;
     } catch (err) {
       if (hasCode(err, "lease_lost")) {
         h.log.info("the offered turn is not this runner's any more", { turn: offer.turn });
         h.loseLease();
-      } else if (!h.work.ended) {
+      } else if (!h.taking.ended) {
         h.log.error("botcore refused to start the turn that it offered, letting go of the thread", { turn: offer.turn, error: err });
       }
       return undefined;
@@ -336,13 +367,13 @@ class Runner {
    * Runs one turn, on session or on a new instance if there is none. It returns the
    * instance, the next turn if botcore offered one, and whether the thread can stay here
    * without one. unstarted is this turn's id if the runner stopped before runTurn was called
-   * for it, and otherwise empty.
+   * for it, and stopped if it was told to stop because the runner stops. Otherwise they are empty.
    */
   async #turn(
     h: Hold,
     session: Session | undefined,
     a: Assignment,
-  ): Promise<{ session: Session | undefined; offer?: Offer | undefined; unstarted: string; stay: boolean }> {
+  ): Promise<{ session: Session | undefined; offer?: Offer | undefined; unstarted: string; stopped: string; stay: boolean }> {
     const turn = new TurnRun(h, this.#conn.telemetry, a);
     try {
       return await this.#runTurn(h, session, turn, a);
@@ -356,11 +387,13 @@ class Runner {
     session: Session | undefined,
     turn: TurnRun,
     a: Assignment,
-  ): Promise<{ session: Session | undefined; offer?: Offer | undefined; unstarted: string; stay: boolean }> {
+  ): Promise<{ session: Session | undefined; offer?: Offer | undefined; unstarted: string; stopped: string; stay: boolean }> {
     let unstarted = a.turn.id;
     const err = await guard(async () => {
+      turn.unbegun();
       turn.signal.throwIfAborted(); // a cancel can come before the turn does
       session ??= await this.#open(h, turn, a);
+      turn.unbegun();
       turn.signal.throwIfAborted();
       unstarted = "";
       await turn.within(() => session!.runTurn(turn));
@@ -371,11 +404,11 @@ class Runner {
     const end = turn.conclude(err);
     if (turn.dropped) {
       await this.#handBack(h, session);
-      return { session: undefined, unstarted: "", stay: false };
+      return { session: undefined, unstarted: "", stopped: "", stay: false };
     }
-    if (!end) return { session, unstarted, stay: false };
+    if (!end) return { session, unstarted, stopped: turn.stopped && !unstarted ? a.turn.id : "", stay: false };
     try {
-      return { session, offer: await this.#end(h, turn, end), unstarted: "", stay: true };
+      return { session, offer: await this.#end(h, turn, end), unstarted: "", stopped: "", stay: true };
     } catch (err) {
       turn.unconfirmed(err);
       if (hasCode(err, "lease_lost") || hasCode(h.owned.signal.reason, "lease_lost")) {
@@ -387,7 +420,7 @@ class Runner {
       } else {
         turn.log.error("botcore refused the end of the turn, so its result is not stored, letting go of the thread", { error: err });
       }
-      return { session, unstarted: "", stay: false };
+      return { session, unstarted: "", stopped: "", stay: false };
     }
   }
 
@@ -408,9 +441,9 @@ class Runner {
       // makeRoom can change the phase, which the compiler doesn't see.
       const leaving = () => h.phase !== "idle";
       while (!leaving() && !h.waiting && now() < Math.min(until, again)) {
-        if ((await h.news.wait(h.work.signal, Math.min(until, again) - now())) === "ended") return undefined;
+        if ((await h.news.wait(h.taking.signal, Math.min(until, again) - now())) === "ended") return undefined;
       }
-      if (h.work.ended) return undefined;
+      if (h.taking.ended) return undefined;
       if (leaving()) {
         h.log.debug("the runner is full, giving the idle thread back");
         return undefined;
@@ -420,7 +453,7 @@ class Runner {
       again = Infinity;
       try {
         // It starts nothing, so a runner that stops doesn't have to wait for the answer.
-        const offer = await h.calls.nextTurn(h.work.signal, h.runtime);
+        const offer = await h.calls.nextTurn(h.taking.signal, h.runtime);
         failures = 0;
         if (offer) return offer;
       } catch (err) {
@@ -428,7 +461,7 @@ class Runner {
           h.loseLease();
           return undefined;
         }
-        if (h.work.ended) return undefined;
+        if (h.taking.ended) return undefined;
         // The turn that woke this hold still waits, and only a heartbeat would say so again.
         h.log.warn("asking for the next turn failed", { error: err });
         again = now() + backoff(failures++, minReconnect, maxReconnect);
@@ -438,10 +471,10 @@ class Runner {
 
   /**
    * Pauses the instance, if there is one, and hands the thread back with the refs, and with a
-   * turn that botcore may have started and that never began here, if there is one. It does nothing
+   * turn that never began here or that was told to stop, if there is one. It does nothing
    * if the thread is not this runner's any more.
    */
-  async #giveUp(h: Hold, session: Session | undefined, unstarted: string): Promise<void> {
+  async #giveUp(h: Hold, session: Session | undefined, unstarted: string, stopped: string): Promise<void> {
     if (!h.depart()) return;
     const until = Math.min(now() + this.#pauseTimeout, this.#stopBy);
     // Without this, a pause that never returns would hold the thread forever.
@@ -457,7 +490,7 @@ class Runner {
       h.unrely();
       h.handedBack();
       if (unstarted) h.log.info("handing back a turn that never began", { turn: unstarted });
-      await this.#release(h, { refs, release: true, unstarted });
+      await this.#release(h, { refs, release: true, unstarted, ...(stopped && { stopped }) });
     } finally {
       clearTimeout(limit);
     }

@@ -1,0 +1,13 @@
+# A Botcore for an operator that another release has, with a fixed number of pods.
+database:
+  existingSecret:
+    name: botcore-database
+  schema: second
+autoscaling:
+  enabled: false
+replicas: 3
+operator:
+  install: false
+serviceAccount:
+  create: false
+  name: agents

@@ -45,6 +45,7 @@ var (
 	ReadyQuery      = readyQuery
 	UnfinishedQuery = unfinishedQuery
 	WaitingQuery    = waitingQuery
+	LoadQuery       = loadQuery
 	ReadyArgs       = readyArgs
 )
 
@@ -84,3 +85,6 @@ func NamesQuery(f store.NameFilter, after string, limit int) (string, []any) {
 	q := namesQuery(f, after, limit)
 	return q.sql, q.args
 }
+
+// SenderConn is the connection that a sender has.
+func SenderConn(s store.Sender) *pgx.Conn { return s.(*sender).conn }

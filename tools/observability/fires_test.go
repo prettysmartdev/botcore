@@ -127,6 +127,11 @@ func TestAlertsFire(t *testing.T) {
 			botcore_bus_listening{instance="a"} 1x4 0x30
 			botcore_bus_listening{instance="b"} 1x40`,
 			[]at{{10, nil}, {16, []string{`{instance="a"}`}}}},
+		{"BotcoreOldInstance", "one that was not replaced", `
+			botcore_schema_outdated{instance="a"} 0x4 1x30
+			botcore_schema_outdated{instance="b"} 0x4 1x2 stale
+			botcore_schema_outdated{instance="c"} _x6 0x30`,
+			[]at{{4, nil}, {8, nil}, {11, []string{`{instance="a"}`}}}},
 		// The instances were replaced meanwhile.
 		{"BotcoreGenerationRaised", "a restore", `
 			botcore_store_generation{instance="a"} 7x20

@@ -1,15 +1,16 @@
 package command
 
 import (
+	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"log/slog"
+	"slices"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	tokenform "github.com/prettysmartdev/botcore/server/token"
 )
 
 // Tokens are the operations on tokens. They need no running instance, because
@@ -46,28 +47,117 @@ type NewToken struct {
 	Spawns []string
 }
 
+func (n NewToken) token() model.Token {
+	tok := model.Token{Kind: model.TokenKind(n.Kind), Name: n.Name, Grant: Grant{Scope: n.Scope},
+		Serves: model.Serves{Runtimes: n.Runtimes, Tenants: n.Tenants, Spawns: n.Spawns}}
+	for _, v := range n.Verbs {
+		tok.Grant.Verbs = append(tok.Grant.Verbs, Verb(v))
+	}
+	return tok
+}
+
 // Create stores a new token and returns it. The secret is not stored, so nobody
 // can read it again.
 func (t *Tokens) Create(ctx context.Context, id Identity, n NewToken) (stored model.Token, token string, _ *Error) {
 	if e := id.admin("creating a token"); e != nil {
 		return model.Token{}, "", e
 	}
-	tok := model.Token{Kind: model.TokenKind(n.Kind), Name: n.Name, Grant: Grant{Scope: n.Scope},
-		Serves: model.Serves{Runtimes: n.Runtimes, Tenants: n.Tenants, Spawns: n.Spawns}}
-	for _, v := range n.Verbs {
-		tok.Grant.Verbs = append(tok.Grant.Verbs, Verb(v))
-	}
+	tok := n.token()
 	if err := tok.Check(); err != nil {
 		return model.Token{}, "", errorFrom(ctx, t.log, "create token", err)
 	}
-	tok.ID, token = newToken()
-	sum := sha256.Sum256([]byte(token))
-	tok.Hash = hex.EncodeToString(sum[:])
+	tok.ID, token = tokenform.New()
+	tok.Hash = tokenform.Hash(token)
 	stored, err := t.st.CreateToken(ctx, tok)
 	if err != nil {
 		return model.Token{}, "", errorFrom(ctx, t.log, "create token", err)
 	}
 	return stored, token, nil
+}
+
+// Added is what Add came to.
+type Added string
+
+const (
+	TokenAdded  Added = "added"
+	TokenExists Added = "exists" // the same one, from before
+	// TokenConflict: the id has another hash, kind or grant. Nothing was changed.
+	TokenConflict Added = "conflict"
+	// TokenRevoked: it was stored before and revoked, which can't be undone.
+	TokenRevoked Added = "revoked"
+	TokenFailed  Added = "failed" // for any other reason
+)
+
+// Add stores a token that was made elsewhere, of which it gets the id and the hash
+// only. A repeat changes nothing and says that it exists, also with another name. With
+// every other outcome than these two there is an error.
+func (t *Tokens) Add(ctx context.Context, id Identity, n NewToken, tokenID, hash string) (model.Token, Added, *Error) {
+	if e := id.admin("adding a token"); e != nil {
+		return model.Token{}, TokenFailed, e
+	}
+	tok := n.token()
+	tok.ID, tok.Hash = tokenID, hash
+	for _, err := range []error{tokenform.CheckID(tokenID), tokenform.CheckHash(hash)} {
+		if err != nil {
+			return model.Token{}, TokenFailed, &Error{Code: CodeInvalid, Message: err.Error()}
+		}
+	}
+	if err := tok.Check(); err != nil {
+		return model.Token{}, TokenFailed, errorFrom(ctx, t.log, "add token", err)
+	}
+	found, err := t.st.Token(ctx, tokenID)
+	if errors.Is(err, model.ErrNotFound) {
+		stored, failed := t.st.CreateToken(ctx, tok)
+		if failed == nil {
+			return stored, TokenAdded, nil
+		}
+		// Somebody may have added it just now. Then that decides.
+		if found, err = t.st.Token(ctx, tokenID); err != nil {
+			err = failed
+		}
+	}
+	switch {
+	case err != nil:
+		return model.Token{}, TokenFailed, errorFrom(ctx, t.log, "add token", err)
+	case found.Hash != tok.Hash || !sameUse(found, tok):
+		return model.Token{}, TokenConflict, &Error{Code: CodeInvalid, Message: "there is another token with this id, with another secret, kind or grant",
+			Fix: "make a new token with an id of its own"}
+	case !found.RevokedAt.IsZero():
+		return model.Token{}, TokenRevoked, &Error{Code: CodeInvalid, Message: "this token was revoked, and that can't be undone",
+			Fix: "make a new token"}
+	}
+	return found, TokenExists, nil
+}
+
+// RuntimeIDs returns the identifiers that the metrics and the traces have for runtimes
+// with these names, in the same order. A runtime needs no thread for that.
+func (t *Tokens) RuntimeIDs(ctx context.Context, id Identity, names []string) ([]string, *Error) {
+	if e := id.admin("asking for the identifiers of any runtime"); e != nil {
+		return nil, e
+	}
+	if len(names) == 0 {
+		return nil, nil
+	}
+	key, err := t.st.PageKey(ctx)
+	if err != nil {
+		return nil, errorFrom(ctx, t.log, "read the identifiers of runtimes", err)
+	}
+	ids, out := model.NewNameIDs(key), make([]string, len(names))
+	for i, name := range names {
+		out[i] = ids.Runtime(name)
+	}
+	return out, nil
+}
+
+// sameUse reports whether two tokens allow the same.
+func sameUse(a, b model.Token) bool {
+	return a.Kind == b.Kind && slices.Equal(a.Grant.Scope, b.Grant.Scope) && sameSet(a.Grant.Verbs, b.Grant.Verbs) &&
+		sameSet(a.Serves.Runtimes, b.Serves.Runtimes) && sameSet(a.Serves.Tenants, b.Serves.Tenants) && sameSet(a.Serves.Spawns, b.Serves.Spawns)
+}
+
+func sameSet[T cmp.Ordered](a, b []T) bool {
+	set := func(all []T) []T { return slices.Compact(slices.Sorted(slices.Values(all))) }
+	return slices.Equal(set(a), set(b))
 }
 
 // List returns every token, oldest first, with those that were revoked.

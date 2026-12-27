@@ -86,6 +86,7 @@ type turnWas struct {
 	status        model.TurnStatus
 	attempts      int
 	lost          bool // it was running, and its runner has the thread no more
+	handedBack    bool // lost, by a runner that stopped and said so
 	events, bytes int
 }
 
@@ -153,6 +154,7 @@ func (f watched) changed(turn string, err error) {
 		if t.ID == turn {
 			was.status, was.attempts = t.Status, t.Attempts
 			was.lost = t.Status == model.TurnRunning && t.Epoch != f.Thread().Epoch
+			was.handedBack = was.lost && t.Epoch == 0
 			break
 		}
 	}
@@ -220,7 +222,8 @@ func (s *measured) count(did *noted) {
 			// made up, which no metric may have.
 			s.metrics.TurnEnded(ctx, tenant, "", string(c.Status))
 		}
-		if did.was[i].lost && c.Status != model.TurnParked {
+		// One that was handed back has lost nothing, unless it can't go on elsewhere.
+		if was := did.was[i]; was.lost && c.Status != model.TurnParked && (!was.handedBack || c.Status == model.TurnFailed) {
 			outcome := telemetry.LostFailed
 			switch c.Status {
 			case model.TurnRunning:
@@ -397,6 +400,9 @@ func (e *Engine) sample(ctx context.Context, s *samples) error {
 	}
 	for _, t := range d.Ready {
 		out.Ready = append(out.Ready, telemetry.TenantAge{Tenant: t.Tenant, Age: t.Waited})
+	}
+	for _, l := range d.Runtimes {
+		out.Runtimes = append(out.Runtimes, telemetry.RuntimeLoad(l))
 	}
 	s.depths.Store(&sample[telemetry.Database]{time.Now(), out})
 	return err

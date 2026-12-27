@@ -25,7 +25,7 @@ const lapseTTL = time.Hour
 func suspended(t *testing.T, d time.Duration) (*hold, *turn) {
 	t.Helper()
 	conn := wire.New(wire.Options{Handler: http.NotFoundHandler(), Token: "secret"})
-	h := newHold(t.Context(), t.Context(), conn, wire.Offer{TTL: lapseTTL}, slog.New(slog.DiscardHandler))
+	h := newHold(t.Context(), t.Context(), t.Context(), conn, wire.Offer{TTL: lapseTTL}, slog.New(slog.DiscardHandler))
 	t.Cleanup(h.release)
 	h.runtime.Replay = true
 	h.accepted(lapseTTL, time.Now())
@@ -171,18 +171,18 @@ func TestHandBack(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			h := newHold(t.Context(), t.Context(), r.conn, wire.Offer{TTL: lapseTTL}, r.log)
+			h := newHold(t.Context(), t.Context(), t.Context(), r.conn, wire.Offer{TTL: lapseTTL}, r.log)
 			t.Cleanup(h.release)
 			rt.h, h.runtime = h, wire.RuntimeInfo{Name: "agent", Replay: true}
 			h.accepted(lapseTTL, time.Now())
-			session, next, unstarted, stay := r.turn(h, nil, wire.Assignment{Thread: wire.ThreadInfo{Runtime: "agent"}, Turn: wire.TurnInfo{ID: "turn"}})
-			if session != nil || next != nil || unstarted != "" || stay {
-				t.Errorf("the runner goes on with %v, %v, %q, %v, want nothing", session, next, unstarted, stay)
+			session, next, back, stay := r.turn(h, nil, wire.Assignment{Thread: wire.ThreadInfo{Runtime: "agent"}, Turn: wire.TurnInfo{ID: "turn"}})
+			if session != nil || next != nil || back != (handBack{}) || stay {
+				t.Errorf("the runner goes on with %v, %v, %v, %v, want nothing", session, next, back, stay)
 			}
 			if got := strings.Join(rt.calls, " "); got != tc.want {
 				t.Errorf("calls = %s, want %s", got, tc.want)
 			}
-			if saves := s.Saves(); len(saves) != 1 || !saves[0].Release || saves[0].Unstarted != "" || saves[0].Refs != nil {
+			if saves := s.Saves(); len(saves) != 1 || !saves[0].Release || saves[0].Unstarted != "" || saves[0].Stopped != "" || saves[0].Refs != nil {
 				t.Errorf("saves = %+v, want one release", saves)
 			}
 		})

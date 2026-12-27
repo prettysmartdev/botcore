@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/command"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
@@ -128,18 +129,25 @@ func Run(ctx context.Context, e Env) int {
 	if strings.HasPrefix(c.Name, "token ") {
 		return token(ctx, e, c.Name, args)
 	}
+	if c.Name == "migrate" {
+		return migrate(ctx, e, args)
+	}
 	if c.Name == "tenants" || c.Name == "runtimes" {
 		return names(ctx, e, c.Name, args)
 	}
 	var settings []string
+	var wait time.Duration // of serve
 	if c.Flags {
 		settings = args
 	} else if len(args) > 0 {
 		return misused(e, c.Name, fmt.Errorf("unexpected argument %q", args[0]))
 	}
-	cfg, rest, err := config.Resolve(settings, e.Getenv)
+	cfg, rest, err := config.Resolve(settings, e.Getenv, func(fs *flag.FlagSet) { fs.DurationVar(&wait, "wait", 0, "") })
 	if err == nil && len(rest) > 0 {
 		err = fmt.Errorf("unexpected argument %q", rest[0])
+	}
+	if err == nil {
+		err = checkWait(wait)
 	}
 	if err != nil {
 		return misused(e, c.Name, err)
@@ -148,11 +156,18 @@ func Run(ctx context.Context, e Env) int {
 	switch c.Name {
 	case "serve":
 		var i Instance
-		if i, err = e.Open(ctx, cfg, log); err == nil {
-			err = i.Run(ctx)
+		err = command.AwaitDatabase(ctx, cfg, wait, func(err error) {
+			log.Warn("botcore can't reach the database yet, and tries again", "for", wait, "error", err)
+		})
+		if err == nil {
+			i, err = e.Open(ctx, cfg, log)
 		}
-	case "migrate":
-		err = command.Migrate(ctx, cfg, e.Stdout)
+		if err == nil {
+			err = i.Run(ctx)
+		} else if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+			log.Info("botcore was told to stop before it served")
+			return 0
+		}
 	case "generation raise":
 		err = command.RaiseGeneration(ctx, cfg, e.Stdout)
 	}
@@ -273,10 +288,13 @@ func parse(c string, args []string, values map[string]any) error {
 			fs.IntVar(v, name, 0, "")
 		case *bool:
 			fs.BoolVar(v, name, false, "")
+		case *time.Duration:
+			fs.DurationVar(v, name, 0, "")
 		}
 	}
 	if err := fs.Parse(args); err != nil {
-		return err
+		// The package writes a flag with one dash, and botcore with two.
+		return errors.New(strings.Replace(err.Error(), "defined: -", "defined: --", 1))
 	}
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
