@@ -225,6 +225,11 @@ class Runner {
     this.#tasks.add(running);
   }
 
+  /** What is kept of pauseTimeout for what must still be stored at the end. */
+  get #margin(): number {
+    return Math.min(5_000, this.#pauseTimeout / 5);
+  }
+
   /**
    * Takes on a thread, and accepts and runs its turns. A turn of a runtime that isn't here is not
    * accepted, so it counts no attempt. The thread goes back at once then, for another runner.
@@ -243,7 +248,7 @@ class Runner {
       return;
     }
     const runtime = this.#hello.runtimes.find((r) => r.name === o.runtime);
-    const h = new Hold(this.#running.signal, this.#grace.signal, this.#conn, o, runtime ?? noRuntime, log);
+    const h = new Hold(this.#running.signal, this.#grace.signal, this.#conn, o, runtime ?? noRuntime, log, this.#margin);
     if (old) {
       // A newer epoch means that the older one is over.
       old.loseLease();
@@ -444,7 +449,7 @@ class Runner {
     try {
       // The rest of the time is for storing the refs.
       h.rely();
-      const refs = await this.#pause(h, session, until - Math.min(5_000, this.#pauseTimeout / 5));
+      const refs = await this.#pause(h, session, until - this.#margin);
       if (h.owned.ended) {
         h.log.warn("the thread was lost before it could be given up", { error: h.owned.signal.reason });
         return;

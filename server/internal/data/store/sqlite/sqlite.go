@@ -26,7 +26,6 @@ import (
 	"net/url"
 	"os"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite" // the database/sql driver "sqlite"
@@ -75,8 +74,8 @@ type Store struct {
 	fileMu sync.Mutex
 	known  bool
 
-	// lastTenant is where the last look for ready threads ended.
-	lastTenant atomic.Pointer[string]
+	places places           // where the looks for ready threads go on
+	timer  func() time.Time // what tells how long one takes; nil is time.Now
 
 	// Only who has the connection that writes may touch these.
 	held  time.Duration // how long transactions had the lock since the last break

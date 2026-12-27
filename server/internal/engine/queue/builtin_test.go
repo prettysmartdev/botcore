@@ -13,10 +13,15 @@ import (
 	"testing/synctest"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/queue"
+	"github.com/prettysmartdev/botcore/server/internal/telemetry"
 )
 
 const sweep = time.Minute
@@ -308,6 +313,36 @@ func TestPausedThreadsAreListedBesides(t *testing.T) {
 		src.looked(t, 2)
 		if want := [2]int{14, 9}; src.limits != want {
 			t.Errorf("with 1000 of them, the limits are %v; want %v", src.limits, want)
+		}
+	})
+}
+
+// A look that had to end early asks for another one, which follows at once. It is no
+// thread to look at, and none that the span of the look counts.
+func TestLookThatEndedEarlyIsFollowed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		src := &source{}
+		src.set(nil, "a", "")
+		spans := tracetest.NewSpanRecorder()
+		tracer := telemetry.NewTracer(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans)), 1, nil)
+		var got []string
+		start(t, src, queue.Options{Tracer: tracer}, 1, func(_ context.Context, w driver.Wake) error {
+			if got = append(got, w.Thread); len(got) == 3 {
+				src.set(nil, "b")
+			}
+			return nil
+		})
+		src.looked(t, 4)
+		if want := []string{"a", "a", "a", "b"}; !slices.Equal(got, want) {
+			t.Errorf("it looked at the threads %q; want %q", got, want)
+		}
+		if n := len(spans.Ended()); n != 4 {
+			t.Errorf("%d looks have a span; want 4", n)
+		}
+		for _, s := range spans.Ended() {
+			if !slices.Contains(s.Attributes(), attribute.Int("botcore.count", 1)) {
+				t.Errorf("a look at one thread has the span %s %v", s.Name(), s.Attributes())
+			}
 		}
 	})
 }

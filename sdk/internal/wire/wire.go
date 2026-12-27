@@ -195,19 +195,29 @@ func repeat[Req, Res any](ctx context.Context, c *Conn, limit time.Duration, cal
 // internal error.
 const stubbornFor = time.Minute
 
+const (
+	// firstWarning is how long a call that insists goes without an answer before it is
+	// logged. A restart of botcore is mostly over by then.
+	firstWarning = 10 * time.Second
+	// maxWarning is the longest time between two such warnings. It doubles up to that.
+	maxWarning = 10 * time.Minute
+)
+
 // insist makes a call whose answer matters more than anything else the caller
 // could do. It repeats it until botcore gives a definite answer or ctx ends,
 // however long that takes. An internal error counts as definite when nothing else
 // came for a minute: a lasting fault in botcore must not hold the caller for
-// good. It also returns when the last attempt was sent.
-func insist[Req, Res any](ctx context.Context, c *Conn, limit time.Duration, call unary[Req, Res], req *Req) (*Res, time.Time, error) {
-	if c.err != nil {
-		return nil, time.Time{}, c.err
+// good. It also returns when the last attempt was sent. While it waits, it says so in the
+// log now and then: from outside, the caller looks healthy. name is the call's.
+func insist[Req, Res any](ctx context.Context, h *Held, name string, call unary[Req, Res], req *Req) (*Res, time.Time, error) {
+	if h.conn.err != nil {
+		return nil, time.Time{}, h.conn.err
 	}
+	begun, warned, pause := time.Now(), time.Now(), firstWarning
 	var internal time.Time // since when there were only internal errors
 	for try := 0; ; try++ {
 		sent := time.Now()
-		attempt, cancel := context.WithTimeout(ctx, min(attemptTimeout, max(limit/2, minBackoff)))
+		attempt, cancel := context.WithTimeout(ctx, min(attemptTimeout, max(h.limit/2, minBackoff)))
 		res, err := call(attempt, connect.NewRequest(req))
 		cancel()
 		if err == nil {
@@ -225,6 +235,10 @@ func insist[Req, Res any](ctx context.Context, c *Conn, limit time.Duration, cal
 			internal = time.Now()
 		case time.Since(internal) >= stubbornFor:
 			return nil, sent, err
+		}
+		if time.Since(warned) >= pause {
+			h.log.Warn("botcore gives no definite answer, trying again", "call", name, "for", time.Since(begun).Round(time.Second), "error", err)
+			warned, pause = time.Now(), min(2*pause, maxWarning)
 		}
 		if err := Sleep(ctx, Backoff(try, minBackoff, maxBackoff)); err != nil {
 			return nil, sent, err

@@ -1,0 +1,70 @@
+{
+  "threads": [
+    {
+      "name": "root",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "result": {
+            "idempotent": {
+              "error": "invalid"
+            },
+            "once": {
+              "error": "outcome_unknown"
+            },
+            "once again": {
+              "error": "outcome_unknown"
+            },
+            "pure": {
+              "error": "invalid"
+            }
+          },
+          "steps": [
+            {
+              "key": "idempotent",
+              "kind": "step",
+              "effect": "idempotent",
+              "state": "begun"
+            },
+            {
+              "key": "once",
+              "kind": "step",
+              "effect": "once",
+              "state": "unknown"
+            },
+            {
+              "key": "pure",
+              "kind": "step",
+              "effect": "pure",
+              "state": "begun"
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "idempotent": {
+                "error": "invalid"
+              },
+              "once": {
+                "error": "outcome_unknown"
+              },
+              "once again": {
+                "error": "outcome_unknown"
+              },
+              "pure": {
+                "error": "invalid"
+              }
+            },
+            "status": "done"
+          }
+        }
+      ]
+    }
+  ]
+}

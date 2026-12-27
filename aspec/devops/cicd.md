@@ -12,7 +12,8 @@ Test:
 - Lint: `go vet`, TypeScript in strict mode, `buf lint`.
 - From an empty directory to a first reply, on Linux, macOS and Windows: `botcore dev` with the starter in Go, `npx botcore dev` in a new npm project with the packed packages, and a dev database that an earlier version left. See [Local Development](localdev.md).
 - Everything that a release builds, for every system, and the container image, which is started. Nothing is published.
-- `make outside`: the published Go modules, packed as a release would, install and build outside of the repository.
+- `make outside`: the published Go modules, packed as a release of this commit would, install and build outside of the repository. It replaces the versions of `proto` and `sdk` that the `go.mod` files name by the modules of this commit, and says which, so it doesn't check those versions.
+- `make committed`, only on main: each Go module builds as it is committed, with `GOWORK=off`, so with the versions that its `go.mod` names. A pull request that changes `proto` or `sdk` and what uses them can't pass that, because a `go.mod` can only name a commit that is on main already.
 - `make observability`: the dashboard and the alerts ask only for metrics that botcore has, and each alert fires when it should.
 - `buf breaking` against the default branch.
 - The store suite on Postgres and on SQLite.
@@ -27,15 +28,22 @@ Each job has a time limit above that of the tests in it (`TEST_TIMEOUT`, `FAILUR
 
 The actions that the pipelines use are pinned to a commit, with the version beside it. A tag can be moved to other code, a commit can't.
 
+Between releases, `sdk/go.mod` names a commit on main for `proto`, and `server/go.mod` one for `proto` and one for `sdk`. `go get` of a commit works for others only if these have what the module uses. A pull request can't name its own commits: they are squashed, so they never get to main. So a change to `proto/` or `sdk/` that `sdk` or `server` uses needs a second pull request:
+1. Merge the change. `make committed` fails for it on main, and so does CI, until step 3 is merged.
+2. Take the commit that it became on main, `<commit>`. With `GOWORK=off`, and in this order:
+   - in `sdk/`: `go get github.com/prettysmartdev/botcore/proto@<commit>`, then `go mod tidy`.
+   - in `server/`: `go get github.com/prettysmartdev/botcore/proto@<commit> github.com/prettysmartdev/botcore/sdk@<commit>`, then `go mod tidy`.
+3. Check it with `make committed`, and merge it. One commit is enough for both, because `server` names the `proto` that it needs itself and doesn't depend on which one `sdk` named at that commit.
+
 Releases:
 - Tagged from the default branch once every pipeline passes. Nothing is tagged yet.
 - Everything has one version: the binary, the image, the Go modules and the npm packages.
-- The Go modules come first. They go one after the other, because each names the versions of those that it needs: `sdk` that of `proto`, and `server` those of `proto` and `sdk`, whose client `botcore tui` uses. Until the first release these are commits on main, and they can lack what a later commit added:
+- The Go modules come first. They go one after the other, because each names the versions of those that it needs: `sdk` that of `proto`, and `server` those of `proto` and `sdk`, whose client `botcore tui` uses. Do what is left of the steps between releases first, so that CI passes on main. Then:
   1. Tag `proto/vX.Y.Z`.
   2. Commit `go get github.com/prettysmartdev/botcore/proto@vX.Y.Z` in `sdk/`, with `GOWORK=off`. Tag that commit `sdk/vX.Y.Z`, once it is on main and CI has passed there.
   3. Commit `go get` of `github.com/prettysmartdev/botcore/proto@vX.Y.Z` and `github.com/prettysmartdev/botcore/sdk@vX.Y.Z` in `server/`, with `GOWORK=off`. Tag that commit `server/vX.Y.Z`, once it is on main and CI has passed there. Nothing in `proto/` or `sdk/` may have changed since their tags.
 - Then tag the same commit `vX.Y.Z` and push that tag, by itself: GitHub starts nothing if more than three tags come at once. It starts [`release.yml`](../../.github/workflows/release.yml), which does this:
-  1. It checks that the commit is on main, that CI has passed for it there, that the tags of the Go modules are there, that `sdk` and `server` require this version of the others, that `proto/` and `sdk/` are what their tags have, and that npm can take the version. If not, nothing is published.
+  1. It checks that the commit is on main, that CI has passed for it there, that the tags of the Go modules are there, that `sdk` and `server` require this version of the others, that `proto/` and `sdk/` are what their tags have, and that npm can take the version: neither `@botcore/sdk` nor `@botcore/cli` has it already, unless this GitHub release is public. If not, nothing is published.
   2. It builds the binaries for Linux, macOS and Windows on amd64 and arm64, without cgo, packs them as archives with `checksums.txt` (SHA-256), and checks that the one for this machine knows its version and commit. Nothing from npm runs in this job. Another one builds the npm packages and installs them, to see that they work.
   3. It builds the image for `linux/amd64` and `linux/arm64` into one file, and tries the one for amd64 from that file. Nothing starts the one for arm64, or a binary for macOS, Windows or arm64.
   4. When all of that has worked, it makes the GitHub release. It is a draft until all files are there.
@@ -58,7 +66,8 @@ Releases:
 
 If a job of a release fails:
 - Run the failed jobs again. They take what was built before. What is public stays as it is: a GitHub release that is complete and from this commit is accepted, also if its files have other bytes than a new build, as after a fix release of Go. npm gets the checksums of what is public.
-- GitHub allows that for 30 days. After that, delete the tag `vX.Y.Z` and push it again for the same commit. That can turn the public release into a draft, and the new run then publishes that same draft again.
+- GitHub allows that for 30 days. After that, delete the tag `vX.Y.Z` and push it again for the same commit. That can turn the public release into a draft, and the new run then publishes that same draft again. If the earlier run got as far as npm, the first job refuses the version, because it is on npm and its release isn't public. Then publish the draft by hand on GitHub and run the job again. Do that only if it was this release that put the version on npm.
+- A draft is deleted and made again only if a file is missing in it or isn't right. If it can't be fetched, the job fails and the draft stays.
 - If the release can't be finished, take a new version. Never move a tag of a version that was public: Go's proxy and npm keep what they have seen.
 
 Go in a release:

@@ -72,10 +72,46 @@ test("a call that can't be run, or whose tool fails, is reported to the model", 
     String.raw`There is no tool named "n\x01ö\u200b".`,
     "The arguments are not valid JSON, so the tool did not run.",
     "The tool failed: card declined",
-    "The tool ran, but its result can't be shown: JSON can't carry a function",
+    "The tool ran, but its result can't be written as JSON.",
     "a\ufffdb",
     "null",
   ]);
+});
+
+// The model hears that the tool failed, and the turn goes on. The test of the SDK for Go has the same cases.
+test("an error of a tool that can't be read", async (t) => {
+  const fail = (what: string) => ({ get: () => { throw new Error(what); } });
+  const broken: [string, unknown][] = [
+    ["no error at all", Object.create(null)],
+    ["the text", Object.defineProperty(new Error(), "message", fail("no text"))],
+    ["the cause", Object.defineProperty(new Error("mute"), "cause", fail("no cause"))],
+  ];
+  for (const [name, thrown] of broken) {
+    for (const effect of ["pure", "once"] as const) {
+      await t.test(`${name}, ${effect}`, async (t) => {
+        const tool = { name: "fails", effect, run: () => { throw thrown; } };
+        const { endpoint, agent } = await serve(t, rounds({ calls: [{ name: "fails" }] }, { text: "ok" }), { tools: [tool] });
+        await run(await start(t, agent), "go", "done");
+        noProblems(endpoint);
+        assert.deepEqual(endpoint.requests[1]!.outputs(), ["The tool failed, and its error can't be read."]);
+      });
+    }
+  }
+});
+
+// What broke is in the log of the turn's runner, and not in what the model hears.
+test("a tool whose error or result breaks is logged", async (t) => {
+  const mute = Object.defineProperty(new Error("mute"), "cause", { get: () => { throw new Error("no cause"); } });
+  const { agent } = await serve(t, rounds({ calls: [{ name: "fails" }, { name: "broken" }] }, { text: "ok" }), {
+    tools: [
+      { name: "fails", effect: "once", run: () => { throw mute; } },
+      { name: "broken", effect: "once", run: () => ({ toJSON: () => { throw new Error("no such field"); } }) },
+    ],
+  });
+  const logged: unknown[] = [];
+  const warn = (_: string, fields: Record<string, unknown> = {}) => void logged.push([fields.tool, (fields.error as Error).message, !!fields.turn]);
+  await run(await start(t, agent, { logger: { debug() {}, info() {}, warn, error() {} } }), "go", "done");
+  assert.deepEqual(logged, [["fails", "no cause", true], ["broken", "no such field", true]]);
 });
 
 // The right side is what Go's %q gives.

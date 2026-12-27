@@ -96,12 +96,22 @@ func (s *Store) Ready(ctx context.Context, runtimes []store.RuntimeVersion, runn
 // unowned is true for a thread that is in the index threads_runnable.
 const unowned = `ready_at IS NOT NULL AND owner IS NULL AND NOT settle`
 
+// lookFor is how long a look goes from tenant to tenant. It ends early only if very
+// many of them have nothing that can run here.
+const lookFor = time.Second
+
+// TimeLooks has looks for ready threads tell from now how long they take. It is for
+// tests that say what a look lists, however slow the machine is, and comes before the
+// first look.
+func (s *Store) TimeLooks(now func() time.Time) { s.timer = now }
+
 // runnable lists threads that can run here. The tenants stand in a ring in the
-// order of their names, and each look goes on after the tenant where the last
-// one ended. So it reads no more tenants than it needs, and every tenant gets
-// its turn.
+// order of their names, and each look goes on where the last ones for the same
+// offers ended. So it reads no more tenants than it needs, and every tenant gets
+// its turn. A look that fails lists nothing and moves no place.
 func (s *Store) runnable(ctx context.Context, c *conn, runtimes []store.RuntimeVersion, limit, perTenant int) ([]driver.Wake, error) {
-	if limit <= 0 || perTenant <= 0 {
+	perTenant = min(perTenant, limit) // so that the first tenant has room
+	if perTenant <= 0 {
 		return nil, nil
 	}
 	r, err := newRing(ctx, c, runtimes)
@@ -110,36 +120,61 @@ func (s *Store) runnable(ctx context.Context, c *conn, runtimes []store.RuntimeV
 	}
 	var groups [][]driver.Wake // one for each tenant
 	n := 0
-	start := ""
-	if last := s.lastTenant.Load(); last != nil {
-		start = *last
+	start, unplaced := s.places.start(runtimes)
+	way := walk{from: start}
+	now, late := s.timer, false
+	if now == nil {
+		now = time.Now
 	}
-	for tenant, round := start, start == ""; n < limit; {
+	began := now()
+	for tenant, round, wrapped := start, start == "", false; n < limit; {
 		next, ok, err := r.next(ctx, tenant)
 		if err != nil {
 			return nil, err
 		}
 		if !ok && !round {
-			tenant, round = "", true // from the first on
+			tenant, round, wrapped = "", true, true // from the first on
 			continue
 		}
 		if !ok || round && start != "" && next > start {
+			way.whole = true
 			break
 		}
 		wakes, err := r.threads(ctx, next, perTenant)
 		if err != nil {
 			return nil, err
 		}
+		room := limit - n
 		if len(wakes) > 0 {
-			groups, n = append(groups, wakes), n+len(wakes)
-			s.lastTenant.Store(&next)
+			groups, n = append(groups, wakes[:min(len(wakes), room)]), n+min(len(wakes), room)
 		}
+		if len(wakes) > room {
+			break // this wasn't its turn yet: the next look begins with it
+		}
+		way.to, way.wrapped = next, wrapped
 		tenant = next
+		if late = n < limit && now().Sub(began) >= lookFor; late {
+			break
+		}
 	}
+	if n > 0 || !way.whole {
+		if !way.whole {
+			// The runtimes whose threads all lie elsewhere need a place too, or no look
+			// might ever come there.
+			if err := r.find(ctx, unplaced); err != nil {
+				return nil, err
+			}
+		}
+		s.places.moved(runtimes, r.busy, way)
+	}
+	again := s.places.goesOn(way, late)
 	// So that two processes that look together don't begin with the same.
 	rand.Shuffle(len(groups), func(i, j int) { groups[i], groups[j] = groups[j], groups[i] })
 	out := slices.Concat(groups...)
-	return out[:min(len(out), limit)], nil
+	if again {
+		out = append(out, driver.Wake{})
+	}
+	return out, nil
 }
 
 // ring finds the tenants with unowned threads of the runtimes that are offered.
@@ -150,31 +185,57 @@ type ring struct {
 	offers map[string]map[string][]string
 	all    []string // the runtimes that are offered to all tenants
 	own    []string // the tenants with threads for an offer to them alone, sorted
+	found  map[pair]bool
 }
 
+// pair is a runtime with threads, and the tenant if it was looked for only there.
+type pair struct{ Runtime, Tenant string }
+
+// busy reports whether the look found threads of the offer's runtime.
+func (r *ring) busy(o store.RuntimeVersion) bool { return r.found[pair{o.Name, o.Tenant}] }
+
+// ownQuery finds those of the pairs in the JSON array $1 that have threads.
+const ownQuery = `SELECT w.value ->> 'Runtime', w.value ->> 'Tenant' FROM json_each($1) w
+	WHERE EXISTS (SELECT 1 FROM threads
+		WHERE runtime = w.value ->> 'Runtime' AND tenant = w.value ->> 'Tenant' AND ` + unowned + `)`
+
 func newRing(ctx context.Context, c *conn, runtimes []store.RuntimeVersion) (*ring, error) {
-	r := &ring{c: c, offers: map[string]map[string][]string{}}
-	alone := []store.RuntimeVersion{}
+	r := &ring{c: c, offers: map[string]map[string][]string{}, found: map[pair]bool{}}
+	alone := []pair{}
 	for _, o := range runtimes {
 		if r.offers[o.Name] == nil {
 			r.offers[o.Name] = map[string][]string{}
 		}
-		if o.Tenant != "" {
-			alone = append(alone, o)
-		} else if r.offers[o.Name][""] == nil {
-			r.all = append(r.all, o.Name)
+		if r.offers[o.Name][o.Tenant] == nil { // or it is another version
+			if o.Tenant != "" {
+				alone = append(alone, pair{o.Name, o.Tenant})
+			} else {
+				r.all = append(r.all, o.Name)
+			}
 		}
 		r.offers[o.Name][o.Tenant] = append(r.offers[o.Name][o.Tenant], o.Version)
 	}
 	if len(alone) == 0 {
 		return r, nil
 	}
-	var err error
-	r.own, err = c.texts(ctx, `SELECT DISTINCT o.value ->> 'Tenant' AS tenant FROM json_each($1) o
-		WHERE EXISTS (SELECT 1 FROM threads
-			WHERE runtime = o.value ->> 'Name' AND tenant = o.value ->> 'Tenant' AND `+unowned+`)
-		ORDER BY tenant`, alone)
+	var p pair
+	err := c.Each(ctx, []any{&p.Runtime, &p.Tenant}, func() { r.found[p] = true; r.own = append(r.own, p.Tenant) }, ownQuery, alone)
+	slices.Sort(r.own)
+	r.own = slices.Compact(r.own)
 	return r, err
+}
+
+// find looks whether any tenant has threads of these runtimes, if that isn't known.
+func (r *ring) find(ctx context.Context, runtimes map[string]bool) error {
+	for name := range runtimes {
+		if r.found[pair{Runtime: name}] {
+			continue
+		}
+		if _, _, err := r.nextOf(ctx, name, ""); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // next returns the first tenant after the given one. It takes one step in the
@@ -184,20 +245,29 @@ func (r *ring) next(ctx context.Context, after string) (tenant string, ok bool, 
 		tenant, ok = r.own[i], true
 	}
 	for _, name := range r.all {
-		var t string
-		err := r.c.Get(ctx, []any{&t}, `SELECT tenant FROM threads
-			WHERE runtime = $1 AND `+unowned+` AND tenant > $2 ORDER BY tenant LIMIT 1`, name, after)
-		if errors.Is(err, ops.ErrNoRow) {
-			continue
-		}
+		t, found, err := r.nextOf(ctx, name, after)
 		if err != nil {
 			return "", false, err
 		}
-		if !ok || t < tenant {
+		if found && (!ok || t < tenant) {
 			tenant, ok = t, true
 		}
 	}
 	return tenant, ok, nil
+}
+
+// nextOf is next for one of the runtimes that are offered to all.
+func (r *ring) nextOf(ctx context.Context, runtime, after string) (tenant string, ok bool, err error) {
+	err = r.c.Get(ctx, []any{&tenant}, `SELECT tenant FROM threads
+		WHERE runtime = $1 AND `+unowned+` AND tenant > $2 ORDER BY tenant LIMIT 1`, runtime, after)
+	if errors.Is(err, ops.ErrNoRow) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	r.found[pair{Runtime: runtime}] = true
+	return tenant, true, nil
 }
 
 // threads lists the tenant's threads that can run here, the one that has been

@@ -190,8 +190,12 @@ export interface Turn {
    * and `step` throws fn's own error.
    *
    * botcore can't store everything that JSON allows: a string must not have a zero
-   * character. If it refuses what fn returned or added, the step fails. A `once` step stores
-   * that failure too, because its work was done.
+   * character. If it refuses what fn returned or added, text included, or if that can't be
+   * encoded, the step fails. A `once` step stores that failure too, because its work was done.
+   * Once that work is done, `step` waits until botcore has stored the outcome or refused it, or the
+   * thread is lost, also if the signal ends or the turn is cancelled. The text waits for a minute at
+   * most, and for a few seconds if the turn has to stop. After that the step is stored without the end
+   * of its text.
    *
    * It throws an error with the code `outcome_unknown` if the step is a `once` step that
    * began earlier and never reported back, or if fn threw after the runner stood still for too
@@ -228,7 +232,8 @@ export interface Turn {
   steer(key: string, options?: CallOptions): Promise<Message[]>;
   /**
    * Sets what a parent's `join` receives from this turn. It is encoded as JSON and stored
-   * when the turn ends well.
+   * when the turn ends well, so it must not change after the call. If it can't be encoded, the
+   * turn fails.
    */
   setResult(value: unknown): void;
   /**

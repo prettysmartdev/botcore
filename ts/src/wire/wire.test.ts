@@ -87,10 +87,10 @@ test("repeating has a limit", async () => {
   const h = c.held(lease, 300);
   const commit = { turn: "", key: "", result: { value: "1" }, events: [], refs: {}, outbox: [] };
   const start = performance.now();
-  await assert.rejects(h.commitStep(never, commit), TransportError);
+  await assert.rejects(h.commitStep(never, commit, false), TransportError);
   assert.ok(performance.now() - start < 3000);
   const cancelled = new BotcoreError("cancelled");
-  await assert.rejects(h.commitStep(AbortSignal.abort(cancelled), commit), cancelled);
+  await assert.rejects(h.commitStep(AbortSignal.abort(cancelled), commit, false), cancelled);
 });
 
 test("the caller's signal ends a call and the waiting between two", async () => {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"time"
 
 	"connectrpc.com/connect"
@@ -285,12 +286,17 @@ type Held struct {
 	conn  *Conn
 	lease Lease
 	limit time.Duration
+	log   *slog.Logger
 }
 
 // Held returns the calls for one lease.
 func (c *Conn) Held(l Lease, ttl time.Duration) *Held {
-	return &Held{conn: c, lease: l, limit: ttl}
+	return &Held{conn: c, lease: l, limit: ttl, log: slog.New(slog.DiscardHandler)}
 }
+
+// LogTo has the calls say in log when they have to wait for botcore. Without it, they
+// don't. It is called before the first of them.
+func (h *Held) LogTo(log *slog.Logger) { h.log = log }
 
 // AcceptTurn starts a turn that was offered under the lease, for the runtime that
 // is about to run it, and returns it. It is repeated until botcore answers: once
@@ -302,7 +308,7 @@ func (c *Conn) Held(l Lease, ttl time.Duration) *Held {
 //
 // After an error, nobody knows whether the turn has started.
 func (h *Held) AcceptTurn(ctx context.Context, turn core.TurnID, rt RuntimeInfo) (a *Assignment, next *Offer, sent time.Time, err error) {
-	res, sent, err := insist(ctx, h.conn, h.limit, h.conn.runtime.AcceptTurn, &botcorev1.AcceptTurnRequest{
+	res, sent, err := insist(ctx, h, "AcceptTurn", h.conn.runtime.AcceptTurn, &botcorev1.AcceptTurnRequest{
 		Lease: h.lease.proto(), TurnId: string(turn), RuntimeVersion: rt.Version, Capabilities: rt.capabilities(),
 	})
 	if err != nil {
@@ -465,8 +471,12 @@ type NewEvent struct {
 	Data     json.RawMessage
 }
 
-// CommitStep stores a step's result, events, refs and jobs together.
-func (h *Held) CommitStep(ctx context.Context, c Commit) error {
+// CommitStep stores a step's result, events, refs and jobs together. botcore stores
+// only the first outcome of a step, and answers a repeat of it with a success.
+//
+// With insisting, it is repeated until botcore gives a definite answer or ctx ends: for
+// work that must not be done again.
+func (h *Held) CommitStep(ctx context.Context, c Commit, insisting bool) error {
 	req := &botcorev1.CommitStepRequest{
 		Lease: h.lease.proto(), TurnId: string(c.Turn), Key: c.Key, Refs: c.Refs, Outbox: outbox(c.Outbox),
 	}
@@ -480,17 +490,15 @@ func (h *Held) CommitStep(ctx context.Context, c Commit) error {
 	for _, e := range c.Events {
 		req.Events = append(req.Events, &botcorev1.NewEvent{Type: e.Type, Id: e.ID, Data: e.Data})
 	}
-	_, err := repeat(ctx, h.conn, h.limit, h.conn.runtime.CommitStep, req)
-	return err
+	return persist(ctx, h, insisting, "CommitStep", h.conn.runtime.CommitStep, req)
 }
 
 // StreamText stores a piece of a step's text. offset is where the piece starts
-// in the step's text, in bytes.
-func (h *Held) StreamText(ctx context.Context, turn core.TurnID, key string, offset int64, text string) error {
-	_, err := repeat(ctx, h.conn, h.limit, h.conn.runtime.StreamText, &botcorev1.StreamTextRequest{
+// in the step's text, in bytes. insisting is as for CommitStep.
+func (h *Held) StreamText(ctx context.Context, turn core.TurnID, key string, offset int64, text string, insisting bool) error {
+	return persist(ctx, h, insisting, "StreamText", h.conn.runtime.StreamText, &botcorev1.StreamTextRequest{
 		Lease: h.lease.proto(), TurnId: string(turn), StepKey: key, Offset: offset, Text: text,
 	})
-	return err
 }
 
 // EarlyText sends a piece of a step's text to live readers without storing it.
@@ -540,7 +548,7 @@ type End struct {
 // A finished turn's result exists nowhere else, so the call is repeated until
 // botcore gives a definite answer or ctx ends.
 func (h *Held) EndTurn(ctx context.Context, e End) (*Offer, error) {
-	res, _, err := insist(ctx, h.conn, h.limit, h.conn.runtime.EndTurn, &botcorev1.EndTurnRequest{
+	res, _, err := insist(ctx, h, "EndTurn", h.conn.runtime.EndTurn, &botcorev1.EndTurnRequest{
 		Lease: h.lease.proto(), TurnId: string(e.Turn), Status: e.Status.proto(),
 		Result: e.Result, Error: ErrorText(e.Error), Outbox: outbox(e.Outbox),
 	})
@@ -581,14 +589,18 @@ type Save struct {
 //
 // With Unstarted, it is repeated for as long as ctx lasts: without the call, the
 // turn counts as one that has run.
-func (h *Held) SaveRefs(ctx context.Context, s Save) (err error) {
-	req := &botcorev1.SaveRefsRequest{
+func (h *Held) SaveRefs(ctx context.Context, s Save) error {
+	return persist(ctx, h, s.Unstarted != "", "SaveRefs", h.conn.runtime.SaveRefs, &botcorev1.SaveRefsRequest{
 		Lease: h.lease.proto(), Refs: s.Refs, Release: s.Release, UnstartedTurnId: string(s.Unstarted),
-	}
-	if s.Unstarted != "" {
-		_, _, err = insist(ctx, h.conn, h.limit, h.conn.runtime.SaveRefs, req)
+	})
+}
+
+// persist makes a call that stores something, with insist or with repeat.
+func persist[Req, Res any](ctx context.Context, h *Held, insisting bool, name string, call unary[Req, Res], req *Req) (err error) {
+	if insisting {
+		_, _, err = insist(ctx, h, name, call, req)
 	} else {
-		_, err = repeat(ctx, h.conn, h.limit, h.conn.runtime.SaveRefs, req)
+		_, err = repeat(ctx, h.conn, h.limit, call, req)
 	}
 	return err
 }

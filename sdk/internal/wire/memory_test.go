@@ -98,7 +98,7 @@ func TestMemoryLargeAndConcurrent(t *testing.T) {
 			}
 			value, _ := json.Marshal(strings.Repeat(string(rune('a'+i%26)), size))
 			step := wire.Begin{Turn: "turn", Key: fmt.Sprint(i), Effect: wire.Pure}
-			if err := h.CommitStep(t.Context(), wire.Commit{Turn: step.Turn, Key: step.Key, Result: wire.Result{Value: value}}); err != nil {
+			if err := h.CommitStep(t.Context(), wire.Commit{Turn: step.Turn, Key: step.Key, Result: wire.Result{Value: value}}, false); err != nil {
 				t.Error(err)
 				return
 			}

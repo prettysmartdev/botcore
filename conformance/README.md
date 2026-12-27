@@ -144,7 +144,7 @@ A caught failure is one of
 | `gate` | `gate` | Waits for the gate, outside a step | null |
 | `drain` | | Waits until the SDK stops the turn, and then succeeds | null |
 | `send` | `queue`, `kind`, `data` | Sends a job with the end of the turn. A missing `kind` is empty, and a missing `data` is null. | null |
-| `result` | `value` | Sets the turn's result, which may be null | null |
+| `result` | `value` or `broken` | Sets the turn's result, which may be null | null |
 | `fail` | `fail` | Fails with this message | |
 
 A `step` has a `key` and an `effect`, and its function does the following. Every field but those two may be missing.
@@ -157,6 +157,8 @@ A `step` has a `key` and an `effect`, and its function does the following. Every
 6. Send each of `jobs` from the step: `queue`, `kind` and `data`, as the op `send` has them.
 7. If `fail` is there and not empty, fail with this message.
 8. Return `value`. A missing one is null.
+
+If `broken` is true, for a `step` or a `result`, a value whose encoding as JSON breaks takes the place of `value`: a method or getter of it panics or throws. What the SDK does then is the same in every language. What its message says of the value is the language's own, so no record has it.
 
 If `deaf` is true, the function takes no notice when the SDK stops the turn: a call to the suite isn't given up.
 
@@ -188,8 +190,9 @@ The files in `testdata/` say which step has which key, kind, effect and result, 
 - The transcript that a new ACP session starts with, whose length is in `acp.session`, shows a tool's input and output as the text of their JSON, written as the result of an Open Responses tool is, with the fields of objects in the order of their names' bytes.
 - No event of the ACP runtime has the value of one of its refs. `acp.session` says how the session was restored and not its id, and in an error of the agent the id becomes `<session>`.
 - Jobs are in the outbox in the order they were sent, a step's with its result and a turn's with its end. A step or a turn that fails, is cancelled or can't be stored sends none.
+- A `once` step is stored as failed after its work only if botcore refuses what came of it with `invalid`, or if that can't be encoded. If the runner stood still for longer than two thirds of its lease, no failure is stored, and the outcome is unknown. The runner repeats the commit until botcore gives a definite answer or the lease is lost. `internal` is one only after a minute of nothing else, and then the outcome is unknown. It repeats the last text for a minute at most, or 5 seconds if the turn has to stop, and then stores the step without it.
 - A ref, a label or a step can have any name, `__proto__` and a space included. None is dropped or special.
-- If botcore refuses to store what came of a `once` step, the step is stored as failed, with a message that says the work was done. Any other step stays without a result, and the refusal is the error.
+- If botcore refuses to store what came of a `once` step, the last of its text included, the step is stored as failed, with a message that says the work was done. Any other step stays without a result, and the refusal is the error.
 - The texts of errors that end a turn are part of the record, also those the SDK writes itself. Names in them are quoted as Go's `%q` does. A zero character, or text that isn't Unicode, is replaced by U+FFFD. The part that a language's library or the system wrote, for example about a broken connection or JSON that can't be read, is the language's own, and no scenario has it.
 - If an agent can't be started, the text says `there is no such program, or no such directory` or `it may not be run`, after the program's name.
 
