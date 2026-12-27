@@ -555,3 +555,23 @@ func TestTheCleanupDoesNotEnd(t *testing.T) {
 	x.want(t)
 	x.wantStarts("one", 0)
 }
+
+// Calls that end together wait for each other. The time that a call may take to end
+// counts from when it is there, not from when it is its turn.
+func TestCallsThatEndTogetherShareTheTime(t *testing.T) {
+	const wait = time.Second
+	x := startHosted(t, setup{o: Options{SnapshotWait: wait}, api: func(_ *fixture, p *process) {
+		p.take = func(ctx context.Context) { _ = sleep(ctx, wait*2/3) }
+	}})
+	x.says("one", "look:a:x look:b:x look:c:x")
+	turn := x.fails("one", errLate.Error())
+	stored := 0
+	for _, key := range []string{"a", "b", "c"} {
+		if x.state(turn, key) == "done" {
+			stored++
+		}
+	}
+	if stored > 1 {
+		t.Errorf("%d calls had the time of one", stored)
+	}
+}

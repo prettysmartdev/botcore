@@ -56,12 +56,14 @@ func newKeeper(r *record, s *session) *keeper {
 // may be told that it is taken. If it fails, the attempt is over.
 func (k *keeper) take(c *openCall, value stored, fill func(*runtime.Step)) error {
 	r := k.r
+	// The time counts from now, also if other calls come first: aw waits for all
+	// of them.
+	e := &kept{call: c, value: value, fill: fill, until: time.Now().Add(r.a.session.rt.o.SnapshotWait)}
 	k.taking.Lock()
 	defer k.taking.Unlock()
 	if r.isBroken() {
 		return errOver
 	}
-	e := &kept{call: c, value: value, fill: fill, until: time.Now().Add(r.a.session.rt.o.SnapshotWait)}
 	id, err := k.save(e.until)
 	if err != nil {
 		return k.lost(err)
