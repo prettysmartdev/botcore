@@ -31,6 +31,23 @@ type session struct {
 	conversation, stored string
 	// pushed says that the thread's branch is on the remote.
 	pushed bool
+	// snapshots says that awman takes snapshots of this session's files.
+	snapshots bool
+	// snapshot is the id in the thread's ref RefSnapshot, and last the session
+	// in RefSession, both as botcore has them stored.
+	snapshot, last string
+	// want is what RefSnapshot should say and doesn't yet: a turn could not
+	// store it when it ended. Empty says that the branch has all there is. It
+	// is stored with the next step that can be, or by Pause.
+	want *string
+	// only is the session that alone has files of the thread, since awman
+	// could not store a snapshot of them, or empty. unsaved is the same as
+	// botcore has it stored, in RefUnsaved.
+	only, unsaved string
+
+	// tidying is the newest clean-up of snapshots, or nil. Only the goroutine
+	// of the thread's turns reads and sets it.
+	tidying *cleanup
 }
 
 // errRerun says that awman started a command a second time.
@@ -90,6 +107,19 @@ func (s *session) run(ctx context.Context, t runtime.Turn) error {
 	if err := s.repair(ctx); err != nil {
 		return err
 	}
+	// The refs name this session and its files before the agent can change
+	// them: a session that the refs don't name counts as older.
+	if err := s.sync(ctx, t); err != nil {
+		return err
+	}
+	if s.only != "" && s.only != s.id {
+		// The clone that alone had files of an earlier turn is not this one.
+		// The ref goes with the next write, which is after this turn has
+		// failed: the turn after this one goes on. If the runner dies in
+		// between, the next turn says it once more, and never nobody does.
+		s.only = ""
+		return errLost
+	}
 	late := &after{turn: ctx, o: s.rt.o}
 	defer late.close()
 	rec := &recorder{s: s, t: t}
@@ -97,6 +127,7 @@ func (s *session) run(ctx context.Context, t runtime.Turn) error {
 	for try := 1; ; try++ {
 		end, recovered, err := s.command(ctx, t, late, rec, prompt, try)
 		if err != nil {
+			s.keep(ctx, t)
 			return err
 		}
 		log := s.log.With("turn", t.ID(), "command", end.ID)
@@ -326,7 +357,23 @@ func (s *session) finish(ctx context.Context, t runtime.Turn, end daemon.Command
 		// of failing like this one for ever.
 		conv = ""
 	}
+	// A turn that ends well has its work on the thread's branch, and needs no
+	// snapshot. Any other gets one, since its files are only on this machine.
+	// A turn that pushed nothing in a clone that came from a snapshot is not
+	// known to have that work on the branch, so it keeps a snapshot too.
+	well := outcome == nil && (res.Pushed || s.target() == "")
+	if well {
+		none := ""
+		s.want = &none
+		if res.Pushed {
+			s.only = ""
+		}
+	} else {
+		stop.Unsaved = !s.snap(ctx, log)
+	}
+	var confirm func()
 	_, err := t.Step(ctx, "awman/end", runtime.Once, func(_ context.Context, st *runtime.Step) (any, error) {
+		confirm = s.point(st)
 		if res.Message != "" {
 			st.Emit(EventMessage, "", Text{res.Message})
 		}
@@ -343,9 +390,18 @@ func (s *session) finish(ctx context.Context, t runtime.Turn, end daemon.Command
 	s.conversation = conv
 	s.pushed = s.pushed || res.Pushed
 	if err != nil {
+		// What the refs should say stays wanted. Pause stores it, or the
+		// next turn.
 		return err
 	}
 	s.stored = conv
+	if confirm != nil {
+		confirm()
+	}
+	if well {
+		// A thread that rests after finished work has no snapshot.
+		s.tidy("")
+	}
 	return outcome
 }
 
@@ -381,10 +437,23 @@ func (s *session) ref(conversation string) string {
 // Pause stores the conversation that a stopped turn left, which that turn
 // could not store itself.
 func (s *session) Pause(context.Context) (map[string]string, error) {
-	if s.conversation == s.stored {
+	refs := map[string]string{}
+	if s.conversation != s.stored {
+		refs[RefConversation] = s.ref(s.conversation)
+	}
+	if tgt := s.target(); tgt != s.snapshot {
+		refs[RefSnapshot] = tgt
+	}
+	if s.id != s.last {
+		refs[RefSession] = s.id
+	}
+	if s.only != s.unsaved {
+		refs[RefUnsaved] = s.only
+	}
+	if len(refs) == 0 {
 		return nil, nil
 	}
-	return map[string]string{RefConversation: s.ref(s.conversation)}, nil
+	return refs, nil
 }
 
 // Close leaves the awman session as it is: the next turn is often soon, and it
@@ -436,12 +505,11 @@ func (s *session) repairOnce(ctx context.Context) error {
 	switch {
 	case daemon.NotFound(err), err == nil && sess.Closing:
 		s.log.Warn("the thread's awman session is gone, making a new one", "session", s.id)
-		id, err := s.rt.attach(ctx, s.thread, s.pushed, s.log)
-		if err != nil {
+		if err := s.rt.attach(ctx, s); err != nil {
 			return err
 		}
 		// The agent's conversations were files of the old clone.
-		s.id, s.conversation = id, ""
+		s.conversation = ""
 	case err != nil:
 		if ctx.Err() != nil {
 			return context.Cause(ctx)

@@ -7,7 +7,9 @@
 //	act ID              do the outside action ID
 //	par MS ID ID …      do several at once, each from a process of its own that
 //	                    starts MS milliseconds after the one before it
-//	write FILE TEXT     write a file of the clone
+//	write FILE TEXT     write a file of the clone, and tell awman what it holds
+//	commit SHA          leave a commit, which awman pushes if the agent ends well
+//	fail                end with an error
 //	need FILE           fail if the clone doesn't have the file
 //	say TEXT            write a line of output
 //	sleep MS            wait
@@ -31,6 +33,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/awman/internal/daemon"
 	"github.com/prettysmartdev/botcore/awman/internal/daemon/daemontest"
+	"github.com/prettysmartdev/botcore/awman/killtest/internal/clones"
 )
 
 func main() {
@@ -80,7 +83,18 @@ func step(line string) error {
 		return parallel(time.Duration(apart)*time.Millisecond, words[1:])
 	case "write":
 		file, text, _ := strings.Cut(rest, " ")
-		return os.WriteFile(file, []byte(text), 0o600)
+		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+			return err
+		}
+		files, err := clones.Read(".")
+		if err != nil {
+			return err
+		}
+		return report(daemontest.Report{Files: &files})
+	case "commit":
+		return report(daemontest.Report{Commit: rest})
+	case "fail":
+		return errors.New("the agent gave up")
 	case "need":
 		_, err := os.Stat(rest)
 		return err

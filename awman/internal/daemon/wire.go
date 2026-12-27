@@ -1,5 +1,10 @@
 package daemon
 
+import (
+	"errors"
+	"slices"
+)
+
 // The shapes of awman's API, as far as the runner uses them.
 
 type wireStatus struct {
@@ -15,6 +20,7 @@ type wireStatus struct {
 
 func (w wireStatus) status() Status {
 	s := Status{Version: w.Version, Capabilities: w.Capabilities, MaxJobs: w.MaxJobs}
+	s.Snapshots = slices.Contains(w.Capabilities, "workspace_snapshots")
 	if m := w.Features["worker"].MaxJobs; m != nil && (s.MaxJobs <= 0 || *m < s.MaxJobs) {
 		s.MaxJobs = *m
 	}
@@ -34,6 +40,13 @@ type wireNewSession struct {
 	Base   string            `json:"base_ref,omitempty"`
 	Push   bool              `json:"push"`
 	Labels map[string]string `json:"labels,omitempty"`
+	// Snapshots is left out for a session without them.
+	Snapshots *wireSnapshots `json:"snapshots,omitempty"`
+}
+
+type wireSnapshots struct {
+	Key  string `json:"key"`
+	From string `json:"from,omitempty"`
 }
 
 type wireSession struct {
@@ -42,9 +55,11 @@ type wireSession struct {
 	Status     string `json:"status"`
 	Setup      string `json:"setup_status"`
 	SetupError *struct {
+		Code    string `json:"code"`
 		Message string `json:"message"`
 	} `json:"setup_error"`
-	Labels map[string]string `json:"labels"`
+	Labels    map[string]string `json:"labels"`
+	Snapshots *wireSnapshots    `json:"snapshots"`
 }
 
 func (w wireSession) session() Session {
@@ -53,7 +68,10 @@ func (w wireSession) session() Session {
 		Setup: w.Setup, Labels: w.Labels,
 	}
 	if w.SetupError != nil {
-		s.SetupError = w.SetupError.Message
+		s.SetupCode, s.SetupError = w.SetupError.Code, w.SetupError.Message
+	}
+	if w.Snapshots != nil {
+		s.SnapshotKey = w.Snapshots.Key
 	}
 	return s
 }
@@ -129,6 +147,53 @@ func (w *wireResult) result() *Result {
 		}
 	}
 	return r
+}
+
+type wireTakeSnapshot struct {
+	Epoch uint64 `json:"lease_epoch"`
+	// Wait is always sent, because awman waits if it isn't there.
+	Wait   bool   `json:"wait"`
+	Stored string `json:"stored,omitempty"`
+}
+
+type wireSnapshot struct {
+	ID      string `json:"id"`
+	State   string `json:"state"`
+	Changed bool   `json:"changed"`
+	Failure *struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	} `json:"failure"`
+}
+
+func (w wireSnapshot) snapshot() (Snapshot, error) {
+	if !snapshotID(w.ID) {
+		return Snapshot{}, errSnapshotID
+	}
+	s := Snapshot{ID: w.ID, State: w.State, Changed: w.Changed}
+	switch w.State {
+	case SnapshotPending, SnapshotStored:
+	case SnapshotFailed:
+		if f := w.Failure; f != nil {
+			s.FailureCode, s.FailureMessage = f.Code, f.Message
+		}
+	default:
+		return Snapshot{}, errors.New("awman's answer has no state of a snapshot that is known")
+	}
+	return s, nil
+}
+
+type wireRelease struct {
+	Repo  string `json:"repo_url"`
+	Key   string `json:"key"`
+	Epoch uint64 `json:"lease_epoch"`
+	// Keep is always sent. It is null if nothing is to be kept.
+	Keep *string `json:"keep"`
+}
+
+type wireReleased struct {
+	Removed int `json:"removed"`
+	Failed  int `json:"failed"`
 }
 
 func or(a, b string) string {

@@ -13,6 +13,12 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
+// When a snapshot of the files is taken, for Runtime.Snapshot.
+const (
+	SnapshotTurn = "turn"
+	SnapshotCall = "call"
+)
+
 // What an interrupted turn does, for Runtime.OnInterrupt.
 const (
 	// Stop fails the turn. The next one goes on in the same conversation and
@@ -53,6 +59,12 @@ type Runtime struct {
 	OnInterrupt string `toml:"on_interrupt"`
 	// Journal has the agent's calls replayed one by one. It is not built yet.
 	Journal bool `toml:"journal"`
+	// Snapshot says when awman takes a snapshot of the thread's files: "turn",
+	// at the end of a turn whose work is not on the thread's branch, or
+	// "call", after each of the agent's tool calls. Parse sets it to "turn" if
+	// the file doesn't have it. "call" needs the journal, so it is not built
+	// yet.
+	Snapshot string `toml:"snapshot"`
 	// Repos are the repositories that a thread of this runtime may name, as
 	// patterns in which * stands for one part of a path. With none, any
 	// repository is allowed.
@@ -129,6 +141,15 @@ func Parse(text string) (*Config, error) {
 			bad(`%s: on_interrupt = %q is not built yet; only "stop" is, which is also the default`, what, r.OnInterrupt)
 		default:
 			bad(`%s: on_interrupt = %q is not one of "stop", "continue" and "rerun"`, what, r.OnInterrupt)
+		}
+		switch r.Snapshot {
+		case "":
+			r.Snapshot = SnapshotTurn
+		case SnapshotTurn:
+		case SnapshotCall:
+			bad(`%s: snapshot = %q needs the journal, which is not built yet; only "turn" is, which is also the default`, what, r.Snapshot)
+		default:
+			bad(`%s: snapshot = %q is not one of "turn" and "call"`, what, r.Snapshot)
 		}
 		if r.Journal {
 			bad("%s: journal = true is not built yet", what)

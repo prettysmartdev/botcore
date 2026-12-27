@@ -16,6 +16,8 @@ import (
 // that the daemon runs as can use it.
 type Client struct {
 	http *http.Client
+	// slow is for a call that has awman wait before it answers.
+	slow *http.Client
 	// limit is callLimit, and silence the longest wait for the next byte of an
 	// event stream. Tests shorten them.
 	limit, silence time.Duration
@@ -36,7 +38,7 @@ func Dial(socket string) (*Client, error) {
 	if _, err := find(); err != nil {
 		return nil, err
 	}
-	return &Client{http: newHTTP(find), limit: callLimit, silence: silenceLimit, find: find}, nil
+	return &Client{http: newHTTP(find, headerLimit), slow: newHTTP(find, 0), limit: callLimit, silence: silenceLimit, find: find}, nil
 }
 
 // Socket is the path of the daemon's socket as it is now. A daemon that
@@ -44,7 +46,10 @@ func Dial(socket string) (*Client, error) {
 func (c *Client) Socket() (string, error) { return c.find() }
 
 // Close lets go of the connections that the client keeps for the next call.
-func (c *Client) Close() { c.http.CloseIdleConnections() }
+func (c *Client) Close() {
+	c.http.CloseIdleConnections()
+	c.slow.CloseIdleConnections()
+}
 
 // ErrPromptTooLong is why Submit refuses a prompt of more than MaxPrompt bytes.
 var ErrPromptTooLong = fmt.Errorf("the prompt is longer than the %d bytes that awman takes", MaxPrompt)
@@ -91,10 +96,16 @@ func (c *Client) CreateSession(ctx context.Context, key string, s NewSession) (S
 	if key == "" {
 		return Session{}, errNoKey
 	}
+	body := wireNewSession{Type: "remote", Repo: s.Repo, Branch: s.Branch, Base: s.Base, Push: s.Push, Labels: s.Labels}
+	switch {
+	case s.SnapshotKey != "":
+		body.Snapshots = &wireSnapshots{Key: s.SnapshotKey, From: s.SnapshotFrom}
+	case s.SnapshotFrom != "":
+		return Session{}, errors.New("a session that starts from a snapshot needs a key for its own")
+	}
 	var w wireSession
 	_, err := c.call(ctx, request{
-		method: "POST", path: "/worker/sessions", header: http.Header{"Idempotency-Key": {key}},
-		body: wireNewSession{Type: "remote", Repo: s.Repo, Branch: s.Branch, Base: s.Base, Push: s.Push, Labels: s.Labels},
+		method: "POST", path: "/worker/sessions", header: http.Header{"Idempotency-Key": {key}}, body: body,
 	}, &w)
 	if err != nil {
 		return Session{}, err

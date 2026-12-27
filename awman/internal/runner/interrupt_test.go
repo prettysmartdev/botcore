@@ -82,10 +82,10 @@ func TestAgentFails(t *testing.T) {
 
 func TestPushFails(t *testing.T) {
 	f := start(t, setup{})
-	f.d.FailPush(&daemontest.Failure{Code: "push_rejected", Message: "remote " + testRepo + " said no"})
+	f.d.FailPush(&daemontest.Failure{Code: "push_failed", Message: "remote " + testRepo + " said no"})
 	f.agent("one", func(_ context.Context, run *daemontest.Run) error { run.Commit("c0ffee42"); return nil })
-	turn := f.fails("one", "(push_rejected)")
-	if s := find[Stop](f, turn, EventStop); s.Pushed || s.Error != "push_rejected" {
+	turn := f.fails("one", "(push_failed)")
+	if s := find[Stop](f, turn, EventStop); s.Pushed || s.Error != "push_failed" {
 		t.Errorf("stop is %+v", s)
 	}
 	if r, ok := f.Refs()[RefCommit]; ok {

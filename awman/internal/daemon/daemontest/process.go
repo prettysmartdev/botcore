@@ -29,6 +29,9 @@ type Report struct {
 	Summary  string `json:"summary,omitempty"`
 	Message  string `json:"message,omitempty"`
 	Commit   string `json:"commit,omitempty"`
+	// Files is what the session's clone holds from now on, as with Run.Write.
+	// It is a pointer because a clone can become empty.
+	Files *string `json:"files,omitempty"`
 }
 
 // Process makes an Agent of a real process. The process is the leader of a
@@ -108,6 +111,8 @@ func (r *Run) report(line []byte) {
 		r.Message(in.Message)
 	case in.Commit != "":
 		r.Commit(in.Commit)
+	case in.Files != nil:
+		_ = r.Write(*in.Files) // what comes after the sandbox's end is lost
 	}
 }
 

@@ -98,6 +98,18 @@ func (r *Run) Message(text string) { r.set(func() { r.message = text }) }
 // them. awman pushes it if the session pushes and the agent ends well.
 func (r *Run) Commit(sha string) { r.set(func() { r.commit = sha }) }
 
+// Write changes what the session's clone holds, as SetFiles does. It returns
+// ErrGone if the sandbox is gone. The loss of the daemon doesn't matter to it.
+func (r *Run) Write(files string) error {
+	r.d.mu.Lock()
+	defer r.d.mu.Unlock()
+	if !r.alive() {
+		return ErrGone
+	}
+	r.c.session.files = files
+	return nil
+}
+
 func (r *Run) set(fn func()) {
 	r.d.mu.Lock()
 	defer r.d.mu.Unlock()
@@ -371,14 +383,33 @@ func (d *Daemon) exited(c *command, r *Run, err error) {
 			result["final_message"] = r.message
 			c.log("stdout_line", r.message)
 		}
+		// after is what the branch comes after once this session has pushed,
+		// or found nothing new to push.
+		after := func() {
+			ids := []string{c.session.snapshotFrom}
+			for _, n := range c.session.snapshots {
+				ids = append(ids, n.ID)
+			}
+			d.store.pushed(branch{c.session.repo, c.session.branch}, c.session.files, ids)
+			c.session.remote, c.session.pushedSince = c.session.files, true
+		}
 		switch {
 		case !c.session.push:
 		case r.commit == "":
 			result["pushed"] = nil
+			if d.store.branch(branch{c.session.repo, c.session.branch}) == c.session.files && c.session.remote == c.session.files {
+				// Nothing new to push: the branch has all that the clone has.
+				after()
+			}
 		case d.failPush != nil:
 			result["pushed"] = nil
 			fail("push", d.failPush.Code, d.failPush.Message)
+		case d.store.branch(branch{c.session.repo, c.session.branch}) != c.session.remote:
+			// Someone else pushed to the branch since this clone had it.
+			result["pushed"] = nil
+			fail("push", "push_failed", "the remote rejected the push (non-fast-forward)")
 		default:
+			after()
 			result["pushed"] = map[string]any{"remote": "origin", "branch": c.session.branch, "sha": r.commit}
 		}
 	}
@@ -425,12 +456,14 @@ func (s *session) close() {
 	if s.stopSetup != nil {
 		s.stopSetup()
 	}
+	s.failPending("session_closed", "the session was closed before the snapshot was stored")
 }
 
 func (s *session) view() Session {
 	return Session{
 		ID: s.id, Repo: s.repo, Branch: s.branch, Base: s.base, Push: s.push,
 		Labels: maps.Clone(s.labels), Status: s.status, Setup: s.setup,
+		SnapshotKey: s.snapshotKey, SnapshotFrom: s.snapshotFrom,
 	}
 }
 

@@ -138,6 +138,16 @@ func (p *proc) stop() {
 	p.kill()
 }
 
+// quit asks the runner to end by itself, which it does as after a SIGTERM. It
+// doesn't wait for that, so the runner can be killed on its way.
+func (p *proc) quit() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.cmd != nil {
+		_ = p.stdin.Close()
+	}
+}
+
 func (p *proc) running() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
