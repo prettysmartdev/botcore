@@ -18,10 +18,6 @@ import (
 // cut off.
 type keeper struct {
 	r *record
-	// before is a clean-up of older snapshots that was under way when the
-	// command began. No snapshot is taken before it is over.
-	before *cleanup
-
 	// taking is held while a snapshot is taken and its output put in line. So
 	// the outputs are stored in the order in which aw was told that they are
 	// taken, and none with older files than the one before it.
@@ -53,7 +49,7 @@ type kept struct {
 }
 
 func newKeeper(r *record, s *session) *keeper {
-	return &keeper{r: r, before: s.tidying, id: s.snapshot, session: s.last, unsaved: s.unsaved}
+	return &keeper{r: r, id: s.snapshot, session: s.last, unsaved: s.unsaved}
 }
 
 // take saves the files on this machine and puts the output in line. After that aw
@@ -109,14 +105,6 @@ func (k *keeper) save(until time.Time) (string, error) {
 	s := k.r.a.session
 	ctx, done := context.WithDeadline(k.r.a.turn, until)
 	defer done()
-	if k.before != nil {
-		k.before.yield()
-		select {
-		case <-k.before.done:
-		case <-ctx.Done():
-			return "", errLate
-		}
-	}
 	for {
 		k.r.mu.Lock()
 		stored := k.id

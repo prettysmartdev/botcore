@@ -220,6 +220,27 @@ func (s *session) tidy(keep string) {
 	}()
 }
 
+// tidied waits until no clean-up is under way. One that names no snapshot would
+// remove those that a journaled turn takes, and a call that has ended can't wait
+// that long. So it is over before the agent starts.
+func (s *session) tidied(ctx context.Context) error {
+	if s.tidying == nil {
+		return nil
+	}
+	s.tidying.yield()
+	// It ends by itself after as long.
+	limit := time.NewTimer(s.rt.o.ReleaseWait)
+	defer limit.Stop()
+	select {
+	case <-s.tidying.done:
+		return nil
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	case <-limit.C:
+		return errors.New("awman is still removing the thread's older snapshots, so the agent was not started: no snapshot can be taken meanwhile")
+	}
+}
+
 // release asks awman to remove the thread's snapshots but keep. awman removes
 // never one of a later owner. It can't fail anything: what wasn't removed goes
 // the next time. It asks again while awman is busy, until leave is closed.

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/prettysmartdev/botcore/awman/internal/config"
 	"github.com/prettysmartdev/botcore/awman/internal/daemon"
 	"github.com/prettysmartdev/botcore/sdk/core"
 	"github.com/prettysmartdev/botcore/sdk/runtime"
@@ -313,6 +314,11 @@ func (s *session) command(ctx context.Context, t runtime.Turn, late *after, rec 
 		// own are the labels that only this command has.
 		own = map[string]string{LabelTurn: string(t.ID())}
 	)
+	if s.rt.cfg.Journal && s.rt.cfg.Snapshot != config.SnapshotTurn {
+		if err := s.tidied(ctx); err != nil {
+			return end, recovered, next, err
+		}
+	}
 	a, err := s.begin(ctx, t, prompt)
 	if err != nil {
 		return end, recovered, next, err

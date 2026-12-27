@@ -519,3 +519,39 @@ func TestAFailureOutlastsTheCommand(t *testing.T) {
 		})
 	}
 }
+
+// A clean-up can take longer than a call may wait for its snapshot. So it is over
+// before the agent starts.
+func TestAgentStartsAfterTheCleanup(t *testing.T) {
+	const wait = 300 * time.Millisecond
+	removed := make(chan struct{})
+	x := startHosted(t, setup{o: Options{SnapshotWait: wait}, api: func(_ *fixture, p *process) {
+		p.release = func(context.Context, string) { <-removed }
+		p.submit = func(ctx context.Context, c daemon.NewCommand, next func(context.Context) (daemon.Command, error)) (daemon.Command, error) {
+			select {
+			case <-removed:
+			default:
+				t.Error("the agent started while awman removed snapshots")
+			}
+			return next(ctx)
+		}
+	}})
+	// There is a clean-up when the thread is opened, and after each turn.
+	x.says("one", "act:a:first")
+	time.AfterFunc(2*wait, func() { close(removed) })
+	x.must("one")
+	x.want(t, "first")
+}
+
+// A clean-up that doesn't end fails the turn before anything is done.
+func TestTheCleanupDoesNotEnd(t *testing.T) {
+	done := make(chan struct{})
+	defer close(done)
+	x := startHosted(t, setup{o: Options{SnapshotWait: 100 * time.Millisecond, ReleaseWait: 200 * time.Millisecond}, api: func(_ *fixture, p *process) {
+		p.release = func(context.Context, string) { <-done }
+	}})
+	x.says("one", "act:a:first")
+	x.fails("one", "awman is still removing the thread's older snapshots, so the agent was not started")
+	x.want(t)
+	x.wantStarts("one", 0)
+}
