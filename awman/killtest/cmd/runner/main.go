@@ -60,13 +60,16 @@ func serve(ctx context.Context, file string) error {
 	if missing := status.Missing(); len(missing) > 0 {
 		return fmt.Errorf("awman lacks what the runner needs (%s)", strings.Join(missing, ", "))
 	}
-	runtimes := make([]runtime.Runtime, len(cfg.Runtimes))
+	host := runner.NewHost(cfg.JournalPort, log)
+	defer host.Close()
+	o.Journal = host
+	runtimes, journaled := make([]runtime.Runtime, len(cfg.Runtimes)), false
 	for i, r := range cfg.Runtimes {
 		rt := runner.New(r, api, o)
 		if err := rt.Fits(status); err != nil {
 			return err
 		}
-		runtimes[i] = rt
+		runtimes[i], journaled = rt, journaled || r.Journal
 	}
 	socket, err := api.Socket()
 	if err != nil {
@@ -77,6 +80,11 @@ func serve(ctx context.Context, file string) error {
 		return err
 	}
 	defer release()
+	if journaled {
+		if err := host.Listen(status.HostAddress); err != nil {
+			return err
+		}
+	}
 	cleaning, done := context.WithTimeout(ctx, time.Minute)
 	_, err = runner.Clean(cleaning, api, o)
 	done()

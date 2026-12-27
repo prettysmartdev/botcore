@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -152,7 +153,18 @@ func TestServeRefusesAJournal(t *testing.T) {
 	refused("(command_secrets, host_access)")
 	d.SecretsOff(false)
 	d.HostAddress("127.0.0.1")
-	refused("no journal to serve yet")
+
+	// The port is in aw's manifest, so no other one will do.
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	journal = fmt.Sprintf("journal_port = %d\n", l.Addr().(*net.TCPAddr).Port) + journal
+	err = serve(t.Context(), write(t, d.Socket(), journal), io.Discard, withToken)
+	if err == nil || !strings.Contains(err.Error(), "the journal can't listen on "+l.Addr().String()) {
+		t.Errorf("serve returned %v with the journal's port taken", err)
+	}
 }
 
 func TestFits(t *testing.T) {
