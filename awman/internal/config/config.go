@@ -5,8 +5,10 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -29,6 +31,23 @@ const (
 	Rerun    = "rerun"
 )
 
+// What repeating a tool call does, for Runtime.Effects.
+const (
+	// Pure: the tool only reads.
+	Pure = "pure"
+	// Idempotent: a second call with the same arguments changes nothing more.
+	Idempotent = "idempotent"
+	// Once: a call that was cut off is not made again.
+	Once = "once"
+)
+
+// DefaultJournalPort is where the journal listens if the file doesn't say.
+const DefaultJournalPort = 7071
+
+// JournalAgent is awman's name for the only agent that speaks the journal's
+// protocol.
+const JournalAgent = "aw"
+
 // DefaultMaxThreads is how many threads a runner holds if the file doesn't say.
 const DefaultMaxThreads = 8
 
@@ -42,6 +61,11 @@ type Config struct {
 	Socket string `toml:"awman_socket"`
 	// MaxThreads is how many threads the runner holds at once.
 	MaxThreads int `toml:"max_threads"`
+	// JournalPort is the port on which the runner serves the journal to the
+	// agents in awman's sandboxes. It is fixed because aw takes the journal's
+	// address from its manifest and not from its environment, so the operator
+	// writes the same port there.
+	JournalPort int `toml:"journal_port"`
 	// Runtimes become one botcore runtime each.
 	Runtimes []Runtime `toml:"runtime"`
 }
@@ -55,16 +79,24 @@ type Runtime struct {
 	Agent string `toml:"agent"`
 	Model string `toml:"model"`
 	// OnInterrupt is Stop, Continue or Rerun. Parse sets it to Stop if the file
-	// leaves it out.
+	// leaves it out. With a journal it is empty, and the turn is run again.
 	OnInterrupt string `toml:"on_interrupt"`
-	// Journal has the agent's calls replayed one by one. It is not built yet.
+	// Journal has the runner store each model and tool call of the agent, so
+	// that an interrupted turn runs again and gets the finished ones back.
 	Journal bool `toml:"journal"`
+	// Effects says what repeating a call does, by the name of the tool: "pure",
+	// "idempotent" or "once". It counts instead of what the tool declares.
+	Effects map[string]string `toml:"effects"`
 	// Snapshot says when awman takes a snapshot of the thread's files: "turn",
 	// at the end of a turn whose work is not on the thread's branch, or
-	// "call", after each of the agent's tool calls. Parse sets it to "turn" if
-	// the file doesn't have it. "call" needs the journal, so it is not built
-	// yet.
+	// "call", after each of the agent's tool calls. "call" needs the journal.
+	// If the file doesn't have it, Parse sets it to "call" with a journal and
+	// to "turn" without one.
 	Snapshot string `toml:"snapshot"`
+	// AllowOlderFiles allows a journal with snapshots of "turn" only. A turn
+	// that runs again on another machine then gets back its stored calls, but
+	// the files from before them.
+	AllowOlderFiles bool `toml:"allow_older_files"`
 	// Repos are the repositories that a thread of this runtime may name, as
 	// patterns in which * stands for one part of a path. With none, any
 	// repository is allowed.
@@ -108,6 +140,12 @@ func Parse(text string) (*Config, error) {
 	case c.MaxThreads == 0:
 		c.MaxThreads = DefaultMaxThreads
 	}
+	switch {
+	case !meta.IsDefined("journal_port"):
+		c.JournalPort = DefaultJournalPort
+	case c.JournalPort < 1 || c.JournalPort > 65535:
+		bad(`"journal_port" is %d, and must be from 1 to 65535: aw's manifest has to name it`, c.JournalPort)
+	}
 	if len(c.Runtimes) == 0 {
 		bad("there is no [[runtime]] entry, so the runner would have nothing to offer")
 	}
@@ -133,27 +171,9 @@ func Parse(text string) (*Config, error) {
 		if err := plain(r.Model); err != nil {
 			bad(`%s: "model" %w`, what, err)
 		}
-		switch r.OnInterrupt {
-		case "":
-			r.OnInterrupt = Stop
-		case Stop:
-		case Continue, Rerun:
-			bad(`%s: on_interrupt = %q is not built yet; only "stop" is, which is also the default`, what, r.OnInterrupt)
-		default:
-			bad(`%s: on_interrupt = %q is not one of "stop", "continue" and "rerun"`, what, r.OnInterrupt)
-		}
-		switch r.Snapshot {
-		case "":
-			r.Snapshot = SnapshotTurn
-		case SnapshotTurn:
-		case SnapshotCall:
-			bad(`%s: snapshot = %q needs the journal, which is not built yet; only "turn" is, which is also the default`, what, r.Snapshot)
-		default:
-			bad(`%s: snapshot = %q is not one of "turn" and "call"`, what, r.Snapshot)
-		}
-		if r.Journal {
-			bad("%s: journal = true is not built yet", what)
-		}
+		interrupts(r, what, bad)
+		snapshots(r, what, bad)
+		journal(r, what, bad)
 		for _, p := range r.Repos {
 			if _, err := path.Match(p, ""); err != nil || p == "" {
 				bad("%s: the pattern %q in \"repos\" can't be read", what, p)
@@ -164,6 +184,72 @@ func Parse(text string) (*Config, error) {
 		return nil, errors.Join(problems...)
 	}
 	return &c, nil
+}
+
+// interrupts checks on_interrupt and sets its default.
+func interrupts(r *Runtime, what string, bad func(string, ...any)) {
+	switch r.OnInterrupt {
+	case "":
+		if !r.Journal {
+			r.OnInterrupt = Stop
+		}
+	case Stop, Continue, Rerun:
+		switch {
+		case r.Journal:
+			bad(`%s: "on_interrupt" has no meaning with journal = true: an interrupted turn always runs again and gets its finished calls from the journal; take "on_interrupt" out`, what)
+		case r.OnInterrupt != Stop:
+			bad(`%s: on_interrupt = %q is not built yet; only "stop" is, which is also the default`, what, r.OnInterrupt)
+		}
+	default:
+		bad(`%s: on_interrupt = %q is not one of "stop", "continue" and "rerun"`, what, r.OnInterrupt)
+	}
+}
+
+// snapshots checks snapshot and sets its default.
+func snapshots(r *Runtime, what string, bad func(string, ...any)) {
+	switch r.Snapshot {
+	case "":
+		r.Snapshot = SnapshotTurn
+		if r.Journal {
+			r.Snapshot = SnapshotCall
+		}
+	case SnapshotTurn:
+		if r.Journal && !r.AllowOlderFiles {
+			bad(`%s: snapshot = "turn" with journal = true would run a turn again on another machine with older files than its stored calls left; use "call", or set allow_older_files = true to accept that`, what)
+		}
+	case SnapshotCall:
+		if !r.Journal {
+			bad(`%s: snapshot = "call" needs the journal, which knows when a call ends: set journal = true, or use "turn", which is the default without it`, what)
+		}
+	default:
+		bad(`%s: snapshot = %q is not one of "turn" and "call"`, what, r.Snapshot)
+	}
+}
+
+// journal checks what belongs to a journal.
+func journal(r *Runtime, what string, bad func(string, ...any)) {
+	if r.Journal {
+		// Any other agent would do all of its work again when the turn runs
+		// again.
+		if r.Agent != "" && r.Agent != JournalAgent {
+			bad(`%s: journal = true works only with agent = %q, and not with %q: no other agent asks the journal before it does something`, what, JournalAgent, r.Agent)
+		}
+	} else {
+		if len(r.Effects) > 0 {
+			bad(`%s: "effects" has a meaning only with journal = true`, what)
+		}
+		if r.AllowOlderFiles {
+			bad(`%s: "allow_older_files" has a meaning only with journal = true`, what)
+		}
+	}
+	for _, tool := range slices.Sorted(maps.Keys(r.Effects)) {
+		switch effect := r.Effects[tool]; {
+		case tool == "":
+			bad(`%s: "effects" has a tool without a name`, what)
+		case effect != Pure && effect != Idempotent && effect != Once:
+			bad(`%s: the effect of the tool %q in "effects" is %q, and must be "pure", "idempotent" or "once"`, what, tool, effect)
+		}
+	}
 }
 
 // plain refuses a value that could be read as an option or that holds what no
