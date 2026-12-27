@@ -984,3 +984,18 @@ func TestARecordCutOffByAKillIsDropped(t *testing.T) {
 	c.want(third.tool("a", "once"), replay("1"))
 	c.want(third.tool("b", "once"), unknown)
 }
+
+// Not a test of the example, which lets such a call run: a stricter effect while
+// the call is open. The answer stays after a restart.
+func TestAStricterEffectWhileACallIsOpen(t *testing.T) {
+	c := start(t)
+	const input = `{"name":"x","arguments":{}}`
+	for _, key := range []string{"a", "b"} {
+		c.want(c.beginAs("t", "tool", key, "pure", input), letRun, key)
+	}
+	c.want(c.beginAs("t", "tool", "a", "once", input), unknown, "a as once")
+	c = c.again()
+	c.want(c.beginAs("t", "tool", "a", "pure", input), unknown, "a after a restart")
+	c.want(c.beginAs("t", "tool", "b", "pure", input), letRun, "b after a restart")
+	c.want(c.end("tool", "b", "1"), stored, "the end of b")
+}

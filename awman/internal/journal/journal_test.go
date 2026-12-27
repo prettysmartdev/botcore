@@ -99,7 +99,7 @@ func (m *memory) Open(ctx context.Context, r Request) (Opened, error) {
 	switch {
 	case was != nil && was.output != nil:
 		return Opened{Decision: Replay, Output: *was.output}, nil
-	case was != nil && r.Kind == Tool && r.Effect != Pure && r.Effect != Idempotent:
+	case was != nil && (was.abandoned == ErrUnknown || r.Kind == Tool && r.Effect != Pure && r.Effect != Idempotent):
 		return Opened{Decision: Unknown}, nil
 	}
 	c := &memoryCall{log: m, id: id{r.Kind, r.Key}}
@@ -370,11 +370,15 @@ func TestACallThatRanAgainUnderAStricterEffect(t *testing.T) {
 	}
 }
 
-// The same goes for a second `begin` while the call is open.
+// While the call is open, it isn't let through again under a stricter effect.
 func TestACallThatBeginsAgainWhileItIsOpen(t *testing.T) {
 	for _, test := range []struct{ recorded, declared, want string }{
-		{"pure", "once", "run"},
-		{"idempotent", "once", "run"},
+		{"pure", "pure", "run"},
+		{"idempotent", "idempotent", "run"},
+		{"idempotent", "pure", "run"},
+		{"pure", "idempotent", "unknown"},
+		{"pure", "once", "unknown"},
+		{"idempotent", "once", "unknown"},
 		{"once", "pure", "unknown"},
 		{"once", "idempotent", "unknown"},
 	} {
@@ -391,6 +395,46 @@ func TestACallThatBeginsAgainWhileItIsOpen(t *testing.T) {
 			t.Errorf("%s: the call was abandoned with %v, want %v", about, got, reason)
 		}
 	}
+}
+
+// fixed is a Log that can't change its record of what a tool call asked. It says
+// Unknown of a call that is opened under a stricter effect.
+type fixed struct {
+	*memory
+	stricter map[string]bool
+}
+
+func (f fixed) Asked(ctx context.Context, key string, now Asked) (Asked, bool, error) {
+	f.mu.Lock()
+	was, known := f.asked[key]
+	f.mu.Unlock()
+	if f.stricter[key] = known && now.Effect.Stricter(was.Effect); f.stricter[key] {
+		now.Effect = was.Effect
+	}
+	return f.memory.Asked(ctx, key, now)
+}
+
+func (f fixed) Open(ctx context.Context, r Request) (Opened, error) {
+	if f.stricter[r.Key] {
+		return Opened{Decision: Unknown}, nil
+	}
+	return f.memory.Open(ctx, r)
+}
+
+// The tool does its work under the first effect at most, so it is never done
+// under a strict one that nobody recorded.
+func TestAStricterEffectThatIsNotRecorded(t *testing.T) {
+	log := newMemory()
+	first := attempt(t, fixed{log, map[string]bool{}})
+	want(t, "pure", begins(first, toolBody("c", "pure")), "run")
+	want(t, "once, while it is open", begins(first, toolBody("c", "once")), "unknown")
+	want(t, "its end", ends(first, endBody("c", "1")), "409 call c was already given up as `unknown` in this run")
+	want(t, "another", begins(first, toolBody("d", "pure")), "run")
+	first.Close()
+	<-first.Idle()
+	second := attempt(t, fixed{log, map[string]bool{}})
+	want(t, "pure, in the next attempt", begins(second, toolBody("c", "pure")), "unknown")
+	want(t, "the other as once, in the next attempt", begins(second, toolBody("d", "once")), "unknown")
 }
 
 // Another call can end while the first `begin` of an idempotent one is being

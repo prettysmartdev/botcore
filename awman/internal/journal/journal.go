@@ -203,8 +203,10 @@ func (j *Journal) beginTool(ctx context.Context, b *begin) ([]byte, error) {
 	late := func() bool { return asked.Effect == Idempotent && j.log.Ended() > asked.Ended }
 	if c.open != nil && c.tried == nil {
 		// It is under way in this attempt, or aw lost it: a second process with
-		// the same token, or an answer that didn't arrive.
-		if asked.Effect == Pure || asked.Effect == Idempotent && !late() {
+		// the same token, or an answer that didn't arrive. It isn't let through
+		// under a stricter effect than it began with: a later attempt could go by
+		// the first one and repeat it.
+		if !b.effect.Stricter(asked.Effect) && (asked.Effect == Pure || asked.Effect == Idempotent && !late()) {
 			return []byte(answerRun), nil
 		}
 		c.giveUp()

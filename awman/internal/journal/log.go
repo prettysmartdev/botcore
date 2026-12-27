@@ -196,5 +196,8 @@ type Call interface {
 	// Abandon says that no output will come, because of ErrUnknown or ErrEnded,
 	// or because the call is about to be opened again after Store failed.
 	// Nothing is called after it.
+	//
+	// After ErrUnknown, Open answers Unknown for the call, in every attempt and
+	// whatever its recorded effect is.
 	Abandon(reason error)
 }

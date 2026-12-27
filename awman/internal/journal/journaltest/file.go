@@ -317,11 +317,15 @@ func (f *File) Resume(j *journal.Journal) error {
 			// Nothing but the answer to another `begin` makes a call unknown.
 			again = &beginRecord{Kind: journal.Tool, Key: *r.Unknown, Input: f.run.find(journal.Tool, *r.Unknown).input}
 		}
+		var effect journal.Effect
+		if again != nil {
+			effect = f.run.asked[again.Key].Effect
+		}
 		f.mu.Unlock()
 		var err error
 		switch {
 		case again != nil:
-			_, err = j.Begin(ctx, again.body())
+			_, err = j.Begin(ctx, again.body(effect))
 		case r.End != nil:
 			err = j.End(ctx, r.End.body())
 		case r.History != nil:
@@ -334,10 +338,10 @@ func (f *File) Resume(j *journal.Journal) error {
 	return nil
 }
 
-// body is the `begin` that the record came from, but for its effect, which is
-// recorded by itself.
-func (b *beginRecord) body() []byte {
-	return fmt.Appendf(nil, `{"kind":%q,"key":%s,"input":%s,"input_sha256":"%x"}`, b.Kind, quote(b.Key), b.Input, sha256.Sum256(b.Input))
+// body is the `begin` that the record came from. Its effect is recorded by
+// itself.
+func (b *beginRecord) body(effect journal.Effect) []byte {
+	return fmt.Appendf(nil, `{"kind":%q,"key":%s,"effect":%s,"input":%s,"input_sha256":"%x"}`, b.Kind, quote(b.Key), quote(effect), b.Input, sha256.Sum256(b.Input))
 }
 
 func (e *endRecord) body() []byte {
