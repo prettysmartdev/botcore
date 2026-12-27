@@ -469,6 +469,7 @@ func TestParse(t *testing.T) {
 		{"no prompt", []string{"--agent=a"}, options{}, true},
 		{"two prompts", []string{"--", "x", "y"}, options{}, true},
 		{"no value", []string{"--agent"}, options{}, true},
+		{"yolo", []string{"--yolo", "--", "x"}, options{yolo: true, prompt: "x"}, false},
 		{"overlays", []string{"--overlay=env(A)", "--overlay", "env(B)", "--", "x"}, options{overlays: "A B ", prompt: "x"}, false},
 		{"an overlay of another kind", []string{"--overlay=ssh()", "--", "x"}, options{}, true},
 	} {

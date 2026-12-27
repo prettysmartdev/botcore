@@ -334,6 +334,9 @@ func arguments(n NewCommand) []string {
 	if n.Profile != "" {
 		option("automation", "require_full")
 	}
+	if n.Yolo {
+		args = append(args, "--yolo")
+	}
 	option("agent-session", n.Resume)
 	for _, name := range slices.Sorted(maps.Keys(n.Secrets)) {
 		option("overlay", "env("+name+")")

@@ -141,7 +141,7 @@ func TestServeRefusesAJournal(t *testing.T) {
 	d := daemontest.Start(t)
 	d.SecretsOff(true)
 	d.HostAddress("")
-	journal := "\n[[runtime]]\nname = \"replays\"\nagent = \"aw\"\njournal = true\n"
+	journal := "\n[[runtime]]\nname = \"replays\"\nagent = \"aw\"\nmanifest = \"m\"\njournal = true\n"
 	refused := func(want string) {
 		t.Helper()
 		err := serve(t.Context(), write(t, d.Socket(), journal), io.Discard, withToken)

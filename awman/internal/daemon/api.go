@@ -161,6 +161,10 @@ type NewCommand struct {
 	// start one.
 	Resume string
 	Labels map[string]string
+	// Yolo has the agent work without asking for permission. awman does that by
+	// itself for the commands of a runner, but not for aw, which wants to be
+	// told.
+	Yolo bool
 	// Secrets are more variables for the agent's environment, by name. awman
 	// keeps the values in memory and nowhere else. If it is started again
 	// before the command has begun, the command fails with SecretsLost.

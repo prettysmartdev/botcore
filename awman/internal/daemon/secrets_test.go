@@ -92,7 +92,7 @@ func TestSecretsStaySecret(t *testing.T) {
 		}
 	}
 	var out bytes.Buffer
-	fmt.Fprintf(&out, "%v %+v %#v %q %x", n, n, n, n, n.Secrets["TOKEN"])
+	fmt.Fprintf(&out, "%v %+v %#v %q %x", n, n, n, n.Secrets, n.Secrets["TOKEN"])
 	data, err := json.Marshal(n)
 	if err != nil {
 		t.Fatal(err)

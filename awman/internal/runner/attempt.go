@@ -17,6 +17,11 @@ import (
 // journal. aw's manifest has to name it.
 const TokenSecret = "AW_JOURNAL_TOKEN"
 
+// ManifestVariable has the name of the manifest that aw uses, one of awman's
+// machine. Without it aw takes the repository's own, and awman refuses that.
+// It is no secret, but a command has no other way to give the agent a variable.
+const ManifestVariable = "AW_MANIFEST"
+
 // JournalHost serves the journal to the agents in awman's sandboxes, each of
 // which shows a token.
 type JournalHost interface {
@@ -82,7 +87,10 @@ func (s *session) begin(ctx context.Context, t runtime.Turn) (*attempt, error) {
 		return nil, err
 	}
 	a.token = base64.RawURLEncoding.EncodeToString(random)
-	a.secrets = map[string]daemon.Secret{TokenSecret: daemon.Secret(a.token)}
+	a.secrets = map[string]daemon.Secret{
+		TokenSecret:      daemon.Secret(a.token),
+		ManifestVariable: daemon.Secret(s.rt.cfg.Manifest),
+	}
 	var fail context.CancelCauseFunc
 	a.ctx, fail = context.WithCancelCause(ctx)
 	end, err := s.rt.o.Journal.Begin(a.ctx, a.token, Attempt{

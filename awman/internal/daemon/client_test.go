@@ -515,6 +515,8 @@ func TestArguments(t *testing.T) {
 		{"all", daemon.NewCommand{Agent: "a", Model: "-m", Profile: "p", Resume: "-r", Prompt: "--yolo"},
 			[]string{"--agent=a", "--model=-m", "--settings-profile=p", "--automation=require_full", "--agent-session=-r", "--", "\n--yolo"}},
 		{"no profile", daemon.NewCommand{Agent: "a", Prompt: "x"}, []string{"--agent=a", "--", "x"}},
+		{"yolo", daemon.NewCommand{Agent: "a", Profile: "p", Prompt: "x", Yolo: true},
+			[]string{"--agent=a", "--settings-profile=p", "--automation=require_full", "--yolo", "--", "x"}},
 		{"secrets", daemon.NewCommand{Agent: "a", Prompt: "x", Secrets: map[string]daemon.Secret{"B": "hush", "A": "hush"}},
 			[]string{"--agent=a", "--overlay=env(A)", "--overlay=env(B)", "--", "x"}},
 	} {

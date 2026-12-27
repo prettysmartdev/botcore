@@ -11,6 +11,7 @@ import (
 
 // journaled is a runtime with a journal.
 func journaled(c *config.Runtime) {
+	c.Manifest = "journaled"
 	c.Agent, c.Journal, c.OnInterrupt, c.Snapshot = config.JournalAgent, true, "", config.SnapshotCall
 }
 

@@ -285,7 +285,7 @@ func (s *session) command(ctx context.Context, t runtime.Turn, late *after, rec 
 		c, err := s.rt.api.Submit(submitting, st.IdempotencyKey(), daemon.NewCommand{
 			Session: s.id, Agent: s.rt.cfg.Agent, Model: s.rt.cfg.Model, Prompt: prompt,
 			Profile: profile(s.thread.ID), Resume: s.conversation,
-			Labels: own, Secrets: a.secrets,
+			Labels: own, Secrets: a.secrets, Yolo: s.rt.cfg.Journal,
 		})
 		if err != nil {
 			if daemon.Code(err) == "" && !errors.Is(err, daemon.ErrPromptTooLong) {

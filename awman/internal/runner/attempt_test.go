@@ -114,7 +114,7 @@ func (f *fixture) turns() map[core.TurnID]bool {
 func (f *fixture) needsToken(prompt string, next daemontest.Agent) {
 	f.agent(prompt, func(ctx context.Context, run *daemontest.Run) error {
 		token := run.Env[TokenSecret]
-		if !f.host.good(token) || len(run.Env) != 1 {
+		if !f.host.good(token) || len(run.Env) != 2 || run.Env[ManifestVariable] != "journaled" {
 			f.t.Errorf("the agent has the variables %v", run.Env)
 		}
 		run.Output("my token is " + token)
@@ -143,8 +143,13 @@ func TestTokenOfAnAttempt(t *testing.T) {
 	f.must("two")
 	f.wantAttempts(3)
 	for _, c := range f.d.Commands() {
-		if !slices.Contains(c.Args, "--overlay=env("+TokenSecret+")") || !slices.Equal(c.SecretNames, []string{TokenSecret}) {
-			t.Errorf("the command is %+v", c)
+		for _, want := range []string{"--overlay=env(" + TokenSecret + ")", "--overlay=env(" + ManifestVariable + ")", "--yolo"} {
+			if !slices.Contains(c.Args[:slices.Index(c.Args, "--")], want) {
+				t.Errorf("the command has no %s: %q", want, c.Args)
+			}
+		}
+		if !slices.Equal(c.SecretNames, []string{TokenSecret, ManifestVariable}) {
+			t.Errorf("the command has the secrets %q", c.SecretNames)
 		}
 	}
 }

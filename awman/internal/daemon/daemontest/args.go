@@ -13,6 +13,7 @@ type options struct {
 	// overlays are the names of the variables that the overlays ask for, each
 	// with a space after it.
 	overlays string
+	yolo     bool
 }
 
 var envOverlay = regexp.MustCompile(`^env\(([A-Za-z_][A-Za-z0-9_]*)\)$`)
@@ -40,6 +41,9 @@ func parse(args []string) (options, error) {
 		name, value, joined := strings.Cut(strings.TrimPrefix(a, "--"), "=")
 		into := values[name]
 		switch {
+		case a == "--yolo":
+			o.yolo = true
+			continue
 		case name == "automation":
 			if !joined {
 				value = "auto"
@@ -87,6 +91,6 @@ func readsAsOption(prompt string) bool {
 	name, _, _ := strings.Cut(prompt, "=")
 	return slices.Contains([]string{
 		"-h", "--help", "-V", "--version", "-n", "--headless", "--yolo", "--agent", "--model",
-		"--settings-profile", "--agent-session", "--automation", "--overlay",
+		"--settings-profile", "--agent-session", "--automation", "--overlay", "--yolo",
 	}, name)
 }

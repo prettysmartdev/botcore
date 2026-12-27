@@ -66,6 +66,7 @@ journal_port = 7100
 [[runtime]]
 name = "coder"
 agent = "aw"
+manifest = "botcore-1.x_y"
 journal = true
 
 [runtime.effects]
@@ -76,6 +77,7 @@ write_file = "idempotent"
 [[runtime]]
 name = "older"
 agent = "aw"
+manifest = "botcore-1.x_y"
 journal = true
 snapshot = "turn"
 allow_older_files = true
@@ -83,6 +85,7 @@ allow_older_files = true
 [[runtime]]
 name = "call"
 agent = "aw"
+manifest = "botcore-1.x_y"
 journal = true
 snapshot = "call"
 
@@ -108,6 +111,9 @@ snapshot = "turn"
 			t.Errorf("on_interrupt of %s is %q, want %q", c.Runtimes[i].Name, got, want)
 		}
 	}
+	if got := c.Runtimes[0].Manifest; got != "botcore-1.x_y" {
+		t.Errorf("the manifest is %q", got)
+	}
 	if got := c.Runtimes[0].Effects; !maps.Equal(got, map[string]string{"bash": Once, "mcp/list": Pure, "write_file": Idempotent}) {
 		t.Errorf("the effects are %v", got)
 	}
@@ -117,38 +123,49 @@ func TestProblems(t *testing.T) {
 	const head = "botcore = \"http://b\"\n"
 	entry := func(more string) string { return head + "[[runtime]]\nname = \"a\"\nagent = \"claude\"\n" + more }
 	aw := func(more string) string {
-		return head + "[[runtime]]\nname = \"a\"\nagent = \"aw\"\njournal = true\n" + more
+		return head + "[[runtime]]\nname = \"a\"\nagent = \"aw\"\nmanifest = \"m\"\njournal = true\n" + more
+	}
+	journalOf := func(manifest string) string {
+		return head + "[[runtime]]\nname = \"a\"\nagent = \"aw\"\njournal = true\nmanifest = \"" + manifest + "\"\n"
 	}
 	for name, tc := range map[string]struct{ text, want string }{
-		"no botcore":        {"[[runtime]]\nname = \"a\"\nagent = \"x\"\n", `"botcore" is missing`},
-		"no runtime":        {head, "no [[runtime]] entry"},
-		"no name":           {head + "[[runtime]]\nagent = \"x\"\n", `"name" is missing`},
-		"no agent":          {head + "[[runtime]]\nname = \"a\"\n", `"agent" is missing`},
-		"same name":         {entry("[[runtime]]\nname = \"a\"\nagent = \"x\"\n"), "another runtime"},
-		"negative threads":  {"max_threads = -1\n" + entry(""), "must be 1 or more"},
-		"typo at the top":   {"max_thread = 3\n" + entry(""), `unknown setting "max_thread"`},
-		"typo in an entry":  {entry("on_interupt = \"stop\"\n"), `unknown setting "runtime.on_interupt"`},
-		"continue":          {entry("on_interrupt = \"continue\"\n"), "not built yet"},
-		"rerun":             {entry("on_interrupt = \"rerun\"\n"), "not built yet"},
-		"snapshot call":     {entry("snapshot = \"call\"\n"), "needs the journal"},
-		"snapshot unknown":  {entry("snapshot = \"often\"\n"), `not one of "turn" and "call"`},
-		"other interrupt":   {entry("on_interrupt = \"retry\"\n"), "not one of"},
-		"journal of claude": {entry("journal = true\n"), `journal = true works only with agent = "aw", and not with "claude"`},
-		"journal and turn":  {aw("snapshot = \"turn\"\n"), "set allow_older_files = true"},
-		"journal and stop":  {aw("on_interrupt = \"stop\"\n"), `"on_interrupt" has no meaning with journal = true`},
-		"journal and rerun": {aw("on_interrupt = \"rerun\"\n"), `"on_interrupt" has no meaning with journal = true`},
-		"journal and typo":  {aw("on_interrupt = \"retry\"\n"), "not one of"},
-		"port 0":            {"journal_port = 0\n" + entry(""), `"journal_port" is 0`},
-		"port too high":     {"journal_port = 65536\n" + entry(""), `"journal_port" is 65536`},
-		"unknown effect":    {aw("effects = { bash = \"twice\" }\n"), `the effect of the tool "bash" in "effects" is "twice"`},
-		"unnamed tool":      {aw("effects = { \"\" = \"once\" }\n"), "a tool without a name"},
-		"effects alone":     {entry("effects = { bash = \"pure\" }\n"), `"effects" has a meaning only with journal = true`},
-		"older files alone": {entry("allow_older_files = true\n"), `"allow_older_files" has a meaning only with journal = true`},
-		"bad pattern":       {entry("repos = [\"https://[\"]\n"), "can't be read"},
-		"empty pattern":     {entry("repos = [\"\"]\n"), "can't be read"},
-		"agent option":      {head + "[[runtime]]\nname = \"a\"\nagent = \"--yolo\"\n", "must not start with a dash"},
-		"model with space":  {entry("model = \"a b\"\n"), "must not hold a space"},
-		"not TOML":          {"botcore = \n", "botcore"},
+		"no botcore":         {"[[runtime]]\nname = \"a\"\nagent = \"x\"\n", `"botcore" is missing`},
+		"no runtime":         {head, "no [[runtime]] entry"},
+		"no name":            {head + "[[runtime]]\nagent = \"x\"\n", `"name" is missing`},
+		"no agent":           {head + "[[runtime]]\nname = \"a\"\n", `"agent" is missing`},
+		"same name":          {entry("[[runtime]]\nname = \"a\"\nagent = \"x\"\n"), "another runtime"},
+		"negative threads":   {"max_threads = -1\n" + entry(""), "must be 1 or more"},
+		"typo at the top":    {"max_thread = 3\n" + entry(""), `unknown setting "max_thread"`},
+		"typo in an entry":   {entry("on_interupt = \"stop\"\n"), `unknown setting "runtime.on_interupt"`},
+		"continue":           {entry("on_interrupt = \"continue\"\n"), "not built yet"},
+		"rerun":              {entry("on_interrupt = \"rerun\"\n"), "not built yet"},
+		"snapshot call":      {entry("snapshot = \"call\"\n"), "needs the journal"},
+		"snapshot unknown":   {entry("snapshot = \"often\"\n"), `not one of "turn" and "call"`},
+		"other interrupt":    {entry("on_interrupt = \"retry\"\n"), "not one of"},
+		"journal of claude":  {entry("journal = true\n"), `journal = true works only with agent = "aw", and not with "claude"`},
+		"journal and turn":   {aw("snapshot = \"turn\"\n"), "set allow_older_files = true"},
+		"journal and stop":   {aw("on_interrupt = \"stop\"\n"), `"on_interrupt" has no meaning with journal = true`},
+		"journal and rerun":  {aw("on_interrupt = \"rerun\"\n"), `"on_interrupt" has no meaning with journal = true`},
+		"journal and typo":   {aw("on_interrupt = \"retry\"\n"), "not one of"},
+		"port 0":             {"journal_port = 0\n" + entry(""), `"journal_port" is 0`},
+		"port too high":      {"journal_port = 65536\n" + entry(""), `"journal_port" is 65536`},
+		"unknown effect":     {aw("effects = { bash = \"twice\" }\n"), `the effect of the tool "bash" in "effects" is "twice"`},
+		"unnamed tool":       {aw("effects = { \"\" = \"once\" }\n"), "a tool without a name"},
+		"no manifest":        {head + "[[runtime]]\nname = \"a\"\nagent = \"aw\"\njournal = true\n", `"manifest" is missing`},
+		"manifest path":      {journalOf("../aw.toml"), `"manifest" is "../aw.toml", and must be a plain name`},
+		"manifest dots":      {journalOf(".."), "must be a plain name"},
+		"manifest dash":      {journalOf("-m"), "must be a plain name"},
+		"manifest backslash": {journalOf(`a\\b`), "must be a plain name"},
+		"manifest line":      {journalOf(`a\n`), "must be a plain name"},
+		"manifest space":     {journalOf("a b"), "must be a plain name"},
+		"manifest alone":     {entry("manifest = \"m\"\n"), `"manifest" has a meaning only with journal = true`},
+		"effects alone":      {entry("effects = { bash = \"pure\" }\n"), `"effects" has a meaning only with journal = true`},
+		"older files alone":  {entry("allow_older_files = true\n"), `"allow_older_files" has a meaning only with journal = true`},
+		"bad pattern":        {entry("repos = [\"https://[\"]\n"), "can't be read"},
+		"empty pattern":      {entry("repos = [\"\"]\n"), "can't be read"},
+		"agent option":       {head + "[[runtime]]\nname = \"a\"\nagent = \"--yolo\"\n", "must not start with a dash"},
+		"model with space":   {entry("model = \"a b\"\n"), "must not hold a space"},
+		"not TOML":           {"botcore = \n", "botcore"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := Parse(tc.text)

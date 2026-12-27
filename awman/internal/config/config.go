@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -84,6 +85,10 @@ type Runtime struct {
 	// Journal has the runner store each model and tool call of the agent, so
 	// that an interrupted turn runs again and gets the finished ones back.
 	Journal bool `toml:"journal"`
+	// Manifest is the name of the aw manifest on awman's machine that the agent
+	// uses. It has to be given with a journal, because otherwise the
+	// repository's own aw.toml would win, which need not name the journal.
+	Manifest string `toml:"manifest"`
 	// Effects says what repeating a call does, by the name of the tool: "pure",
 	// "idempotent" or "once". It counts instead of what the tool declares.
 	Effects map[string]string `toml:"effects"`
@@ -226,6 +231,8 @@ func snapshots(r *Runtime, what string, bad func(string, ...any)) {
 	}
 }
 
+var manifestName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]*$`)
+
 // journal checks what belongs to a journal.
 func journal(r *Runtime, what string, bad func(string, ...any)) {
 	if r.Journal {
@@ -234,7 +241,16 @@ func journal(r *Runtime, what string, bad func(string, ...any)) {
 		if r.Agent != "" && r.Agent != JournalAgent {
 			bad(`%s: journal = true works only with agent = %q, and not with %q: no other agent asks the journal before it does something`, what, JournalAgent, r.Agent)
 		}
+		switch {
+		case r.Manifest == "":
+			bad(`%s: "manifest" is missing: journal = true needs the name of the aw manifest on awman's machine that names the journal`, what)
+		case !manifestName.MatchString(r.Manifest):
+			bad(`%s: "manifest" is %q, and must be a plain name of letters, digits, "-", "_" and ".", not a path, that begins with a letter, a digit or "_"`, what, r.Manifest)
+		}
 	} else {
+		if r.Manifest != "" {
+			bad(`%s: "manifest" has a meaning only with journal = true`, what)
+		}
 		if len(r.Effects) > 0 {
 			bad(`%s: "effects" has a meaning only with journal = true`, what)
 		}

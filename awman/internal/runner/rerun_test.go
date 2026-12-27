@@ -327,3 +327,36 @@ func TestTurnWithoutAJournalNeverStartsTwice(t *testing.T) {
 type replaying struct{ *Runtime }
 
 func (replaying) Capabilities() runtime.Capabilities { return runtime.Capabilities{Replay: true} }
+
+// The thread can have a conversation from before its runtime had a journal. It
+// is not gone on in, and neither is one that awman tells of.
+func TestJournaledTurnNeverResumes(t *testing.T) {
+	refs := map[string]string{}
+	f := start(t, setup{cfg: journaled, refs: refs, api: func(_ *fixture, p *process) {
+		s, err := p.CreateSession(t.Context(), "key", daemon.NewSession{
+			Repo: testRepo, Branch: "botcore/thread-1", Push: true, Labels: map[string]string{LabelThread: "thread-1"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		refs[RefConversation] = s.ID + " conversation-0"
+	}})
+	for _, prompt := range []string{"one", "two"} {
+		f.agent(prompt, func(_ context.Context, run *daemontest.Run) error { run.Conversation("conversation-1"); return nil })
+		f.wantConversation(f.must(prompt), Fresh)
+	}
+	f.Stop()
+	f.fresh()
+	f.wantConversation(f.must("three"), Fresh)
+	for _, c := range f.d.Commands() {
+		if c.Resume != "" || strings.Contains(strings.Join(c.Args, " "), "--agent-session") {
+			t.Errorf("the command resumes %q: %q", c.Resume, c.Args)
+		}
+	}
+	if len(f.d.Commands()) != 3 || len(f.d.Sessions()) != 1 {
+		t.Errorf("there were %d commands in %d sessions", len(f.d.Commands()), len(f.d.Sessions()))
+	}
+	if r := f.Refs()[RefConversation].Value; strings.Contains(r, "conversation-1") {
+		t.Errorf("the ref is %q", r)
+	}
+}
