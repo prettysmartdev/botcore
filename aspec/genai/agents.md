@@ -112,7 +112,7 @@ In TypeScript:
 
 | Capability | If false | Custom | Open Responses | ACP | AX (planned) | awman (in progress, #27) |
 |---|---|---|---|---|---|---|
-| Replay | A turn that loses the runner that had accepted it fails | Declared | Yes | No | No | No |
+| Replay | A turn that loses the runner that had accepted it fails | Declared | Yes | No | No | Only with a journal |
 | Steer | Mid-turn messages wait for the next turn | Declared | Yes, between steps | No | No | No |
 | Park | A question holds the runner, up to a limit. `Join` is refused, and each child's result arrives as a new turn. | Declared | Yes | No | No | No |
 
@@ -196,7 +196,14 @@ Description:
 | Thread deleted | Stop what runs in the thread's sessions on this machine and close them |
 
 Guidance:
-- The promise is that of the ACP runtime: the next turn works, not this one. No capability is declared, so a turn that lost its runner fails, and the command is submitted in a `once` step. An interrupted turn is never started again (`on_interrupt = "stop"`, the default). `continue` and `rerun` are planned, and so is the journal for aw, which waits for aw's journal component.
+- Without a journal, the promise is that of the ACP runtime: the next turn works, not this one. No capability is declared, so a turn that lost its runner fails, and the command is submitted in a `once` step. An interrupted turn is never started again (`on_interrupt = "stop"`, the default). `continue` and `rerun` are planned.
+- `journal = true` is for the agent aw, whose journal component asks a service before each model and tool call and gives it the result. The service itself is not built yet, so the runner refuses `journal = true` when it starts. What surrounds the service is there:
+  - Such a runtime declares Replay. A turn that lost its runner runs again: leftover commands are stopped first, and then a new command starts. Each start has its own number, in its step `awman/start/<n>`, its key for awman, its label `botcore/start` and the steps of what the agent said, `awman/<n>/<k>`. A step of the runner that an earlier run began is passed over, and the next number is used.
+  - Each command gets a new random token as the secret `AW_JOURNAL_TOKEN`, which awman keeps only in memory. The token is in no step, ref, event, log or error; if the agent prints it, the runner takes it out. The journal takes the token before awman gets the command, and refuses it when the command is over, the lease is lost or the turn ends. If awman is started again while the command waits, the token is lost and the turn fails with `secrets_lost`.
+  - The agent begins a new conversation for each command. What was said before comes from the journal, so the thread has no ref `awman.conversation`.
+  - It needs `command_secrets`, `workspace_snapshots` and `host_access` in awman's status. That is asked when the runner starts, and again when a thread is opened or gets a turn.
+  - aw takes the journal's address from its manifest, not from its environment. So the port is fixed, `journal_port`, and the operator writes it in both places.
+  - An interrupted turn always runs again, so `on_interrupt` is refused beside it. `effects` says what repeating a tool's call does, instead of what the tool declares.
 - A command is always submitted with a profile and in awman's automation mode. awman starts a plain prompt again after its own restart, and never one of these.
 - The agent's own conversation id and the last pushed commit are refs. No ref, path on the machine or awman id appears in an event or an error: a refusal by awman is passed on as its code alone, and the runner's log has the rest.
 - Events use the ACP runtime's types where they exist: `message`, `thinking`, `tool_call`. awman passes on summaries only, and `awman.start` says so. `awman.stop` says how the agent got its memory, `fresh` or `resumed`.
@@ -212,7 +219,7 @@ Guidance:
   - When a thread is opened, the runner tells awman which snapshot the thread's refs hold, and when it is deleted, that none is needed. Neither can fail a turn. After a good turn and at opening, awman removes the others in the background, one clean-up at a time, so a slow remote holds up no turn; the next snapshot waits until a clean-up whose request is with awman is over, because a clean-up that names none would remove it. If awman answers `worker_busy`, the runner asks again, for up to 5 minutes, and a delete is asked again by botcore. A clean-up that only waits to ask again gives way to a snapshot and to a newer clean-up.
   - A clone that was asked for with snapshots and comes back without them is closed, and the turn fails: that awman would start the thread from other files later. The runner then asks awman again what it can do.
   - awman never names a snapshot again that was released, and refuses a push to a branch that has moved on. A clone from a snapshot that the branch came after starts from the branch, with nothing merged; awman merges the two only if someone else pushed and the branch never came after the snapshot. A turn with nothing new to push counts as a push for this, a push on top by someone else takes nothing away, and after a push of awman's own the next snapshot is a new one whatever the files are. The stand-in does the same.
-  - `snapshot = "turn"` is the only mode until the journal is built. An awman without `workspace_snapshots` works as before, and `run` says so once.
+  - `snapshot = "call"` needs the journal and is its default. `snapshot = "turn"` beside a journal is refused unless `allow_older_files = true`, because a turn that runs again on another machine would have its stored calls and older files. Until the journal is built, snapshots are taken only at the end of a turn. An awman without `workspace_snapshots` works as before, and `run` says so once.
 - One runner works beside one daemon. It takes a lock beside the daemon's socket, at the socket's real place whatever link leads to it, and a second runner refuses to start. When a runner starts, it stops every command that still runs in a session of a botcore thread, before it takes work. It tells all of them to stop and then waits for all, so that many take no longer than one.
 - To stop a command, the runner waits 8 seconds for awman when it has lost the thread, and 20 seconds when it still holds it (a client cancelled the turn, or the turn failed), since awman gives an agent time to stop. If awman is away for all of that time, the runner goes on trying to cancel that one command in the background for up to an hour, so that it can't start when awman is back.
 - awman may be away for 30 seconds while a turn's thread is opened or repaired, as during a turn, so a restart of the daemon fails no waiting turn.
