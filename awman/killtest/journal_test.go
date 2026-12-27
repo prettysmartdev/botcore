@@ -189,6 +189,13 @@ func (s *snaps) goesOn(tn *turn) (unknown []string) {
 	s.wantDone(next)
 	told := s.ledger.lastAsked(next.prompt)
 	results := resultsIn(s.t, told)
+	if !done {
+		for id, text := range results {
+			if text == cutOff && strings.HasPrefix(id, tn.name+"-") {
+				unknown = append(unknown, id)
+			}
+		}
+	}
 	if done {
 		if before := s.ledger.lastAsked(tn.prompt); !strings.HasPrefix(told, before+"\n") {
 			s.t.Errorf("the next turn's conversation is\n%s\nand does not go on from\n%s", told, before)
@@ -377,27 +384,71 @@ func TestSnapshotsDontGrowWithCalls(t *testing.T) {
 	s.goesOn(tn)
 }
 
-// TestKillJournaledTurn kills one or two things at any moment.
+// mayFail are the ends that a journaled turn may have when something is killed.
+// It runs again as often as it has to, so there are few.
+var mayFail = []string{
+	"awman started the agent's command again by itself",
+}
+
+// TestKillJournaledTurn kills one or two things at any moment. Most of the first
+// kills come where they can cut a call off.
 func TestKillJournaledTurn(t *testing.T) {
+	const (
+		anywhere = "at any time"
+		inCall   = "in a call"
+		untold   = "before a call is stored" // that aw was told is taken
+	)
+	var mu sync.Mutex
+	all, cut := 0, 0
+	t.Cleanup(func() { t.Logf("%d of %d rounds had a call that was cut off", cut, all) })
 	rounds(t, 8, func(t *testing.T, r *rand.Rand) {
 		shape := pick(r, inTurns, atOnce)("one")
-		first := pick(r, runner, sandbox, botcore, awman, whole)
+		moment := pick(r, anywhere, inCall, inCall, untold)
+		victims := []string{runner, sandbox, awman, whole}
+		if moment != inCall {
+			victims = append(victims, botcore)
+		}
+		first := pick(r, victims...)
 		second := pick(r, "", runner, sandbox, botcore, awman)
 		wait, away, between, awayToo := upTo(r, 2*span), upTo(r, outage), upTo(r, span), upTo(r, outage/2)
 		slow := pick(r, false, true)
-		t.Logf("%s after %v, away for %v; then %q after %v, away for %v; slow snapshots: %v; %s", first, wait, away, second, between, awayToo, slow, shape.prompt)
+		calls, tools := shape.calls()
+		at := ""
+		for at == "" {
+			if i := r.IntN(len(calls)); tools[i] == "act" {
+				at = calls[i]
+			}
+		}
+		if moment != anywhere {
+			wait = upTo(r, 20*time.Millisecond) // as long as a call takes
+		}
+		t.Logf("%s %s (%s) after %v, away for %v; then %q after %v, away for %v; slow snapshots: %v; %s", first, moment, at, wait, away, second, between, awayToo, slow, shape.prompt)
 
 		s := newJournaled(t)
 		h := s.addHost()
-		if slow {
-			h.d.HoldSnapshots(true)
-			time.AfterFunc(wait, func() { h.d.HoldSnapshots(false) })
+		reached := make(chan struct{})
+		switch moment {
+		case anywhere:
+			close(reached)
+			if slow {
+				h.d.HoldSnapshots(true)
+				time.AfterFunc(wait, func() { h.d.HoldSnapshots(false) })
+			}
+		case inCall:
+			s.ledger.on("mark", "began "+at, func() { close(reached) })
+		case untold:
+			s.ledger.on("mark", "ran "+at, func() { h.d.HoldSnapshots(true) })
+			s.ledger.on("mark", "stored "+at, func() { close(reached) })
 		}
 		tn := s.submit(s.newThread(), shape)
+		s.recv("the moment", reached)
 		time.Sleep(wait)
 		back := s.killed(h, first, shape.prompt)
 		time.Sleep(away)
 		back()
+		if moment == untold {
+			h.d.HoldSnapshots(false)
+		}
 		if second != "" {
 			time.Sleep(between)
 			h = s.hosts[len(s.hosts)-1]
@@ -407,7 +458,16 @@ func TestKillJournaledTurn(t *testing.T) {
 		}
 		end := s.end(tn)
 		t.Logf("the turn is %s (%s)", end.Status, end.Error)
-		t.Logf("cut off: %q", s.goesOn(tn))
+		if end.Status != "done" && (end.Status != "failed" || !slices.ContainsFunc(mayFail, func(why string) bool { return strings.Contains(end.Error, why) })) {
+			t.Errorf("the turn may not end as %s (%s)", end.Status, end.Error)
+		}
+		unknown := s.goesOn(tn)
+		t.Logf("cut off: %q", unknown)
+		mu.Lock()
+		defer mu.Unlock()
+		if all++; len(unknown) > 0 {
+			cut++
+		}
 	})
 }
 
