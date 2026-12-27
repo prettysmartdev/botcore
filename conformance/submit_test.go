@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 )
@@ -147,13 +147,13 @@ func TestConformanceSubmitTriedAgain(t *testing.T) {
 		first := w.waitingIDs(th)[0]
 		other := make(chan string, 1) // the suite's own, which is one try
 		go func() {
-			res, err := w.api.Submit(w.ctx, connect.NewRequest(&botcorev1.SubmitRequest{ThreadId: th.id, Input: user("[]")}))
+			res, err := w.api.Submit(w.ctx, &botcorev1.SubmitRequest{ThreadId: th.id, Input: user("[]")})
 			if err != nil {
 				w.complain("the submit of the suite: %v", err)
 				other <- ""
 				return
 			}
-			other <- res.Msg.GetTurnId()
+			other <- res.GetTurnId()
 		}()
 		w.until("the second try to wait behind the other submit", func() bool {
 			ids := w.waitingIDs(th)
@@ -244,7 +244,7 @@ func TestConformanceSubmitAtTheStop(t *testing.T) {
 		answer, tried := c.submitting(th, "k"), c.submitting(once, "")
 		plain := make(chan error, 1) // once, and without the shorter limit of an SDK
 		go func() {
-			_, err := w.api.Submit(w.ctx, connect.NewRequest(&botcorev1.SubmitRequest{ThreadId: other.id, Input: user("[]")}))
+			_, err := w.api.Submit(w.ctx, &botcorev1.SubmitRequest{ThreadId: other.id, Input: user("[]")})
 			plain <- err
 		}()
 		w.until("the submits to wait", func() bool { return w.waiting(th) == 1 && w.waiting(other) == 1 && w.waiting(once) == 1 })

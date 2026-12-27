@@ -8,7 +8,7 @@ replace (
 )
 
 require (
-	connectrpc.com/connect v1.21.1
+	connectrpc.com/connect/v2 v2.2.0
 	github.com/prettysmartdev/botcore/proto v0.0.0
 	github.com/prettysmartdev/botcore/testkit v0.0.0
 	go.opentelemetry.io/proto/otlp v1.12.0
@@ -16,6 +16,7 @@ require (
 )
 
 require (
+	github.com/coder/websocket v1.8.15 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect

@@ -9,7 +9,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connectproto"
 
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/sdk/core"
@@ -60,12 +61,12 @@ func TestInsist(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				began := time.Now()
 				var last time.Time
-				call := func(context.Context, *connect.Request[int]) (*connect.Response[int], error) {
+				call := func(context.Context, *int) (*int, error) {
 					last = time.Now()
 					if err := tc.answer(time.Since(began)); err != nil {
 						return nil, asConnect(t, err)
 					}
-					return connect.NewResponse(new(int)), nil
+					return new(int), nil
 				}
 				_, sent, err := insist(t.Context(), insisting(slog.DiscardHandler), "Call", call, new(int))
 				if !errors.Is(err, tc.want) || (tc.want == nil) != (err == nil) {
@@ -85,9 +86,9 @@ func TestInsist(t *testing.T) {
 			stopping := errors.New("stopping")
 			ctx, cancel := context.WithCancelCause(t.Context())
 			time.AfterFunc(time.Hour, func() { cancel(stopping) })
-			_, _, err := insist(ctx, insisting(slog.DiscardHandler), "Call", func(ctx context.Context, _ *connect.Request[int]) (*connect.Response[int], error) {
+			_, _, err := insist(ctx, insisting(slog.DiscardHandler), "Call", func(ctx context.Context, _ *int) (*int, error) {
 				<-ctx.Done() // a connection that swallows everything
-				return nil, connect.NewError(connect.CodeDeadlineExceeded, ctx.Err())
+				return nil, connect.NewError(connect.CodeDeadlineExceeded, ctx.Err().Error())
 			}, new(int))
 			if !errors.Is(err, stopping) {
 				t.Errorf("got %v; want the reason", err)
@@ -122,11 +123,11 @@ func TestInsistWarns(t *testing.T) {
 						t.Errorf("logged %v %s %v", r.Level, r.Message, fields)
 					}
 				})
-				_, _, err := insist(t.Context(), insisting(log), "Call", func(context.Context, *connect.Request[int]) (*connect.Response[int], error) {
+				_, _, err := insist(t.Context(), insisting(log), "Call", func(context.Context, *int) (*int, error) {
 					if time.Since(began) < tc.outage {
-						return nil, connect.NewError(connect.CodeUnavailable, errors.New("gone"))
+						return nil, connect.NewError(connect.CodeUnavailable, "gone")
 					}
-					return connect.NewResponse(new(int)), nil
+					return new(int), nil
 				}, new(int))
 				if err != nil {
 					t.Error(err)
@@ -157,13 +158,12 @@ func asConnect(t *testing.T, err error) error {
 		core.ErrInternal:    botcorev1.ErrorCode_ERROR_CODE_INTERNAL,
 	}[err]
 	if !ok {
-		return connect.NewError(connect.CodeUnavailable, err)
+		return connect.NewError(connect.CodeUnavailable, err.Error()).WithCause(err)
 	}
-	ce := connect.NewError(connect.CodeUnknown, err)
-	d, bad := connect.NewErrorDetail(&botcorev1.ErrorDetail{Code: code})
+	ce := connect.NewError(connect.CodeUnknown, err.Error()).WithCause(err)
+	d, bad := connectproto.NewErrorDetail(&botcorev1.ErrorDetail{Code: code})
 	if bad != nil {
 		t.Fatal(bad)
 	}
-	ce.AddDetail(d)
-	return ce
+	return ce.WithDetail(d)
 }

@@ -17,7 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
@@ -294,43 +295,53 @@ func TestLastCallsAreAnnounced(t *testing.T) {
 	}
 }
 
+// dial makes calls with the token and the protocol version.
+func dial(hc *http.Client, url string) *connect.Client {
+	return connect.NewClient(connecthttp.NewTransport(hc, url), func(next connect.ClientFunc) connect.ClientFunc {
+		return func(ctx context.Context, spec connect.Spec) (connect.ClientStream, error) {
+			info, _ := connect.CallInfoForClientContext(ctx)
+			info.RequestHeader().Set("Authorization", "Bearer "+testToken)
+			info.RequestHeader().Set(rpc.VersionHeader, command.ProtocolVersion)
+			return next(ctx, spec)
+		}
+	})
+}
+
 func TestStreamsEnd(t *testing.T) {
 	ways(t, func(t *testing.T, listen bool) {
 		r := newRig(t, listen, command.AppOptions{}, nil)
 		r.free()
-		header := func(h http.Header) {
-			h.Set("Authorization", "Bearer "+testToken)
-			h.Set(rpc.VersionHeader, command.ProtocolVersion)
-		}
-		hello := connect.NewRequest(&botcorev1.WorkRequest{RunnerId: "r", MaxTurns: 1, Runtimes: []*botcorev1.RuntimeInfo{{Name: "rt"}}})
-		header(hello.Header())
-		work, err := botcorev1connect.NewRuntimeServiceClient(http.DefaultClient, r.url).Work(t.Context(), hello)
+		hello := &botcorev1.WorkRequest{RunnerId: "r", MaxTurns: 1, Runtimes: []*botcorev1.RuntimeInfo{{Name: "rt"}}}
+		work, err := botcorev1connect.NewRuntimeServiceClient(dial(http.DefaultClient, r.url)).Work(t.Context(), hello)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer work.Close()
-		follow := connect.NewRequest(&botcorev1.SubscribeRequest{Selector: &botcorev1.Selector{
-			Rule: &botcorev1.Selector_Under{Under: &botcorev1.ScopePath{Tiers: []string{"acme"}}}}})
-		header(follow.Header())
-		events, err := botcorev1connect.NewClientServiceClient(http.DefaultClient, r.url).Subscribe(t.Context(), follow)
+		follow := &botcorev1.SubscribeRequest{Selector: &botcorev1.Selector{
+			Rule: &botcorev1.Selector_Under{Under: &botcorev1.ScopePath{Tiers: []string{"acme"}}}}}
+		events, err := botcorev1connect.NewClientServiceClient(dial(http.DefaultClient, r.url)).Subscribe(t.Context(), follow)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer events.Close()
-		if !work.Receive() || !events.Receive() {
-			t.Fatalf("the streams don't begin: %v, %v", work.Err(), events.Err())
+		_, werr := work.Receive()
+		_, eerr := events.Receive()
+		if werr != nil || eerr != nil {
+			t.Fatalf("the streams don't begin: %v, %v", werr, eerr)
 		}
 		r.stop()
 		if err := r.result(); err != nil {
 			t.Error(err)
 		}
-		for work.Receive() {
+		for werr == nil {
+			_, werr = work.Receive()
 		}
-		for events.Receive() {
+		for eerr == nil {
+			_, eerr = events.Receive()
 		}
 		// It is what the SDKs connect again after.
-		if connect.CodeOf(work.Err()) != connect.CodeUnavailable || connect.CodeOf(events.Err()) != connect.CodeUnavailable {
-			t.Errorf("the streams ended with %v and %v; want both unavailable", work.Err(), events.Err())
+		if connect.CodeOf(werr) != connect.CodeUnavailable || connect.CodeOf(eerr) != connect.CodeUnavailable {
+			t.Errorf("the streams ended with %v and %v; want both unavailable", werr, eerr)
 		}
 		if strings.Contains(r.out.String(), "cut off") {
 			t.Error("the log says that calls were cut off")
@@ -344,34 +355,29 @@ func TestStopGivesOffersBack(t *testing.T) {
 	ways(t, func(t *testing.T, listen bool) {
 		r := newRig(t, listen, command.AppOptions{}, nil)
 		r.free()
-		header := func(h http.Header) {
-			h.Set("Authorization", "Bearer "+testToken)
-			h.Set(rpc.VersionHeader, command.ProtocolVersion)
-		}
-		hello := connect.NewRequest(&botcorev1.WorkRequest{RunnerId: "r", MaxTurns: 1, Runtimes: []*botcorev1.RuntimeInfo{{Name: "rt"}}})
-		header(hello.Header())
-		work, err := botcorev1connect.NewRuntimeServiceClient(http.DefaultClient, r.url).Work(t.Context(), hello)
+		hello := &botcorev1.WorkRequest{RunnerId: "r", MaxTurns: 1, Runtimes: []*botcorev1.RuntimeInfo{{Name: "rt"}}}
+		work, err := botcorev1connect.NewRuntimeServiceClient(dial(http.DefaultClient, r.url)).Work(t.Context(), hello)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer work.Close()
-		client := botcorev1connect.NewClientServiceClient(http.DefaultClient, r.url)
-		create := connect.NewRequest(&botcorev1.CreateThreadRequest{Scope: []string{"acme"}, Agent: &botcorev1.CreateThreadRequest_Runtime{Runtime: "rt"}})
-		header(create.Header())
+		client := botcorev1connect.NewClientServiceClient(dial(http.DefaultClient, r.url))
+		create := &botcorev1.CreateThreadRequest{Scope: []string{"acme"}, Agent: &botcorev1.CreateThreadRequest_Runtime{Runtime: "rt"}}
 		made, err := client.CreateThread(t.Context(), create)
 		if err != nil {
 			t.Fatal(err)
 		}
-		thread := made.Msg.GetThreadId()
-		submit := connect.NewRequest(&botcorev1.SubmitRequest{ThreadId: thread, Input: []*botcorev1.Message{{Role: "user", Text: "hi"}}})
-		header(submit.Header())
+		thread := made.GetThreadId()
+		submit := &botcorev1.SubmitRequest{ThreadId: thread, Input: []*botcorev1.Message{{Role: "user", Text: "hi"}}}
 		if _, err := client.Submit(t.Context(), submit); err != nil {
 			t.Fatal(err)
 		}
-		for work.Receive() && work.Msg().GetOffer() == nil {
+		var got *botcorev1.WorkResponse
+		for err = nil; err == nil && got.GetOffer() == nil; {
+			got, err = work.Receive()
 		}
-		if work.Msg().GetOffer().GetLease().GetThreadId() != thread {
-			t.Fatalf("no offer came: %v", work.Err())
+		if got.GetOffer().GetLease().GetThreadId() != thread {
+			t.Fatalf("no offer came: %v", err)
 		}
 		r.stop()
 		if err := r.result(); err != nil {
@@ -592,10 +598,8 @@ func TestWaitingSubmitsEndAtTheStop(t *testing.T) {
 				return err
 			}
 			go func() {
-				req := connect.NewRequest(&botcorev1.SubmitRequest{ThreadId: th, Input: []*botcorev1.Message{{Role: "user", Text: "hi"}}, Key: "k"})
-				req.Header().Set("Authorization", "Bearer "+testToken)
-				req.Header().Set(rpc.VersionHeader, command.ProtocolVersion)
-				_, err := botcorev1connect.NewClientServiceClient(http.DefaultClient, r.url).Submit(t.Context(), req)
+				req := &botcorev1.SubmitRequest{ThreadId: th, Input: []*botcorev1.Message{{Role: "user", Text: "hi"}}, Key: "k"}
+				_, err := botcorev1connect.NewClientServiceClient(dial(http.DefaultClient, r.url)).Submit(t.Context(), req)
 				answer <- err
 			}()
 			waiting := func(n int) bool {
@@ -663,23 +667,24 @@ func TestOfferThatCantBeTakenBack(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			req := connect.NewRequest(&botcorev1.WorkRequest{RunnerId: "r1", MaxTurns: 2, Runtimes: []*botcorev1.RuntimeInfo{{Name: "rt", Version: "v"}}})
-			req.Header().Set("Authorization", "Bearer "+testToken)
-			req.Header().Set(rpc.VersionHeader, command.ProtocolVersion)
+			req := &botcorev1.WorkRequest{RunnerId: "r1", MaxTurns: 2, Runtimes: []*botcorev1.RuntimeInfo{{Name: "rt", Version: "v"}}}
 			working, leave := context.WithCancel(t.Context())
 			defer leave()
-			stream, err := botcorev1connect.NewRuntimeServiceClient(http.DefaultClient, r.url).Work(working, req)
+			stream, err := botcorev1connect.NewRuntimeServiceClient(dial(http.DefaultClient, r.url)).Work(working, req)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if _, e := c.Submit(ctx, command.Local(), thread, []model.Message{{Role: "user", Text: "hi"}}, "", model.SubmitQueue); e != nil {
 				t.Fatal(e)
 			}
-			for stream.Receive() && stream.Msg().GetOffer() == nil {
+			var offer *botcorev1.TurnOffer
+			for err == nil && offer == nil {
+				var m *botcorev1.WorkResponse
+				m, err = stream.Receive()
+				offer = m.GetOffer()
 			}
-			offer := stream.Msg().GetOffer()
 			if offer == nil {
-				t.Fatalf("the stream ended without an offer: %v", stream.Err())
+				t.Fatalf("the stream ended without an offer: %v", err)
 			}
 			unlock := r.locked(thread)
 			if when == "the stream ends before the stop" {

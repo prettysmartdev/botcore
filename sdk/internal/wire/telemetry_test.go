@@ -8,7 +8,6 @@ import (
 	"go/token"
 	"io/fs"
 	"maps"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -22,7 +21,6 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
-	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
 	"github.com/prettysmartdev/botcore/sdk/core"
 	"github.com/prettysmartdev/botcore/sdk/internal/wire"
 	"github.com/prettysmartdev/botcore/sdk/internal/wire/wiretest"
@@ -45,10 +43,7 @@ func TestSpansOfASubscription(t *testing.T) {
 		func(func(string, int64)) error { return refuse(t, botcorev1.ErrorCode_ERROR_CODE_BUSY) },
 		func(send func(string, int64)) error { send("1.2", 2); <-t.Context().Done(); return nil },
 	}}
-	_, h := botcorev1connect.NewClientServiceHandler(f)
-	srv := httptest.NewServer(h)
-	t.Cleanup(srv.Close)
-	c := wire.New(wire.Options{URL: srv.URL, TracerProvider: tel, MeterProvider: tel.Meters()})
+	c := wire.New(wire.Options{URL: listen(t, f), TracerProvider: tel, MeterProvider: tel.Meters()})
 	err := c.Subscribe(t.Context(), wire.Subscribe{Selector: wire.Selector{Thread: wiretest.ThreadID(1)}}, func(u wire.Update) bool {
 		if open() != 0 {
 			t.Error("a span is open while the stream is")

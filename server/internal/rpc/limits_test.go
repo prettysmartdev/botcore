@@ -16,7 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
 	"github.com/prettysmartdev/botcore/server/internal/command"
@@ -91,19 +92,18 @@ func TestAnswerWithoutTheBody(t *testing.T) {
 // However a request is sent, no more than the limit is read or unpacked.
 func TestRequestLimit(t *testing.T) {
 	s := newServer(t, config.Config{Limits: config.Limits{Request: 10000}}, command.AppOptions{})
-	create := func(runtime string, o ...connect.ClientOption) error {
-		o = append(o, with(http.Header{"Authorization": {"Bearer " + token}}))
-		_, err := botcorev1connect.NewClientServiceClient(http.DefaultClient, s.url, o...).CreateThread(t.Context(),
-			connect.NewRequest(&botcorev1.CreateThreadRequest{Scope: []string{"a"}, Agent: &botcorev1.CreateThreadRequest_Runtime{Runtime: runtime}}))
+	create := func(runtime string, o ...connecthttp.Option) error {
+		_, err := botcorev1connect.NewClientServiceClient(connect.NewClient(connecthttp.NewTransport(http.DefaultClient, s.url, o...), with(http.Header{"Authorization": {"Bearer " + token}}))).CreateThread(t.Context(),
+			&botcorev1.CreateThreadRequest{Scope: []string{"a"}, Agent: &botcorev1.CreateThreadRequest_Runtime{Runtime: runtime}})
 		return err
 	}
 	big := strings.Repeat("x", 10001)
-	for name, o := range map[string]connect.ClientOption{"connect": connect.WithClientOptions(), "gzip": connect.WithSendGzip(),
-		"grpc-web": connect.WithGRPCWeb(), "grpc-web and gzip": connect.WithClientOptions(connect.WithGRPCWeb(), connect.WithSendGzip())} {
-		if err := create("fits", o); err != nil {
+	for name, o := range map[string][]connecthttp.Option{"connect": nil, "gzip": {connecthttp.WithSendGzip()},
+		"grpc-web": {connecthttp.WithGRPCWeb()}, "grpc-web and gzip": {connecthttp.WithGRPCWeb(), connecthttp.WithSendGzip()}} {
+		if err := create("fits", o...); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
-		err := create(big, o)
+		err := create(big, o...)
 		if err == nil || errorCode(t, err) != botcorev1.ErrorCode_ERROR_CODE_INVALID || !strings.Contains(err.Error(), "more than 10000 bytes") {
 			t.Errorf("%s with a big body: %v", name, err)
 		}
@@ -254,9 +254,9 @@ func TestFieldLimitsOverTheWire(t *testing.T) {
 			t.Errorf("got %v; want an invalid error about %s", err, field)
 		}
 	}
-	_, err := s.client.CreateThread(t.Context(), connect.NewRequest(&botcorev1.CreateThreadRequest{Scope: []string{"a", "b", "c"}}))
+	_, err := s.client.CreateThread(t.Context(), &botcorev1.CreateThreadRequest{Scope: []string{"a", "b", "c"}})
 	refused(err, "scope")
-	_, err = s.runtime.CommitStep(t.Context(), connect.NewRequest(&botcorev1.CommitStepRequest{Events: []*botcorev1.NewEvent{{Data: make([]byte, 11)}}}))
+	_, err = s.runtime.CommitStep(t.Context(), &botcorev1.CommitStepRequest{Events: []*botcorev1.NewEvent{{Data: make([]byte, 11)}}})
 	refused(err, "events[0].data")
 	_, failure := s.subscribe(t.Context(), t, &botcorev1.SubscribeRequest{Selector: under("a", "b", "c")})
 	refused(failure(), "selector.under.tiers")
@@ -272,7 +272,7 @@ func TestRequestTime(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := newServer(t, config.Config{Limits: config.Limits{RequestTime: time.Second}}, command.AppOptions{})
 			s.http = hc
-			s.client = botcorev1connect.NewClientServiceClient(hc, s.url, with(http.Header{"Authorization": {"Bearer " + token}}))
+			s.client = botcorev1connect.NewClientServiceClient(dial(hc, s.url, with(http.Header{"Authorization": {"Bearer " + token}})))
 			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 			defer cancel()
 			in, _ := s.subscribe(ctx, t, &botcorev1.SubscribeRequest{Selector: under("acme")})

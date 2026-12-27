@@ -4,7 +4,6 @@ import (
 	"context"
 	"strconv"
 
-	"connectrpc.com/connect"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
@@ -55,11 +54,10 @@ var statuses = map[string]botcorev1.ThreadStatus{
 	"new": 99, // one that the SDK doesn't know
 }
 
-func (s clientService) ListThreads(_ context.Context, req *connect.Request[botcorev1.ListThreadsRequest]) (*connect.Response[botcorev1.ListThreadsResponse], error) {
+func (s clientService) ListThreads(_ context.Context, m *botcorev1.ListThreadsRequest) (*botcorev1.ListThreadsResponse, error) {
 	if err := s.enter("ListThreads"); err != nil {
 		return nil, toError(err)
 	}
-	m := req.Msg
 	q := wire.ThreadQuery{Runtime: m.GetRuntime(), IDPrefix: m.GetIdPrefix(), Limit: int(m.GetLimit()), Page: m.GetPageToken()}
 	if m.GetUnder() != nil {
 		q.Under = append(core.Scope{}, m.GetUnder().GetTiers()...)
@@ -84,16 +82,16 @@ func (s clientService) ListThreads(_ context.Context, req *connect.Request[botco
 			Status: statuses[t.Status], UnfinishedTurns: int32(t.UnfinishedTurns), RuntimeVersion: t.RuntimeVersion, QuestionOpen: t.QuestionOpen,
 			RunnerId: t.Runner, LeaseExpired: t.LeaseExpired, CreatedAt: timestamppb.New(t.Created), ActiveAt: timestamppb.New(t.Active)})
 	}
-	return connect.NewResponse(out), nil
+	return out, nil
 }
 
-func (s clientService) ListRunners(_ context.Context, req *connect.Request[botcorev1.ListRunnersRequest]) (*connect.Response[botcorev1.ListRunnersResponse], error) {
+func (s clientService) ListRunners(_ context.Context, req *botcorev1.ListRunnersRequest) (*botcorev1.ListRunnersResponse, error) {
 	if err := s.enter("ListRunners"); err != nil {
 		return nil, toError(err)
 	}
 	var all []wire.ConnectedRunner
 	s.record(func() { all = s.lists.runners })
-	some, next, err := page(all, req.Msg.GetPageToken(), req.Msg.GetLimit())
+	some, next, err := page(all, req.GetPageToken(), req.GetLimit())
 	if err != nil {
 		return nil, toError(err)
 	}
@@ -107,5 +105,5 @@ func (s clientService) ListRunners(_ context.Context, req *connect.Request[botco
 		}
 		out.Runners = append(out.Runners, runner)
 	}
-	return connect.NewResponse(out), nil
+	return out, nil
 }

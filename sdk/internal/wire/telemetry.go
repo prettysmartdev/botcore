@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
 
+	"connectrpc.com/connect/v2"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -566,13 +566,16 @@ func (s Span) fail(err error) {
 const maxTraceState = 512
 
 // setTrace puts the span in ctx on a request, if there is one.
-func setTrace(ctx context.Context, to http.Header) {
+func setTrace(ctx context.Context, to *connect.Header) {
 	sc := spanContext(ctx)
 	if !sc.IsValid() {
 		return
 	}
-	propagation.TraceContext{}.Inject(trace.ContextWithSpanContext(context.Background(), sc), propagation.HeaderCarrier(to))
-	if len(to.Get("Tracestate")) > maxTraceState {
-		to.Del("Tracestate")
+	carrier := propagation.MapCarrier{}
+	propagation.TraceContext{}.Inject(trace.ContextWithSpanContext(context.Background(), sc), carrier)
+	for k, v := range carrier {
+		if k != "tracestate" || len(v) <= maxTraceState {
+			to.Set(k, v)
+		}
 	}
 }

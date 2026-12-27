@@ -3,18 +3,18 @@ package rpc
 import (
 	"context"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
+	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
 	"github.com/prettysmartdev/botcore/server/internal/command"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
 
-func (s *clientServer) Subscribe(ctx context.Context, req *connect.Request[botcorev1.SubscribeRequest], stream *connect.ServerStream[botcorev1.SubscribeResponse]) error {
+func (s *clientServer) Subscribe(ctx context.Context, m *botcorev1.SubscribeRequest, stream botcorev1connect.ClientServiceSubscribeServerStream) error {
 	id := caller(ctx)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(s.stopping, cancel)()
-	m := req.Msg
 	from := command.SubscribeFrom{Cursor: m.GetCursor(), Beginning: m.GetStart() == botcorev1.SubscribeStart_SUBSCRIBE_START_BEGINNING}
 	sink := &eventStream{stream: stream}
 	cerr := s.cmds.Subscribe(ctx, id, selectorIn(m.GetSelector(), 0), from, sink)
@@ -22,7 +22,7 @@ func (s *clientServer) Subscribe(ctx context.Context, req *connect.Request[botco
 	case s.stopping.Err() != nil:
 		return errStopping()
 	case ctx.Err() != nil: // the reader left
-		return connect.NewError(connect.CodeUnavailable, ctx.Err())
+		return connect.NewError(connect.CodeUnavailable, ctx.Err().Error())
 	case sink.err != nil:
 		return sink.err
 	}
@@ -54,7 +54,7 @@ func selectorIn(m *botcorev1.Selector, depth int) model.Selector {
 
 // eventStream is a subscriber's stream as a command.EventSink.
 type eventStream struct {
-	stream *connect.ServerStream[botcorev1.SubscribeResponse]
+	stream botcorev1connect.ClientServiceSubscribeServerStream
 	err    error // why it can't be written to
 }
 

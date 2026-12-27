@@ -5,12 +5,15 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
 
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
@@ -59,7 +62,10 @@ func TestPathsOfTheURL(t *testing.T) {
 	}
 	// A user in the URL is no login at botcore. The token is.
 	var auth string
-	at = raw(t, func(w http.ResponseWriter, r *http.Request) { auth = r.Header.Get("Authorization"); http.NotFound(w, r) })
+	at = raw(t, func(w http.ResponseWriter, r *http.Request) {
+		auth = r.Header.Get("Authorization")
+		http.NotFound(w, r)
+	})
 	_, _ = wire.New(wire.Options{URL: strings.Replace(at, "//", "//user:pass@", 1), Token: "secret"}).GetBot(t.Context(), "b", 0)
 	if auth != "Bearer secret" {
 		t.Errorf("with a user in the URL the call has %q", auth)
@@ -150,5 +156,47 @@ func TestAnswersOfOthers(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// An app can use connect too, and make its calls to botcore with a context in which
+// connect notes what the app's own calls send and get. None of ours belongs in
+// there: not the token, and not from many calls at once.
+func TestContextOfTheApp(t *testing.T) {
+	s := wiretest.New(t, wiretest.Hooks{})
+	c := dial(s)
+	ctx, info := connect.NewClientContext(t.Context())
+	info.RequestHeader().Set("X-App", "own")
+	var calls sync.WaitGroup
+	for range 8 {
+		calls.Go(func() {
+			if _, err := c.CreateThread(ctx, wire.NewThread{Runtime: "rt"}); err != nil {
+				t.Error(err)
+			}
+			if _, _, err := c.ListEvents(ctx, "th", 0, 0); err != nil {
+				t.Error(err)
+			}
+			if err := c.Held(wire.Lease{Thread: "th", Epoch: 1, RunnerID: "r"}, time.Minute).CommitStep(ctx, wire.Commit{Turn: "turn", Key: "k"}, true); err != nil {
+				t.Error(err)
+			}
+			working, leave := context.WithCancel(ctx)
+			defer leave()
+			if err := c.Work(working, wire.Hello{RunnerID: "r"}, wire.Notices{Opened: leave}); !errors.Is(err, context.Canceled) {
+				t.Error(err)
+			}
+		})
+	}
+	f := &feeds{script: []func(func(string, int64)) error{func(send func(string, int64)) error { send("1.1", 1); return nil }}}
+	if err := serveFeeds(t, f).Subscribe(ctx, wire.Subscribe{}, func(wire.Update) bool { return false }); err != nil {
+		t.Error(err)
+	}
+	calls.Wait()
+	if h := info.RequestHeader(); h.Len() != 1 || h.Get("X-App") != "own" || info.Spec.Procedure != "" || info.ResponseHeader().Len() != 0 {
+		t.Errorf("the app's context has %v and %v of %s", maps.Collect(h.All()), maps.Collect(info.ResponseHeader().All()), info.Spec.Procedure)
+	}
+	for _, h := range s.Headers() {
+		if h.Get("X-App") != "" {
+			t.Fatal("a header of the app's went to botcore")
+		}
 	}
 }

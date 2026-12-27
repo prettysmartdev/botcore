@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/command"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
+	"github.com/prettysmartdev/botcore/server/internal/rpc"
 )
 
 // The tests in this file say what a caller gets over HTTP, whatever library
@@ -59,6 +61,34 @@ func TestUnknownProcedures(t *testing.T) {
 	}
 	if status, answer := s.post(t, token, "/botcore.v1.OtherService/Nope", "application/json", strings.NewReader("{}"), 2); status != http.StatusNotFound {
 		t.Errorf("an unknown service: %d %q", status, answer)
+	}
+}
+
+// A procedure takes a POST and nothing else, also not a WebSocket.
+func TestOnlyPOST(t *testing.T) {
+	s := newServer(t, config.Config{}, command.AppOptions{})
+	websocket := http.Header{"Connection": {"keep-alive, Upgrade"}, "Upgrade": {"websocket"},
+		"Sec-Websocket-Version": {"13"}, "Sec-Websocket-Key": {"dGhlIHNhbXBsZSBub25jZQ=="}}
+	for _, path := range []string{botcorev1connect.ClientServiceCreateThreadProcedure, botcorev1connect.ClientServiceSubscribeProcedure, botcorev1connect.RuntimeServiceWorkProcedure} {
+		for name, header := range map[string]http.Header{"a GET": {}, "a WebSocket": websocket} {
+			for bearer, want := range map[string]int{token: http.StatusMethodNotAllowed, "wrong": http.StatusUnauthorized} {
+				req, err := http.NewRequestWithContext(t.Context(), "GET", s.url+path, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header = header.Clone()
+				req.Header.Set("Authorization", "Bearer "+bearer)
+				req.Header.Set("Botcore-Protocol-Version", command.ProtocolVersion)
+				res, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = res.Body.Close()
+				if res.StatusCode != want || want == http.StatusMethodNotAllowed && res.Header.Get("Allow") != "POST" {
+					t.Errorf("%s for %s: %d %v, want %d", name, path, res.StatusCode, res.Header, want)
+				}
+			}
+		}
 	}
 }
 
@@ -172,5 +202,24 @@ func TestWhichTokenToSend(t *testing.T) {
 	}
 	if end.Error.Code != "unauthenticated" || end.Error.Message != "the token was revoked" || end.Metadata.Get("WWW-Authenticate") != "Bearer" {
 		t.Errorf("a stream whose token was revoked ended with %s", last)
+	}
+}
+
+// The doctor calls the URL as it is written, also below a path with an escaped slash.
+func TestProbeUsesTheWholeURL(t *testing.T) {
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.RequestURI)
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	for path, want := range map[string]string{"": "", "/": "", "/a%2Fb//": "/a%2Fb"} {
+		got = nil
+		if p := rpc.Probe(t.Context(), srv.URL+path, token); p.Other == nil {
+			t.Fatal("a server without botcore passes for one")
+		}
+		if want += botcorev1connect.ClientServiceListEventsProcedure; len(got) != 1 || got[0] != want {
+			t.Errorf("with the path %q it called %q, want %s", path, got, want)
+		}
 	}
 }

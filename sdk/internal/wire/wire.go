@@ -10,7 +10,7 @@ import (
 	"net/http"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
@@ -88,13 +88,12 @@ func New(o Options) *Conn {
 	if o.Grant != nil {
 		h.grant = o.Grant.String() // never empty
 	}
-	auth := connect.WithInterceptors(h)
-	through := transport{o.HTTPClient}
+	calls := connect.NewClient(transport(o.HTTPClient, o.URL), h.intercept)
 	return &Conn{
 		o:       o,
 		err:     CheckURL(o.URL),
-		runtime: botcorev1connect.NewRuntimeServiceClient(through, o.URL, auth),
-		client:  botcorev1connect.NewClientServiceClient(through, o.URL, auth),
+		runtime: botcorev1connect.NewRuntimeServiceClient(calls),
+		client:  botcorev1connect.NewClientServiceClient(calls),
 	}
 }
 
@@ -121,47 +120,42 @@ func defaultHTTPClient() *http.Client {
 // are any, on every request.
 type headers struct{ token, grant string }
 
-func (h headers) set(ctx context.Context, to http.Header) {
-	to.Set("Authorization", "Bearer "+h.token)
-	to.Set(VersionHeader, ProtocolVersion)
-	if h.grant != "" {
-		to.Set(GrantHeader, h.grant)
-	}
-	setTrace(ctx, to)
-}
-
-func (h headers) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
-	return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
-		h.set(ctx, req.Header())
-		return next(ctx, req)
-	}
-}
-
-func (h headers) WrapStreamingClient(next connect.StreamingClientFunc) connect.StreamingClientFunc {
-	return func(ctx context.Context, spec connect.Spec) connect.StreamingClientConn {
-		conn := next(ctx, spec)
-		h.set(ctx, conn.RequestHeader())
-		return conn
+func (h headers) intercept(next connect.ClientFunc) connect.ClientFunc {
+	return func(ctx context.Context, spec connect.Spec) (connect.ClientStream, error) {
+		if info, ok := connect.CallInfoForClientContext(ctx); ok { // connect sees to that
+			to := info.RequestHeader()
+			to.Set("Authorization", "Bearer "+h.token)
+			to.Set(VersionHeader, ProtocolVersion)
+			if h.grant != "" {
+				to.Set(GrantHeader, h.grant)
+			}
+			setTrace(ctx, to)
+		}
+		return next(ctx, spec)
 	}
 }
 
-func (h headers) WrapStreamingHandler(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
-	return next
+// ownCall returns the context for one call. connect notes in the context what it
+// sends and gets. If the app has such a note in its own context, it would get the
+// token, and calls at the same time would share it.
+func ownCall(ctx context.Context) context.Context {
+	ctx, _ = connect.NewClientContext(ctx)
+	return ctx
 }
 
 // unary is the shape of every generated unary call.
-type unary[Req, Res any] func(context.Context, *connect.Request[Req]) (*connect.Response[Res], error)
+type unary[Req, Res any] func(context.Context, *Req) (*Res, error)
 
 // once makes a call that isn't safe to repeat.
 func once[Req, Res any](ctx context.Context, c *Conn, call unary[Req, Res], req *Req) (*Res, error) {
 	if c.err != nil {
 		return nil, c.err
 	}
-	res, err := call(ctx, connect.NewRequest(req))
+	res, err := call(ownCall(ctx), req)
 	if err != nil {
 		return nil, fromConnect(ctx, err)
 	}
-	return res.Msg, nil
+	return res, nil
 }
 
 // repeat makes a call that is safe to repeat. It tries again after transport
@@ -174,10 +168,10 @@ func repeat[Req, Res any](ctx context.Context, c *Conn, limit time.Duration, cal
 	deadline := time.Now().Add(limit)
 	for try := 0; ; try++ {
 		attempt, cancel := context.WithTimeout(ctx, min(attemptTimeout, max(limit/2, minBackoff)))
-		res, err := call(attempt, connect.NewRequest(req))
+		res, err := call(ownCall(attempt), req)
 		cancel()
 		if err == nil {
-			return res.Msg, nil
+			return res, nil
 		}
 		// Judged by the caller's ctx: the end of one attempt is a reason to
 		// try again, and the end of ctx isn't.
@@ -219,10 +213,10 @@ func insist[Req, Res any](ctx context.Context, h *Held, name string, call unary[
 	for try := 0; ; try++ {
 		sent := time.Now()
 		attempt, cancel := context.WithTimeout(ctx, min(attemptTimeout, max(h.limit/2, minBackoff)))
-		res, err := call(attempt, connect.NewRequest(req))
+		res, err := call(ownCall(attempt), req)
 		cancel()
 		if err == nil {
-			return res.Msg, sent, nil
+			return res, sent, nil
 		}
 		err = fromConnect(ctx, err)
 		switch {

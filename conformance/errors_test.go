@@ -1,11 +1,11 @@
 package conformance
 
 import (
-	"errors"
 	"strings"
 	"testing"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connectproto"
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 )
 
@@ -13,13 +13,12 @@ const secret = "a message for the app's developers"
 
 // coded is an error of botcore as it travels.
 func coded(c connect.Code, code botcorev1.ErrorCode) error {
-	err := connect.NewError(c, errors.New(secret))
-	detail, bad := connect.NewErrorDetail(&botcorev1.ErrorDetail{Code: code, Message: secret, Fix: secret})
+	err := connect.NewError(c, secret)
+	detail, bad := connectproto.NewErrorDetail(&botcorev1.ErrorDetail{Code: code, Message: secret, Fix: secret})
 	if bad != nil {
 		panic(bad)
 	}
-	err.AddDetail(detail)
-	return err
+	return err.WithDetail(detail)
 }
 
 // Every SDK has every code of botcore, says of the same errors that trying again
@@ -49,7 +48,7 @@ func TestConformanceErrorCodes(t *testing.T) {
 		// botcore was reached, and its database was not.
 		{"unavailable", coded(connect.CodeUnavailable, botcorev1.ErrorCode_ERROR_CODE_UNAVAILABLE), failure{Code: "unavailable", Retryable: true}, "503 unavailable", "the service is not available right now; try again later"},
 		// Something on the way says so, such as a proxy.
-		{"unreachable", connect.NewError(connect.CodeUnavailable, errors.New(secret)), failure{Retryable: true, Unreachable: true}, "503 unavailable", "the service is not available right now; try again later"},
+		{"unreachable", connect.NewError(connect.CodeUnavailable, secret), failure{Retryable: true, Unreachable: true}, "503 unavailable", "the service is not available right now; try again later"},
 	}
 	eachClient(t, func(t *testing.T, s sdk) {
 		w := d.world(t)

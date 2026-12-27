@@ -4,7 +4,8 @@ import (
 	"errors"
 	"testing"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connectproto"
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/server/internal/command"
 )
@@ -30,7 +31,7 @@ func TestErrorCodes(t *testing.T) {
 			t.Errorf("code %d: got %v without one detail", code, ce)
 			continue
 		}
-		v, err := ce.Details()[0].Value()
+		v, err := connectproto.UnmarshalErrorDetail(ce.Details()[0])
 		detail, ok := v.(*botcorev1.ErrorDetail)
 		if err != nil || !ok || detail.GetCode() != want || detail.GetMessage() != "m" || detail.GetFix() != "f" {
 			t.Errorf("code %d: got %v, %v; want %v", code, v, err, want)

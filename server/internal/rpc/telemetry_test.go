@@ -7,13 +7,13 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
 	"go.opentelemetry.io/otel/attribute"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
+	"connectrpc.com/connect/v2"
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/command"
@@ -29,23 +29,23 @@ const (
 	runnersSpan  = "00f067aa0ba902b7"
 )
 
-// traced makes a call with the headers of a trace.
-func traced[T any](msg *T, trace, span string) *connect.Request[T] {
-	req := connect.NewRequest(msg)
+// traced returns a context for one call with the headers of a trace.
+func traced(ctx context.Context, trace, span string) context.Context {
+	ctx, info := connect.NewClientContext(ctx)
 	if trace != "" {
-		req.Header().Set("traceparent", "00-"+trace+"-"+span+"-01")
-		req.Header().Set("tracestate", "vendor=1")
+		info.RequestHeader().Set("traceparent", "00-"+trace+"-"+span+"-01")
+		info.RequestHeader().Set("tracestate", "vendor=1")
 	}
-	return req
+	return ctx
 }
 
 func (s *server) submitTraced(ctx context.Context, t *testing.T, thread, trace string) string {
 	t.Helper()
-	res, err := s.client.Submit(ctx, traced(&botcorev1.SubmitRequest{ThreadId: thread, Input: said("secret words")}, trace, callersSpan))
+	res, err := s.client.Submit(traced(ctx, trace, callersSpan), &botcorev1.SubmitRequest{ThreadId: thread, Input: said("secret words")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return res.Msg.GetTurnId()
+	return res.GetTurnId()
 }
 
 func (s *server) newThread(t *testing.T) string {
@@ -87,8 +87,8 @@ func TestTelemetryOfATurn(t *testing.T) {
 		{callersTrace, runnersSpan, runnersSpan},
 		{"", "", submit.SpanContext().SpanID().String()},
 	} {
-		if _, err := s.runtime.BeginStep(ctx, traced(&botcorev1.BeginStepRequest{Lease: a.GetLease(), TurnId: turn, Key: string(rune('a' + i)),
-			Step: &botcorev1.BeginStepRequest_Spawn{Spawn: &botcorev1.SpawnSpec{Runtime: "echo"}}}, tc.trace, tc.span)); err != nil {
+		if _, err := s.runtime.BeginStep(traced(ctx, tc.trace, tc.span), &botcorev1.BeginStepRequest{Lease: a.GetLease(), TurnId: turn, Key: string(rune('a' + i)),
+			Step: &botcorev1.BeginStepRequest_Spawn{Spawn: &botcorev1.SpawnSpec{Runtime: "echo"}}}); err != nil {
 			t.Fatal(err)
 		}
 		child := s.assigned(t, work, caps)
@@ -101,7 +101,7 @@ func TestTelemetryOfATurn(t *testing.T) {
 		}
 	}
 
-	if _, err := s.runtime.EndTurn(ctx, connect.NewRequest(&botcorev1.EndTurnRequest{Lease: a.GetLease(), TurnId: turn, Status: botcorev1.TurnStatus_TURN_STATUS_DONE})); err != nil {
+	if _, err := s.runtime.EndTurn(ctx, &botcorev1.EndTurnRequest{Lease: a.GetLease(), TurnId: turn, Status: botcorev1.TurnStatus_TURN_STATUS_DONE}); err != nil {
 		t.Fatal(err)
 	}
 	// One that is cancelled before anybody started it, and a repeat, which is no turn.

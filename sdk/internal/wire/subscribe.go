@@ -7,8 +7,6 @@ import (
 	"math/rand/v2"
 	"time"
 
-	"connectrpc.com/connect"
-
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/sdk/core"
 )
@@ -145,7 +143,7 @@ func (c *Conn) subscribe(ctx context.Context, sub Subscribe, connection int, fn 
 		stop(&TransportError{Err: errors.New("the subscription went silent")})
 	})
 	defer silence.Stop()
-	s, err := c.client.Subscribe(stream, connect.NewRequest(req))
+	s, err := c.client.Subscribe(ownCall(stream), req)
 	if err != nil {
 		return fromConnect(stream, err)
 	}
@@ -153,20 +151,24 @@ func (c *Conn) subscribe(ctx context.Context, sub Subscribe, connection int, fn 
 		stop(nil)
 		_ = s.Close()
 	}()
-	for s.Receive() {
+	for {
+		msg, err := s.Receive()
+		if err == io.EOF { // the end, and not an error that comes from one
+			break
+		}
+		if err != nil {
+			return fromConnect(stream, err)
+		}
 		silence.Stop() // the time that fn takes doesn't count
 		if connecting {
 			connecting = false
 			span.EndCall(ctx, &err)
 		}
-		u, ok := fromUpdate(s.Msg())
+		u, ok := fromUpdate(msg)
 		if ok && !fn(u) {
 			return nil
 		}
 		silence.Reset(silenceLimit)
-	}
-	if err := s.Err(); err != nil {
-		return fromConnect(stream, err)
 	}
 	return &TransportError{Err: io.EOF}
 }
