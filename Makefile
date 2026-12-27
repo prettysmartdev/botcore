@@ -183,8 +183,10 @@ outside:
 
 # Whether the dashboard and the alerts in deploy/observability ask for what botcore
 # has. This module isn't in go.work, so that the parts of Prometheus that it uses don't
-# change the versions that botcore is built with here.
+# change the versions that botcore is built with here. Prometheus also asks for a newer
+# Go than botcore does, and GOTOOLCHAIN=auto lets Go fetch it, as for the tools above.
 observability: export GOWORK = off
+observability: export GOTOOLCHAIN = auto
 observability:
 	cd tools/observability && test -z "$$(gofmt -l .)" && go mod tidy -diff && go vet ./... && go test -count=1 $(GOTESTFLAGS) ./...
 

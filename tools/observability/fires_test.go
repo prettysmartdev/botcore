@@ -157,7 +157,7 @@ func TestAlertsFire(t *testing.T) {
 				held := map[string]int{}
 				minutes := int(time.Duration(rules[i].For) / time.Minute)
 				for m := at.minute - minutes; m <= at.minute; m++ {
-					q, err := engine.NewInstantQuery(t.Context(), st, promql.NewPrometheusQueryOpts(false, 0), rules[i].Expr, time.Unix(0, 0).Add(time.Duration(m)*time.Minute))
+					q, err := engine.NewInstantQuery(t.Context(), st, promql.NewPrometheusQueryOpts(false, 0, nil), rules[i].Expr, time.Unix(0, 0).Add(time.Duration(m)*time.Minute))
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -215,7 +215,7 @@ func TestAlertsBearMoreSeries(t *testing.T) {
 	st := promqltest.LoadedStorage(t, "load 1m\n"+series.String())
 	for _, r := range alerts(t) {
 		for _, minute := range []int{0, 60, 62, 70, 119, 125, 200} {
-			q, err := engine.NewInstantQuery(t.Context(), st, promql.NewPrometheusQueryOpts(false, 0), r.Expr, time.Unix(0, 0).Add(time.Duration(minute)*time.Minute))
+			q, err := engine.NewInstantQuery(t.Context(), st, promql.NewPrometheusQueryOpts(false, 0, nil), r.Expr, time.Unix(0, 0).Add(time.Duration(minute)*time.Minute))
 			if err != nil {
 				t.Fatal(err)
 			}
