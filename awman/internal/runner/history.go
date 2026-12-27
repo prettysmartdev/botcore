@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"iter"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -84,6 +86,17 @@ const (
 const (
 	// maxHistory is how many bytes the messages have that a turn begins with.
 	maxHistory = 256 << 10
+	// maxRead is how many bytes of messages, and as many of results, are read again
+	// to make a history. JSON can have six bytes for one that a history needs, so
+	// there is nothing in a history that is older than this.
+	maxRead = 6 * maxHistory
+	// maxLogged is how many bytes one turn stores as events for the next one's
+	// history. The next turn reads all of them, and needs the last maxHistory. So
+	// this is plenty, and still read in about a second.
+	maxLogged = 64 << 20
+	// maxSpare is what a message or an output can have after that. What is larger
+	// is left out of the history. The steps have it all the same.
+	maxSpare = 1 << 10
 	// maxEvent is how large an event's data may be. botcore's limit is 1 MiB.
 	maxEvent = 1<<20 - 4<<10
 	// maxResult is the same for the result of a step, of which botcore stores
@@ -143,59 +156,117 @@ func partsOf(message object) []any {
 	return parts
 }
 
-// said is what a journaled turn has in the thread's log.
+// said is what a journaled turn has in the thread's log. A turn can have far more
+// of messages and results than a history does. So it has their names and sizes,
+// and only what a history needs is read once more.
 type said struct {
-	prompt, history string
-	messages        map[string]link // by name
-	asks            []string
-	answer          *journalAnswer // the last one
+	prompt   string
+	history  journal.Hash
+	messages map[journal.Hash]heard // by the name of the conversation up to it
+	asks     []journal.Hash
+	answer   *journalAnswer // the last one
+	asked    journal.Hash   // what it answers
 	// calls are the keys of the tool calls that began after that answer, in
 	// their order.
 	calls []string
 	// results has every output of a tool call in the turn, by key.
-	results map[string]string
+	results map[string]place
+	// logged is how many bytes the events have.
+	logged int
+}
+
+// place is where a message or a result is in the thread's log.
+type place struct {
+	seq  int64
+	at   int // in the event
+	size int
+}
+
+// heard is a message in the log.
+type heard struct {
+	place
+	before journal.Hash
+	// user says that an exchange begins with it, and results are the keys of
+	// the results that it refers to.
+	user    bool
+	results []string
 }
 
 // link is a message of a conversation.
 type link struct{ before, json string }
 
 func newSaid() *said {
-	return &said{messages: map[string]link{}, results: map[string]string{}}
+	return &said{messages: map[journal.Hash]heard{}, results: map[string]place{}}
 }
+
+var errName = errors.New("the name of a conversation can't be read")
 
 // note reads one event. It reports whether the event is of the journal. One that
 // can't be read changes nothing.
 func (r *said) note(e core.Event) (ours bool, err error) {
+	name := func(text string) journal.Hash {
+		h, ok := journal.ParseHash(text)
+		if !ok && err == nil {
+			err = errName
+		}
+		return h
+	}
 	switch e.Type {
 	case EventJournalBegin:
 		var d journalBegin
-		if err = json.Unmarshal(e.Data, &d); err == nil {
-			r.prompt, r.history = d.Prompt, d.History
+		if err = json.Unmarshal(e.Data, &d); err != nil {
+			break
+		}
+		if h := name(d.History); err == nil {
+			r.prompt, r.history = d.Prompt, h
 		}
 	case EventJournalMessages:
 		var d journalMessages
-		if err = json.Unmarshal(e.Data, &d); err == nil && len(d.Names) != len(d.Messages) {
+		if err = json.Unmarshal(e.Data, &d); err != nil {
+			break
+		}
+		if len(d.Names) != len(d.Messages) {
 			err = errors.New("the messages and their names don't match")
+			break
+		}
+		before := name(d.Before)
+		names := make([]journal.Hash, len(d.Names))
+		for i := range names {
+			names[i] = name(d.Names[i])
 		}
 		if err != nil {
 			break
 		}
-		before := d.Before
-		for i, name := range d.Names {
-			r.messages[name] = link{before, d.Messages[i]}
-			before = name
+		for i, m := range d.Messages {
+			h := heard{place: place{e.Seq, i, len(m)}, before: before}
+			whole, _ := decodeObject(m)
+			h.user = readMessage(whole)["role"] == "user"
+			for _, p := range partsOf(whole) {
+				if part, _ := p.(object); part["type"] == "tool-result" {
+					if key, ok := part["stored"].(string); ok {
+						h.results = append(h.results, key)
+					}
+				}
+			}
+			r.messages[names[i]], before = h, names[i]
 		}
 	case EventJournalAsk:
 		var d journalAsk
-		if err = json.Unmarshal(e.Data, &d); err == nil {
-			r.asks = append(r.asks, d.Asked)
+		if err = json.Unmarshal(e.Data, &d); err != nil {
+			break
+		}
+		if h := name(d.Asked); err == nil {
+			r.asks = append(r.asks, h)
 		}
 	case EventJournalAnswer:
 		var d journalAnswer
-		if err = json.Unmarshal(e.Data, &d); err == nil {
+		if err = json.Unmarshal(e.Data, &d); err != nil {
+			break
+		}
+		if h := name(d.Asked); err == nil {
 			// An id can come again, so only a call that began after the answer
 			// can be one that it asked for.
-			r.answer, r.calls = &d, nil
+			r.answer, r.asked, r.calls = &d, h, nil
 		}
 	case EventJournalCall:
 		var d journalCall
@@ -205,37 +276,66 @@ func (r *said) note(e core.Event) (ours bool, err error) {
 	case EventJournalResult:
 		var d journalResult
 		if err = json.Unmarshal(e.Data, &d); err == nil {
-			r.results[d.Key] = d.Output
+			r.results[d.Key] = place{seq: e.Seq, size: len(d.Output)}
 		}
 	default:
 		return false, nil
 	}
+	r.logged += len(e.Data)
 	return true, err
 }
 
 // none names a conversation without a message.
 var none = journal.Hash{}.String()
 
-// conversation is all that was said up to the end of the turn: what the last
-// answer of the model answers, the answer itself, and a result for each tool call
-// in it. Without an answer, it is what the model was about to be asked. There is
-// always one: every later turn would have to read the same log.
-func (r *said) conversation() []object {
+// events reads the thread's log after an event.
+type events func(after int64) iter.Seq2[core.Event, error]
+
+// conversation is all that was said up to the end of the turn, as far as a
+// history can need it: what the last answer of the model answers, the answer
+// itself, and a result for each tool call in it. Without an answer, it is what the
+// model was about to be asked. It fails only if the log can't be reached: every
+// later turn would have to read the same.
+func (r *said) conversation(log events) ([]object, error) {
+	from, never := r.asked, false // whether the model was never asked
 	if r.answer == nil {
-		if asked, ok := r.lastAsked(); ok {
-			return pair(r.told(asked))
+		last, ok := r.lastAsked()
+		if from, never = last, !ok; never {
+			from = r.history
 		}
-		before := pair(r.told(r.history))
-		if r.prompt == "" {
-			return before
-		}
-		return append(before, object{"role": "user", "parts": []any{textPart(r.prompt)}})
 	}
-	messages := r.told(r.answer.Asked)
+	names, whole := r.back(from)
+	b, err := r.read(log, names)
+	if err != nil {
+		return nil, err
+	}
+	var messages []object
+	if !whole {
+		messages = append(messages, object{"role": "user", "parts": []any{textPart(unread)}})
+	}
+	for _, name := range names {
+		message, _ := decodeObject(b.texts[r.messages[name].place]) // of what can't be read it says so
+		for i, p := range partsOf(message) {
+			part, _ := p.(object)
+			key, ok := part["stored"].(string)
+			id, hasID := part["call-id"].(string)
+			if ok && hasID && part["type"] == "tool-result" {
+				partsOf(message)[i] = b.result(key, id)
+			}
+		}
+		messages = append(messages, readMessage(message))
+	}
+	if r.answer == nil {
+		messages = pair(messages)
+		if never && r.prompt != "" {
+			messages = append(messages, object{"role": "user", "parts": []any{textPart(r.prompt)}})
+		}
+		return messages, nil
+	}
 	said, _ := decodeObject(r.answer.Message)
 	answer := readMessage(said)
 	if len(partsOf(answer)) == 0 {
-		return pair(messages)
+		return pair(messages), nil
 	}
 	messages = append(messages, answer)
 	calls := slices.Clone(r.calls)
@@ -251,13 +351,99 @@ func (r *said) conversation() []object {
 			results = append(results, failedResult(id, notRun))
 			continue
 		}
-		results = append(results, r.result(calls[at], id))
+		results = append(results, b.result(calls[at], id))
 		calls = slices.Delete(calls, at, at+1) // an answer may use an id twice
 	}
 	if len(results) > 0 {
 		messages = append(messages, object{"role": "tool", "parts": results})
 	}
-	return pair(messages)
+	return pair(messages), nil
+}
+
+// back goes back from the end of a conversation as far as a history can need it,
+// and returns the names of its messages, in their order. The first is one of the
+// user, and there can be a gap after it. whole is false if the log has a hole.
+func (r *said) back(name journal.Hash) (names []journal.Hash, whole bool) {
+	size := 0
+	for name != (journal.Hash{}) {
+		m, ok := r.messages[name]
+		if !ok || len(names) > len(r.messages) {
+			slices.Reverse(names)
+			return names, false
+		}
+		if size <= maxRead || m.user {
+			names = append(names, name)
+		}
+		if size += m.size; size > maxRead && m.user {
+			break
+		}
+		name = m.before
+	}
+	slices.Reverse(names)
+	return names, true
+}
+
+// bodies are the messages and results that a history needs.
+type bodies struct {
+	r     *said
+	texts map[place]string
+}
+
+// read reads messages, and the results that go with them, from the log. Of the
+// results it is the last ones.
+func (r *said) read(log events, names []journal.Hash) (*bodies, error) {
+	b := &bodies{r, map[place]string{}}
+	size := 0
+	need := func(key string) {
+		at, ok := r.results[key]
+		if _, had := b.texts[at]; ok && !had && size <= maxRead {
+			b.texts[at] = ""
+			size += at.size
+		}
+	}
+	for _, key := range slices.Backward(r.calls) {
+		need(key)
+	}
+	for _, name := range slices.Backward(names) {
+		b.texts[r.messages[name].place] = ""
+		for _, key := range slices.Backward(r.messages[name].results) {
+			need(key)
+		}
+	}
+	if len(b.texts) == 0 {
+		return b, nil
+	}
+	first, last := int64(math.MaxInt64), int64(0)
+	for at := range b.texts {
+		first, last = min(first, at.seq), max(last, at.seq)
+	}
+	put := func(seq int64, at int, text string) {
+		p := place{seq, at, len(text)}
+		if _, ok := b.texts[p]; ok {
+			b.texts[p] = text
+		}
+	}
+	for e, err := range log(first - 1) {
+		if err != nil {
+			return nil, err
+		}
+		switch e.Type {
+		case EventJournalMessages:
+			var d journalMessages
+			_ = json.Unmarshal(e.Data, &d) // it could be read before
+			for i, m := range d.Messages {
+				put(e.Seq, i, m)
+			}
+		case EventJournalResult:
+			var d journalResult
+			_ = json.Unmarshal(e.Data, &d)
+			put(e.Seq, 0, d.Output)
+		}
+		if e.Seq >= last {
+			break
+		}
+	}
+	return b, nil
 }
 
 // callWith finds the first call with an id. The key of a call is its id, or the
@@ -274,10 +460,14 @@ func callWith(keys []string, id string) int {
 }
 
 // result is the stored output of a call as the model is told of it.
-func (r *said) result(key string, id any) object {
-	output, ok := r.results[key]
+func (b *bodies) result(key string, id any) object {
+	at, ok := b.r.results[key]
 	if !ok {
 		return failedResult(id, cutOff)
+	}
+	output, ok := b.texts[at]
+	if !ok {
+		return object{"type": "tool-result", "call-id": id, "is-error": false, "content": []any{textPart(leftOut)}}
 	}
 	whole, err := decodeObject(output)
 	if err == nil {
@@ -296,57 +486,27 @@ func (r *said) result(key string, id any) object {
 // lastAsked is the last conversation that the model was about to be asked and
 // that isn't left over. aw can give a call up and ask another that goes on from
 // it, and the first can arrive after the second.
-func (r *said) lastAsked() (string, bool) {
+func (r *said) lastAsked() (journal.Hash, bool) {
+	// These are the beginning of another one.
+	begin := map[journal.Hash]bool{}
+	for _, asked := range r.asks {
+		for name, first := asked, true; !begin[name]; first = false {
+			if !first {
+				begin[name] = true
+			}
+			m, ok := r.messages[name]
+			if !ok {
+				break
+			}
+			name = m.before
+		}
+	}
 	for _, asked := range slices.Backward(r.asks) {
-		if !slices.ContainsFunc(r.asks, func(other string) bool { return other != asked && r.begins(asked, other) }) {
+		if !begin[asked] {
 			return asked, true
 		}
 	}
-	return "", false
-}
-
-// begins says whether the conversation whole begins with all of beginning.
-func (r *said) begins(beginning, whole string) bool {
-	for whole != beginning {
-		m, ok := r.messages[whole]
-		if !ok {
-			return false
-		}
-		whole = m.before
-	}
-	return true
-}
-
-// told is the conversation with this name, with the stored results in the place
-// of the references to them. If the log has a hole, it begins after that.
-func (r *said) told(name string) []object {
-	var messages []object
-	for name != none && name != "" {
-		m, ok := r.messages[name]
-		if !ok || len(messages) > len(r.messages) {
-			messages = append(messages, object{"role": "user", "parts": []any{textPart(unread)}})
-			break
-		}
-		message, _ := decodeObject(m.json) // of what can't be read it says so
-		r.fill(message)
-		messages = append(messages, readMessage(message))
-		name = m.before
-	}
-	slices.Reverse(messages)
-	return messages
-}
-
-// fill puts the stored results into a message.
-func (r *said) fill(message object) {
-	parts := partsOf(message)
-	for i, p := range parts {
-		part, _ := p.(object)
-		key, ok := part["stored"].(string)
-		id, hasID := part["call-id"].(string)
-		if ok && hasID && part["type"] == "tool-result" {
-			parts[i] = r.result(key, id)
-		}
-	}
+	return journal.Hash{}, false
 }
 
 // shorten makes a conversation fit into limit bytes. It leaves out what is

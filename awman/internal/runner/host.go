@@ -22,6 +22,8 @@ type Host struct {
 	port   int
 	log    *slog.Logger
 	server *journal.Server
+	// maxLogged is maxLogged, or less in a test.
+	maxLogged int
 
 	mu      sync.Mutex
 	address string // as awman gave it
@@ -38,7 +40,7 @@ func NewHost(port int, log *slog.Logger) *Host {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Host{port: port, log: log, server: journal.NewServer(log)}
+	return &Host{port: port, log: log, server: journal.NewServer(log), maxLogged: maxLogged}
 }
 
 // Listen has the host listen on an address that awman gives as host_access. If
@@ -123,6 +125,7 @@ func (h *Host) Begin(ctx context.Context, token string, a Attempt) (func() strin
 		return nil, errNoHost
 	}
 	r := newRecord(a, token, h.log.With("thread", a.Thread.ID, "turn", a.Turn.ID()))
+	r.maxLogged = h.maxLogged
 	if a.Runtime.Snapshot != config.SnapshotTurn {
 		if !a.session.snapshots {
 			return nil, errors.New(`the thread's awman session was made without snapshots, and snapshot = "call" needs them: close the session in awman once its work is on the thread's branch`)

@@ -29,13 +29,13 @@ const (
 	maxTitle = 200
 )
 
-// messageEvents makes events of messages that follow each other. Each is of a
-// size that botcore stores.
-func messageEvents(messages []named) []journalMessages {
+// events makes events of messages that follow each other. Each is of a size that
+// botcore stores. All of them have to be stored.
+func (r *record) events(messages []named) []journalMessages {
 	var out []journalMessages
 	size := 0
 	for _, m := range messages {
-		text := slim(m.json, maxEvent)
+		text := slim(m.json, r.room(m.json))
 		w := weight(text)
 		if len(out) == 0 || size+w > maxEvent/2 {
 			out, size = append(out, journalMessages{Before: m.before}), 0
@@ -45,6 +45,31 @@ func messageEvents(messages []named) []journalMessages {
 		last.Names, last.Messages = append(last.Names, m.name), append(last.Messages, text)
 	}
 	return out
+}
+
+// room is how much of a message or an output may be in an event for the next
+// turn's history. It counts that as stored, since the next turn has to read all of
+// them.
+func (r *record) room(text string) int {
+	size := weight(text)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	room := maxEvent
+	if r.logged+min(size, room) > r.maxLogged {
+		room = maxSpare
+	}
+	r.logged += min(size, room)
+	return room
+}
+
+// result is the event for the output of a tool call.
+func (r *record) result(key, output string) journalResult {
+	room := r.room(output)
+	if room == maxSpare && weight(output) > room {
+		whole, _ := decodeObject(output)
+		output = encode(object{"call-id": whole["call-id"], "is-error": whole["is-error"], "content": []any{textPart(leftOut)}})
+	}
+	return journalResult{key, slim(output, room)}
 }
 
 // untold are the messages of a conversation that aren't in the thread's log.
@@ -85,10 +110,14 @@ func (r *record) learn(q journal.Request) error {
 	messages := r.untold(asked)
 	first := !r.answered && !r.asks[asked]
 	r.mu.Unlock()
-	events := messageEvents(messages)
-	if !first && weight(events) <= maxTold {
+	size := 0
+	for _, m := range messages {
+		size += weight(m.json)
+	}
+	if !first && size <= maxTold {
 		return nil
 	}
+	events := r.events(messages)
 	n := 1
 	for {
 		some, size := 0, 0
@@ -214,15 +243,17 @@ func (c *openCall) storeAnswer(ctx context.Context, o journal.Output) error {
 	messages := r.untold(asked)
 	r.mu.Unlock()
 	keys := r.note(a)
+	told, message := r.events(messages), encode(a.message)
+	message = slim(message, r.room(message))
 	fill := func(st *runtime.Step) {
-		for _, e := range messageEvents(messages) {
+		for _, e := range told {
 			st.Emit(EventJournalMessages, "", e)
 		}
 		if a.thinking != "" {
 			st.Emit(EventThinking, "", Text{clip(a.thinking)})
 		}
 		st.Text(a.text)
-		st.Emit(EventJournalAnswer, "", journalAnswer{c.key, asked, slim(encode(a.message), maxEvent)})
+		st.Emit(EventJournalAnswer, "", journalAnswer{c.key, asked, message})
 		for i, call := range a.calls {
 			st.Emit(EventToolCall, keys[i], ToolCall{ID: keys[i], Title: title(call), Status: "in_progress"})
 		}

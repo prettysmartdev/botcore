@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -47,6 +48,8 @@ type record struct {
 	told  map[string]bool
 	// answered says that the log has an answer of the model in this turn.
 	answered bool
+	// logged is how many bytes the turn has stored for the next one's history.
+	logged, maxLogged int
 	// asks are the conversations that the log has as about to be asked.
 	asks map[string]bool
 	// stricter are the calls that began with a stricter effect than the
@@ -182,58 +185,74 @@ func (r *record) isBroken() bool {
 	return r.broken != nil
 }
 
+// read reads what the thread's log has of the turn, and of the last one before it
+// that had a journal. Each is nil if there is nothing. at is the last event.
+func (r *record) read(ctx context.Context) (now, before *said, at int64, err error) {
+	turn := r.a.Turn.ID()
+	at = r.a.session.since
+	var last core.TurnID // whose events before are
+	for e, err := range r.a.Turn.History(ctx, at) {
+		if err != nil {
+			return nil, nil, 0, fmt.Errorf("reading the thread's log: %w", err)
+		}
+		at = e.Seq
+		into := before
+		if e.Turn == turn {
+			into = now
+		}
+		if into == nil || e.Turn != turn && e.Turn != last {
+			into = newSaid()
+		}
+		switch ours, err := into.note(e); {
+		case err != nil:
+			err = fmt.Errorf("the event %d of the thread (%s) can't be read: %w", e.Seq, e.Type, err)
+			if e.Turn == turn {
+				// What is missing may have been done, so the turn must not go on.
+				return nil, nil, 0, err
+			}
+			r.log.Error("the conversation goes on without a part of it", "error", err)
+		case !ours:
+			// A turn that never came as far as the journal has nothing to go on
+			// from.
+		case e.Turn == turn:
+			now = into
+		default:
+			before, last = into, e.Turn
+		}
+	}
+	return now, before, at, nil
+}
+
 // begin reads what the thread's log has of the turn and of the one before, and
 // fixes the conversation before the turn.
 func (r *record) begin(ctx context.Context) error {
-	turn, since := r.a.Turn.ID(), r.a.session.since
-	var now, before *said
-	var last core.TurnID // whose events before are
-	at := since
-	for e, err := range r.a.Turn.History(ctx, since) {
-		if err != nil {
-			return fmt.Errorf("reading the thread's log: %w", err)
-		}
-		at = e.Seq
-		into := &before
-		if e.Turn == turn {
-			into = &now
-		}
-		if *into == nil || into == &before && e.Turn != last {
-			// Not for an event of another kind: a turn that never came as far as
-			// the journal has nothing to go on from.
-			fresh := newSaid()
-			ours, err := fresh.note(e)
-			if ours {
-				if *into = fresh; into == &before {
-					last = e.Turn
-				}
-			}
-			if err := r.unread(e, into == &now, err); err != nil {
-				return err
-			}
-		} else if _, err := (*into).note(e); err != nil {
-			if err := r.unread(e, into == &now, err); err != nil {
-				return err
-			}
-		}
+	now, before, at, err := r.read(ctx)
+	if err != nil {
+		return err
 	}
+	var history []string
 	if now != nil {
-		r.ended, r.answered = len(now.results), now.answer != nil
+		r.ended, r.answered, r.logged = len(now.results), now.answer != nil, now.logged
 		for name := range now.messages {
-			r.told[name] = true
+			r.told[name.String()] = true
 		}
 		for _, asked := range now.asks {
-			r.asks[asked] = true
+			r.asks[asked.String()] = true
 		}
+	} else if before != nil {
+		// The first events of the turn come with its history. So it has none yet.
+		messages, err := before.conversation(func(after int64) iter.Seq2[core.Event, error] { return r.a.Turn.History(ctx, after) })
+		if err != nil {
+			return fmt.Errorf("reading the thread's conversation: %w", err)
+		}
+		history = shorten(messages, maxHistory)
 	}
 	// Pure: it depends on nothing but the log up to here. Its result is what
 	// counts when the turn runs again.
 	ran := false
 	raw, err := r.a.Turn.Step(r.steps, "awman/history", runtime.Pure, func(_ context.Context, st *runtime.Step) (any, error) {
-		ran = true
-		var history []string
-		if before != nil {
-			history = shorten(before.conversation(), maxHistory)
+		if ran = true; now != nil {
+			return nil, errors.New("the thread's log has events of the turn, and not what they go on from")
 		}
 		// Each has its name before anything that is too large for the log is
 		// left out of it.
@@ -246,7 +265,7 @@ func (r *record) begin(ctx context.Context) error {
 			links = append(links, next)
 		}
 		st.Emit(EventJournalBegin, "", journalBegin{Prompt: r.a.Prompt, History: name.String()})
-		for _, e := range messageEvents(links) {
+		for _, e := range r.events(links) {
 			st.Emit(EventJournalMessages, "", e)
 		}
 		if history == nil {
@@ -263,7 +282,7 @@ func (r *record) begin(ctx context.Context) error {
 		r.a.session.since = at
 	}
 	var text string
-	var history []string
+	history = nil
 	if err := json.Unmarshal(raw, &text); err != nil {
 		return fmt.Errorf("reading the turn's history: %w", err)
 	}
@@ -277,21 +296,6 @@ func (r *record) begin(ctx context.Context) error {
 		name = journal.Chain(name, r.history[i])
 		r.told[name.String()] = true
 	}
-	return nil
-}
-
-// unread deals with an event that can't be read. Of an earlier turn, the
-// conversation is made without it. This turn must not go on: what is missing may
-// have been done.
-func (r *record) unread(e core.Event, now bool, err error) error {
-	if err == nil {
-		return nil
-	}
-	err = fmt.Errorf("the event %d of the thread (%s) can't be read: %w", e.Seq, e.Type, err)
-	if now {
-		return err
-	}
-	r.log.Error("the conversation goes on without a part of it", "error", err)
 	return nil
 }
 
@@ -605,8 +609,9 @@ func (c *openCall) storeResult(o journal.Output) error {
 	if result, err := decodeObject(value.Output); err == nil {
 		failed, _ = result["is-error"].(bool)
 	}
+	result := r.result(c.key, value.Output)
 	fill := func(st *runtime.Step) {
-		st.Emit(EventJournalResult, "", journalResult{c.key, slim(value.Output, maxEvent)})
+		st.Emit(EventJournalResult, "", result)
 		status := "completed"
 		if failed {
 			status = "failed"

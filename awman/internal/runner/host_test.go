@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"slices"
@@ -439,6 +440,46 @@ func TestOutputIsTooLarge(t *testing.T) {
 	x.must("three")
 	if last := x.lastAsked(); !strings.Contains(last, tooBig) || strings.Contains(last, "xxxx") {
 		t.Errorf("the history has a large output: %.500s", last)
+	}
+}
+
+// A turn can give its calls far more than a history can have. The next turn has to
+// read what is in the log for it, so there is an end to that, and a rerun gets
+// the outputs all the same.
+func TestATurnThatStoresTooMuchForTheNextOne(t *testing.T) {
+	x := startHosted(t, setup{})
+	x.h.maxLogged = 4 << 20
+	const calls = 6
+	var ids []string
+	for i := range calls {
+		ids = append(ids, fmt.Sprintf("large:c%d:1000000", i))
+	}
+	x.says("one", strings.Join(ids, " "), "look:b:x", "large:last:1000000")
+	x.dies(fakeaw.Began, "b")
+	turn := x.must("one")
+	if x.d.Starts("one") != 2 {
+		t.Errorf("%d starts", x.d.Starts("one"))
+	}
+	// The second agent got all of them back.
+	if got := strings.Count(x.lastAsked(), strings.Repeat("x", 1_000_000)); got != calls+1 {
+		t.Errorf("the rerun was given %d of %d outputs", got, calls)
+	}
+	logged, left, last := 0, 0, ""
+	for _, e := range x.Events() {
+		if e.Turn == turn && strings.HasPrefix(e.Type, "awman.journal.") {
+			logged += len(e.Data)
+			left += strings.Count(string(e.Data), leftOut)
+			if e.Type == EventJournalResult {
+				last = string(e.Data)
+			}
+		}
+	}
+	if logged > x.h.maxLogged+1<<20 || logged < x.h.maxLogged/2 || left != 3 || !strings.Contains(last, leftOut) {
+		t.Errorf("the turn stored %d bytes for the next one, and left %d outputs out", logged, left)
+	}
+	x.must("two")
+	if last := x.lastAsked(); !strings.Contains(last, leftOut) || !strings.Contains(last, "looked") || len(last) > 2*maxHistory {
+		t.Errorf("the next turn was told %d bytes: %.500s", len(last), last)
 	}
 }
 

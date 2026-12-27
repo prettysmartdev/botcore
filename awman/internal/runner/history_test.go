@@ -1,23 +1,53 @@
 package runner
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"iter"
+	"log/slog"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/prettysmartdev/botcore/awman/internal/journal"
 	"github.com/prettysmartdev/botcore/sdk/core"
+	"github.com/prettysmartdev/botcore/sdk/runtime"
 )
 
 // talk builds what a journaled turn leaves in the log.
 type talk struct {
-	t *testing.T
-	r *said
+	t   *testing.T
+	r   *said
+	log []core.Event
+	// reads is how many events were read once more.
+	reads int
 }
 
-func newTalk(t *testing.T) *talk { return &talk{t, newSaid()} }
+func newTalk(t *testing.T) *talk { return &talk{t: t, r: newSaid()} }
+
+// after reads the log.
+func (l *talk) after(after int64) iter.Seq2[core.Event, error] {
+	return func(yield func(core.Event, error) bool) {
+		for _, e := range l.log[after:] {
+			if l.reads++; !yield(e, nil) {
+				return
+			}
+		}
+	}
+}
+
+func (l *talk) conversation() []object {
+	l.t.Helper()
+	got, err := l.r.conversation(l.after)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	return got
+}
 
 func (l *talk) event(typ string, data any) {
 	l.t.Helper()
@@ -25,7 +55,8 @@ func (l *talk) event(typ string, data any) {
 	if err != nil {
 		l.t.Fatal(err)
 	}
-	if ours, err := l.r.note(core.Event{Type: typ, Data: raw}); err != nil || !ours {
+	l.log = append(l.log, core.Event{Seq: int64(len(l.log)) + 1, Type: typ, Data: raw})
+	if ours, err := l.r.note(l.log[len(l.log)-1]); err != nil || !ours {
 		l.t.Fatalf("%s: %v, %v", typ, ours, err)
 	}
 }
@@ -45,7 +76,7 @@ func (l *talk) messages(before string, messages ...string) string {
 
 func (l *talk) want(want ...string) {
 	l.t.Helper()
-	got := l.r.conversation()
+	got := l.conversation()
 	var texts []string
 	for _, m := range got {
 		texts = append(texts, encode(m))
@@ -129,10 +160,11 @@ func TestHistoryEndsWhereTheRunDid(t *testing.T) {
 		l := newTalk(t)
 		one := strings.Repeat("1", 64)
 		l.event(EventJournalMessages, journalMessages{Before: one, Names: []string{one}, Messages: []string{userOne}})
+		l.event(EventJournalAnswer, journalAnswer{"model/1", one, assistantA})
 		l.event(EventJournalAsk, journalAsk{one})
-		if got := l.r.conversation(); len(got) == 0 {
-			t.Error("nothing is left")
-		}
+		l.conversation()
+		l.r.answer = nil
+		l.conversation()
 	})
 	t.Run("an answer that is none", func(t *testing.T) {
 		l := newTalk(t)
@@ -279,7 +311,7 @@ func TestHistoryIsWholeWhateverIsStored(t *testing.T) {
 		}
 		l.event(EventJournalAsk, journalAsk{l.messages(none, in...)})
 		open := map[string]int{}
-		for i, m := range l.r.conversation() {
+		for i, m := range l.conversation() {
 			if again := encode(readMessage(m)); again != encode(m) {
 				t.Fatalf("message %d is %s, and is read as %s, of %q", i, encode(m), again, in)
 			}
@@ -383,6 +415,166 @@ func TestShorten(t *testing.T) {
 	}
 	if got := shorten([]object{{"role": "assistant", "parts": []any{}}}, 100); len(got) != 0 {
 		t.Errorf("a history without a user is %q", got)
+	}
+}
+
+// What a history can't need isn't read again, and that changes nothing of it.
+func TestALongTurnIsNotReadAgainAsAWhole(t *testing.T) {
+	random := rand.New(rand.NewPCG(5, 6))
+	for i := range 6 {
+		// A few exchanges with many calls, many exchanges, or large messages.
+		exchanges, calls, result, call := 3, 60, 80_000, 9000
+		switch i % 3 {
+		case 1:
+			exchanges, calls = 60, 2
+		case 2:
+			result, call = 9000, 90_000
+		}
+		l := newTalk(t)
+		var whole []object
+		var in []string
+		add := func(role string, parts ...any) {
+			m := object{"role": role, "parts": parts}
+			whole, in = append(whole, m), append(in, encode(m))
+		}
+		// A text that is written with six bytes for each of its own.
+		wide := func(n int) string { return strings.Repeat(`\u0061`, n) }
+		n := 0
+		for range 1 + exchanges/2 + random.IntN(exchanges) {
+			add("user", textPart(strings.Repeat("u", random.IntN(100_000))))
+			for range random.IntN(calls) {
+				n++
+				key, size := fmt.Sprint("c", n), random.IntN(result)
+				add("assistant", object{"type": "tool-call", "id": key, "name": "x", "arguments": strings.Repeat("y", random.IntN(call))})
+				l.event(EventJournalResult, journalResult{key, `{"call-id":"` + key + `","content":[{"type":"text","text":"` + wide(size) + `"}],"is-error":false}`})
+				whole = append(whole, object{"role": "tool", "parts": []any{object{"type": "tool-result", "call-id": key, "is-error": false,
+					"content": []any{textPart(strings.Repeat("a", size))}}}})
+				in = append(in, `{"role":"tool","parts":[{"type":"tool-result","call-id":"`+key+`","stored":"`+key+`"}]}`)
+			}
+			add("assistant", textPart("end"))
+		}
+		before := none
+		for _, m := range in { // each in an event of its own
+			before = l.messages(before, m)
+		}
+		l.event(EventJournalAsk, journalAsk{before})
+		names, _ := l.r.back(l.r.asks[0])
+		b, err := l.r.read(l.after, names)
+		if err != nil {
+			t.Fatal(err)
+		}
+		messages, all := 0, 0
+		for _, name := range names {
+			messages += l.r.messages[name].size
+		}
+		for _, text := range b.texts {
+			all += len(text)
+		}
+		// The last one of each may go over the limit.
+		if messages > maxRead+200_000 || all-messages > maxRead+600_000 {
+			t.Fatalf("%d bytes of messages and %d of results were read again", messages, all-messages)
+		}
+		if got, want := shorten(l.conversation(), maxHistory), shorten(whole, maxHistory); !slices.Equal(got, want) {
+			t.Fatalf("the history of %d messages has %d, want %d", len(whole), len(got), len(want))
+		}
+	}
+}
+
+// The last question is found in a time that grows with their number, not with its
+// square.
+func TestTheLastQuestionOfMany(t *testing.T) {
+	random := rand.New(rand.NewPCG(7, 8))
+	begins := func(r *said, beginning, whole journal.Hash) bool {
+		for whole != beginning {
+			m, ok := r.messages[whole]
+			if !ok {
+				return false
+			}
+			whole = m.before
+		}
+		return true
+	}
+	for range 500 {
+		l := newTalk(t)
+		names := []string{none}
+		for i := range 1 + random.IntN(8) {
+			names = append(names, l.messages(names[random.IntN(len(names))], message(t, "user", fmt.Sprintf(`{"type":"text","text":"%d"}`, i))))
+		}
+		for range 1 + random.IntN(5) {
+			l.event(EventJournalAsk, journalAsk{names[random.IntN(len(names))]})
+		}
+		var want journal.Hash
+		for _, asked := range slices.Backward(l.r.asks) {
+			if !slices.ContainsFunc(l.r.asks, func(other journal.Hash) bool { return other != asked && begins(l.r, asked, other) }) {
+				want = asked
+				break
+			}
+		}
+		if got, ok := l.r.lastAsked(); !ok || got != want {
+			t.Fatalf("the last question is %s, want %s", got, want)
+		}
+	}
+
+	r := newSaid()
+	var last journal.Hash
+	for i := range 100_000 {
+		next := journal.Chain(last, fmt.Append(nil, i))
+		r.messages[next] = heard{before: last}
+		r.asks, last = append(r.asks, next), next
+	}
+	start := time.Now()
+	if got, _ := r.lastAsked(); got != last {
+		t.Errorf("the last question is %s, want %s", got, last)
+	}
+	// It takes a fraction of a second, and minutes if each is compared with each.
+	if took := time.Since(start); took > 20*time.Second {
+		t.Errorf("it took %s", took)
+	}
+}
+
+// oldTurn is a turn whose thread has a log. It can do nothing else.
+type oldTurn struct {
+	runtime.Turn
+	log *talk
+}
+
+func (o oldTurn) ID() core.TurnID { return "now" }
+
+func (o oldTurn) History(_ context.Context, after int64) iter.Seq2[core.Event, error] {
+	return o.log.after(after)
+}
+
+// An event that can't be read is left out of the conversation, but if it is of the
+// turn itself, a call could be done twice for want of it.
+func TestAnEventOfTheLogCannotBeRead(t *testing.T) {
+	l := newTalk(t)
+	l.event(EventJournalAsk, journalAsk{l.messages(none, userOne)})
+	l.log = append(l.log, core.Event{Seq: 3, Type: EventJournalAnswer, Data: json.RawMessage(`"boo"`)})
+	r := newRecord(Attempt{Turn: oldTurn{log: l}, session: &session{}, turn: t.Context()}, "", slog.Default())
+	now, before, at, err := r.read(t.Context())
+	if err != nil || now != nil || before == nil || at != 3 {
+		t.Fatalf("this turn %v, the one before %v, up to %d: %v", now, before, at, err)
+	}
+	// One that has nothing but such an event takes the place of none.
+	l.log = append(l.log, core.Event{Seq: 4, Turn: "other", Type: EventJournalBegin, Data: json.RawMessage(`"boo"`)})
+	if _, again, _, err := r.read(t.Context()); err != nil || again == nil || len(again.asks) != 1 {
+		t.Fatalf("the turn before is %v: %v", again, err)
+	}
+	l.log = append(l.log, core.Event{Seq: 5, Turn: "now", Type: EventJournalResult, Data: json.RawMessage(`"boo"`)})
+	if _, _, _, err := r.read(t.Context()); err == nil {
+		t.Error("a turn goes on without a part of what it did")
+	}
+}
+
+// A log that can't be reached is no hole in it.
+func TestHistoryWithoutTheLog(t *testing.T) {
+	l := newTalk(t)
+	l.event(EventJournalAsk, journalAsk{l.messages(none, userOne)})
+	away := errors.New("away")
+	if _, err := l.r.conversation(func(int64) iter.Seq2[core.Event, error] {
+		return func(yield func(core.Event, error) bool) { yield(core.Event{}, away) }
+	}); !errors.Is(err, away) {
+		t.Errorf("the error is %v", err)
 	}
 }
 
