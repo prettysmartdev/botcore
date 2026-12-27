@@ -72,6 +72,12 @@ type Status struct {
 	MaxJobs int
 	// Snapshots says that awman can take snapshots. The runner can do without.
 	Snapshots bool
+	// Secrets says that a command can have Secrets. Only the journal needs it.
+	Secrets bool
+	// HostAddress is the address on which a process of this machine can listen
+	// for awman's sandboxes, as awman gives it, or empty if awman gives none.
+	// It can be another one after awman was started again.
+	HostAddress string
 }
 
 // The capabilities that the runner can't do without.
@@ -155,9 +161,37 @@ type NewCommand struct {
 	// start one.
 	Resume string
 	Labels map[string]string
+	// Secrets are more variables for the agent's environment, by name. awman
+	// keeps the values in memory and nowhere else. If it is started again
+	// before the command has begun, the command fails with SecretsLost.
+	Secrets map[string]Secret
 	// Traceparent is the W3C header of the turn's trace, or empty.
 	Traceparent string
 }
+
+// Secret is a value that must not be seen. Whatever prints it, a log or an
+// error, gets a word in its place.
+type Secret string
+
+const hidden = "[secret]"
+
+func (Secret) String() string   { return hidden }
+func (Secret) GoString() string { return hidden }
+
+// MarshalText hides the value from encoders too. What goes to awman is
+// converted to a plain string first.
+func (Secret) MarshalText() ([]byte, error) { return []byte(hidden), nil }
+
+// The limits that awman has for the secrets of a command.
+const (
+	MaxSecrets    = 32
+	MaxSecret     = 8 << 10
+	maxSecretName = 128
+)
+
+// SecretsLost is awman's code for a command that it did not start, because it
+// was started again itself and no longer had the command's secrets.
+const SecretsLost = "secrets_lost"
 
 // MaxPrompt is the longest prompt that awman takes, in bytes. A prompt that
 // begins with a dash is sent with one more byte before it.

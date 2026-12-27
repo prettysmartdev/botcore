@@ -515,6 +515,8 @@ func TestArguments(t *testing.T) {
 		{"all", daemon.NewCommand{Agent: "a", Model: "-m", Profile: "p", Resume: "-r", Prompt: "--yolo"},
 			[]string{"--agent=a", "--model=-m", "--settings-profile=p", "--automation=require_full", "--agent-session=-r", "--", "\n--yolo"}},
 		{"no profile", daemon.NewCommand{Agent: "a", Prompt: "x"}, []string{"--agent=a", "--", "x"}},
+		{"secrets", daemon.NewCommand{Agent: "a", Prompt: "x", Secrets: map[string]daemon.Secret{"B": "hush", "A": "hush"}},
+			[]string{"--agent=a", "--overlay=env(A)", "--overlay=env(B)", "--", "x"}},
 	} {
 		if got := daemon.Arguments(tc.n); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: %q", tc.name, got)

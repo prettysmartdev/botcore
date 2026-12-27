@@ -72,6 +72,9 @@ func (c *Clones) Agent() daemontest.Agent {
 		cmd.Dir = dir
 		cmd.Env = append(os.Environ(), "KILLTEST_LEDGER="+c.ledger, "KILLTEST_PROMPT="+run.Prompt,
 			"KILLTEST_COMMAND="+run.Command, "KILLTEST_ATTEMPT="+strconv.Itoa(run.Attempt))
+		for name, value := range run.Env {
+			cmd.Env = append(cmd.Env, name+"="+value)
+		}
 		return cmd, nil
 	})
 }

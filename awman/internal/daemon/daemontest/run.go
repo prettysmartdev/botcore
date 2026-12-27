@@ -7,6 +7,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/prettysmartdev/botcore/awman/internal/daemon"
@@ -34,6 +35,9 @@ type Run struct {
 	Profile, Resume  string
 	Labels           map[string]string
 	Attempt          int
+	// Env is what the command's overlays put into the agent's environment. A
+	// secret that no overlay asks for is not in it.
+	Env map[string]string
 
 	// The rest needs the daemon's lock.
 	cancel       context.CancelFunc
@@ -227,6 +231,10 @@ func (d *Daemon) launch(c *command) {
 		d.settle(c.session)
 		return
 	}
+	if len(c.secretNames) > 0 && c.secrets == nil {
+		refuse(daemon.SecretsLost, "the command's secrets were lost when awman was started again; submit it again")
+		return
+	}
 	if c.opts.profile != "" {
 		p := c.profile()
 		if p.closing {
@@ -250,7 +258,12 @@ func (d *Daemon) launch(c *command) {
 	r := &Run{
 		d: d, c: c, Command: c.id, Session: c.session.id, Agent: c.opts.agent, Model: c.opts.model,
 		Prompt: c.opts.prompt, Profile: c.opts.profile, Resume: c.opts.resume, Labels: maps.Clone(c.labels),
-		Attempt: c.attempt, cancel: cancel, conversation: c.opts.resume,
+		Attempt: c.attempt, cancel: cancel, conversation: c.opts.resume, Env: map[string]string{},
+	}
+	for _, name := range strings.Fields(c.opts.overlays) {
+		if value, ok := c.secrets[name]; ok {
+			r.Env[name] = value
+		}
 	}
 	if r.conversation == "" {
 		r.conversation = newID("conversation")
@@ -421,6 +434,7 @@ func (d *Daemon) exited(c *command, r *Run, err error) {
 // end stores how a command ended.
 func (d *Daemon) end(c *command, status, code string, result map[string]any) {
 	c.status, c.code, c.result, c.finished = status, code, result, now()
+	c.secrets = nil
 	if d.profileSticks && status == daemon.Cancelled && c.opts.profile != "" && c.starts > 0 {
 		c.profile().closing = true
 	}
