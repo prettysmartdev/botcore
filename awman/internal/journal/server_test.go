@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -236,7 +237,9 @@ func TestRequestsInFlightWhenAnAttemptEnds(t *testing.T) {
 	})
 	storing := answers(t, url, askEnd, endBody("c", "1"))
 	<-arrived
-	waiting := answers(t, url, askEnd, endBody("c", "1"))
+	waiting := answers(t, url, askEnd, endBody("c", "2"))
+	again := answers(t, url, askEnd, endBody("c", "1"))
+	still(t, "the same end", again)
 
 	// And of this request only the head has come.
 	slow, err := net.Dial("tcp", strings.TrimPrefix(url, "http://"))
@@ -261,7 +264,7 @@ func TestRequestsInFlightWhenAnAttemptEnds(t *testing.T) {
 	}
 
 	a.End()
-	for about, c := range map[string]chan string{"an end being stored": storing, "one that waits for it": waiting, "one whose body has not come": reading} {
+	for about, c := range map[string]chan string{"an end being stored": storing, "one that waits for it": waiting, "the same end": again, "one whose body has not come": reading} {
 		want(t, about, get(t, about, c), "Unauthorized")
 	}
 	select {
@@ -341,7 +344,8 @@ func TestABodyThatIsTooLarge(t *testing.T) {
 }
 
 // Each token has its own limits. A place is free again only when the Log is done
-// with the request, so that nobody can pile up work by giving up on requests.
+// with the request, so that nobody can pile up work by giving up on requests. An
+// `end` that is sent again has the place of the first one.
 func TestTooManyRequestsAtOnce(t *testing.T) {
 	s, url, _ := server(t)
 	log := newMemory()
@@ -366,14 +370,15 @@ func TestTooManyRequestsAtOnce(t *testing.T) {
 	<-arrived
 	cancel()
 	want(t, "a request that is given up fails", get(t, "it", gone), "true")
-	var others []chan string
-	for range maxOpen - 1 {
-		others = append(others, answers(t, url, askEnd, endBody("c", "1")))
+	var others, again []chan string
+	for i := range maxOpen - 1 {
+		others = append(others, answers(t, url, askEnd, endBody("c", fmt.Sprint(i+2))))
 	}
 	for a.opened() < maxOpen {
 		time.Sleep(time.Millisecond)
 	}
-	if status, text := ask(t, url, askHistory, "Bearer "+token, nil); status != 429 || text != "this run has 16 requests open already" {
+	const refusal = "this run has 256 requests open already"
+	if status, text := ask(t, url, askHistory, "Bearer "+token, nil); status != 429 || text != refusal {
 		t.Errorf("one more: %d %s", status, text)
 	}
 	if status, _ := ask(t, url, askHistory, "Bearer another-token-with-its-own-limits", nil); status != 200 {
@@ -381,7 +386,7 @@ func TestTooManyRequestsAtOnce(t *testing.T) {
 	}
 	release()
 	for _, c := range others {
-		want(t, "an end", get(t, "an end", c), "No Content")
+		want(t, "an end with another output", get(t, "an end", c), "Conflict")
 	}
 	for a.opened() > 0 {
 		time.Sleep(time.Millisecond)
@@ -389,40 +394,161 @@ func TestTooManyRequestsAtOnce(t *testing.T) {
 	if status, _ := ask(t, url, askHistory, "Bearer "+token, nil); status != 200 {
 		t.Errorf("after they were answered: %d", status)
 	}
+
+	if status, answer := ask(t, url, askBegin, "Bearer "+token, toolBody("d", "once")); answer != answerRun {
+		t.Fatal(status, answer)
+	}
+	arrived, release = block(log, "store", "d")
+	defer release()
+	first := answers(t, url, askEnd, endBody("d", "1"))
+	<-arrived
+	for range 3 {
+		again = append(again, answers(t, url, askEnd, endBody("d", "1")))
+	}
+	for _, c := range again {
+		still(t, "the same end", c)
+	}
+	if n, held := a.opened(), a.held.left(); n != 1 || held != maxHeld-int64(len(endBody("d", "1"))) {
+		t.Errorf("four of the same end have %d places and leave %d bytes", n, held)
+	}
+	release()
+	for _, c := range append(again, first) {
+		want(t, "the same end", get(t, "it", c), "No Content")
+	}
+	if log.ended != 2 {
+		t.Errorf("%d outputs are stored, want 2", log.ended)
+	}
 }
 
+// An `end` whose aw has given up goes on if it was sent again meanwhile, and what
+// went wrong with the first is told to the others too.
+func TestAnEndThatIsSentAgain(t *testing.T) {
+	s, url, _ := server(t)
+	log := newMemory()
+	a := register(t, s, token, log)
+	if status, answer := ask(t, url, askBegin, "Bearer "+token, toolBody("c", "once")); answer != answerRun {
+		t.Fatal(status, answer)
+	}
+	// Another request has the call, so that the first end has to wait for it.
+	arrived, release := block(log, "asked", "c")
+	defer release()
+	begin := answers(t, url, askBegin, toolBody("c", "once"))
+	<-arrived
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	first := in(func() string {
+		r := httptest.NewRequestWithContext(ctx, "POST", "/v1/calls/end", bytes.NewReader(endBody("c", "1")))
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		return http.StatusText(w.Code)
+	})
+	for a.opened() < 2 {
+		time.Sleep(time.Millisecond)
+	}
+	still(t, "the first end", first)
+	second := answers(t, url, askEnd, endBody("c", "1"))
+	still(t, "the second end", second)
+	cancel()
+	still(t, "the second end", second)
+	release()
+	want(t, "the begin", get(t, "the begin", begin), "OK")
+	// The call was given up by the second begin of a once call.
+	want(t, "the first end", get(t, "the first end", first), "Conflict")
+	want(t, "the second end", get(t, "the second end", second), "Conflict")
+	if n := len(a.ends); n != 0 {
+		t.Errorf("%d ends are still noted", n)
+	}
+}
+
+// What comes faster than the rate waits, and is not refused: aw never sends a
+// `begin` again.
 func TestTooManyRequestsInASecond(t *testing.T) {
-	s := NewServer(nil)
-	now := time.Now()
-	s.now = func() time.Time { return now }
-	register(t, s, token, newMemory())
-	register(t, s, "another-token-with-its-own-limits", newMemory())
-	passes := func(token string) (n int) {
-		for {
-			r := httptest.NewRequest("GET", "/v1/history", nil)
+	synctest.Test(t, func(t *testing.T) {
+		s := NewServer(nil)
+		a := register(t, s, token, newMemory())
+		register(t, s, "another-token-with-its-own-limits", newMemory())
+		send := func(ctx context.Context, token string) int {
+			r := httptest.NewRequestWithContext(ctx, "GET", "/v1/history", nil)
 			r.Header.Set("Authorization", "Bearer "+token)
 			w := httptest.NewRecorder()
 			s.ServeHTTP(w, r)
-			if w.Code != 200 {
-				if w.Code != 429 || !strings.Contains(w.Body.String(), "more than 100 requests in a second") {
-					t.Errorf("got %d %s", w.Code, w.Body)
-				}
-				return n
+			return w.Code
+		}
+		took := func(about string, want time.Duration, send func()) {
+			t.Helper()
+			start := time.Now()
+			send()
+			if d := time.Since(start); d < want || d > want+time.Millisecond {
+				t.Errorf("%s: it took %v, want %v", about, d, want)
 			}
-			n++
 		}
-	}
-	for _, step := range []struct {
-		after time.Duration
-		want  int
-	}{{0, burst}, {0, 0}, {10 * time.Millisecond, 1}, {time.Second, rate}, {time.Hour, burst}, {-time.Hour, 0}} {
-		now = now.Add(step.after)
-		if n := passes(token); n != step.want {
-			t.Errorf("%v later, %d requests passed, want %d", step.after, n, step.want)
+		all := func(token string, n int) func() {
+			return func() {
+				for range n {
+					if status := send(t.Context(), token); status != 200 {
+						t.Fatalf("got %d", status)
+					}
+				}
+			}
 		}
+		took("a burst", 0, all(token, burst))
+		took("two seconds of requests", 2*time.Second, all(token, 2*rate))
+		took("another run", 0, all("another-token-with-its-own-limits", burst))
+		took("as many as there can be at once", maxOpen*time.Second/rate, func() {
+			var wg sync.WaitGroup
+			for range maxOpen {
+				wg.Go(all(token, 1))
+			}
+			wg.Wait()
+		})
+		time.Sleep(time.Hour)
+		took("a burst after an hour", 0, all(token, burst))
+		took("and one more", time.Second/rate, all(token, 1))
+
+		// One that is given up has not used up its turn.
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		took("one that is given up", 0, func() {
+			if status := send(ctx, token); status != 503 {
+				t.Errorf("got %d", status)
+			}
+		})
+		took("the next one", time.Second/rate, all(token, 1))
+		took("one whose attempt ends", 0, func() {
+			done := make(chan int)
+			go func() { done <- send(t.Context(), token) }()
+			synctest.Wait()
+			a.End()
+			if status := <-done; status != 401 {
+				t.Errorf("got %d", status)
+			}
+		})
+	})
+}
+
+// An answer can be large, and stays in memory until it has left. So only so many
+// are made at once, and the others wait.
+func TestAnswersAtOnce(t *testing.T) {
+	s, url, _ := server(t)
+	log := newMemory()
+	a := register(t, s, token, log)
+	arrived, release := block(log, "history", "")
+	defer release()
+	var asked []chan string
+	for range 2 * maxAnswers {
+		asked = append(asked, answers(t, url, askHistory, nil))
 	}
-	if n := passes("another-token-with-its-own-limits"); n != burst {
-		t.Errorf("another run had %d", n)
+	for a.opened() < 2*maxAnswers || len(arrived) < maxAnswers {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if n := len(arrived); n != maxAnswers {
+		t.Errorf("%d are answered at once, want %d", n, maxAnswers)
+	}
+	release()
+	for _, c := range asked {
+		want(t, "the history", get(t, "it", c), "OK")
 	}
 }
 

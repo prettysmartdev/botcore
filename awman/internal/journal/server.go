@@ -23,12 +23,22 @@ import (
 const (
 	// maxBody is how large the body of a request may be.
 	maxBody = 8 << 20
-	// maxOpen is how many requests may be open at once.
-	maxOpen = 16
-	// rate is how many requests may come in a second, and burst how many of
-	// them at once.
-	rate  = 100
-	burst = 200
+	// maxOpen is how many requests may be open at once, those that wait included.
+	// One more is refused, and since aw never sends a `begin` again, that ends the
+	// run. So there is room for 64 tool calls at the same time whose `end` was
+	// sent three times each, as often as aw does while one is held, and for as many
+	// calls again.
+	maxOpen = 256
+	// rate is how many requests are let through in a second, and burst how many of
+	// them at once. The others wait. A rerun asks for all that it has done as fast
+	// as it can. The rate alone holds none up for longer than half a second, which is
+	// far below the time that aw gives a request.
+	rate  = 500
+	burst = 500
+	// maxAnswers is how many requests other than an `end` may be answered at once.
+	// The others wait. An answer can be as large as the largest body, or a whole
+	// history, and stays in memory until it has left.
+	maxAnswers = 16
 	// maxHeld is how much the bodies of the open requests may have together. A
 	// body stays in memory until its request is answered, and an `end` can be
 	// held for long. A request that finds too little room waits.
@@ -55,7 +65,6 @@ const transferTime = 30 * time.Second
 // or logs a token.
 type Server struct {
 	logger *slog.Logger
-	now    func() time.Time
 	// reading has maxRead, and parsing maxParsed.
 	reading, parsing *room
 
@@ -69,13 +78,22 @@ type Attempt struct {
 	server  *Server
 	token   Hash
 	journal *Journal
-	// held has maxHeld.
-	held *room
+	// held has maxHeld, and answering maxAnswers.
+	held, answering *room
 
-	mu    sync.Mutex
-	open  int
+	mu   sync.Mutex
+	open int
+	// ends are the `end`s that are being answered, by the hash of their body.
+	ends  map[Hash]*ending
 	spare float64 // of the rate
 	last  time.Time
+}
+
+// ending is an `end` that is being answered. err is its answer, once done is
+// closed.
+type ending struct {
+	done chan struct{}
+	err  error
 }
 
 // NewServer makes a server without attempts. A logger of nil is the default
@@ -84,7 +102,7 @@ func NewServer(logger *slog.Logger) *Server {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Server{logger: logger, now: time.Now, reading: newRoom(maxRead), parsing: newRoom(maxParsed), attempts: map[Hash]*Attempt{}}
+	return &Server{logger: logger, reading: newRoom(maxRead), parsing: newRoom(maxParsed), attempts: map[Hash]*Attempt{}}
 }
 
 // Register lets the requests with this token in. Each attempt needs a token of
@@ -95,7 +113,10 @@ func (s *Server) Register(token string, log Log) (*Attempt, error) {
 	if token == "" || strings.ContainsFunc(token, odd) {
 		return nil, errors.New("a token has to be printable ASCII without spaces")
 	}
-	a := &Attempt{server: s, token: sha256.Sum256([]byte(token)), held: newRoom(maxHeld), spare: burst, last: s.now()}
+	a := &Attempt{
+		server: s, token: sha256.Sum256([]byte(token)), held: newRoom(maxHeld), answering: newRoom(maxAnswers),
+		ends: map[Hash]*ending{}, spare: burst, last: time.Now(),
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.attempts[a.token] != nil {
@@ -152,22 +173,61 @@ func over() *Refusal {
 	return refuse(http.StatusUnauthorized, "the token names no run that is under way")
 }
 
-// admit takes one request from the limits, or says why it can't.
+// admit gives a request one of the attempt's places, or says why it can't.
 func (a *Attempt) admit() *Refusal {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	now := a.server.now()
-	a.spare = min(burst, a.spare+max(0, now.Sub(a.last).Seconds())*rate)
-	a.last = now
-	if a.spare < 1 {
-		return refuse(http.StatusTooManyRequests, "this run sends more than %d requests in a second", rate)
-	}
-	a.spare--
 	if a.open >= maxOpen {
 		return refuse(http.StatusTooManyRequests, "this run has %d requests open already", maxOpen)
 	}
 	a.open++
 	return nil
+}
+
+// turn waits until the rate lets one more request through, or ctx is over.
+func (a *Attempt) turn(ctx context.Context) error {
+	a.mu.Lock()
+	now := time.Now()
+	a.spare = min(burst, a.spare+now.Sub(a.last).Seconds()*rate)
+	a.last = now
+	// Below zero it is what those that wait have taken in advance.
+	a.spare--
+	wait := time.Duration(-a.spare / rate * float64(time.Second))
+	a.mu.Unlock()
+	if wait <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.spare++
+		return ctx.Err()
+	}
+}
+
+// join finds the same `end` if it is being answered already. Otherwise this one is
+// the first, and finish has to be called with its answer.
+func (a *Attempt) join(body []byte) (e *ending, first bool, finish func(error)) {
+	name := Hash(sha256.Sum256(body))
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if e := a.ends[name]; e != nil {
+		return e, false, nil
+	}
+	e = &ending{done: make(chan struct{})}
+	a.ends[name] = e
+	return e, true, func(err error) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		delete(a.ends, name)
+		e.err = err
+		close(e.done)
+	}
 }
 
 func (a *Attempt) leave() {
@@ -188,12 +248,25 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// The place is taken until the answer has left, also when aw has given up:
 	// this waits for the Log in any case.
-	defer a.leave()
+	leave := sync.OnceFunc(a.leave)
+	defer leave()
 
 	// What waits doesn't wait longer than aw or the attempt.
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	defer context.AfterFunc(a.journal.ctx, cancel)()
+	if err := a.turn(ctx); err != nil {
+		respond(w, token, nil, a.gone(err))
+		return
+	}
+	function := r.Method + " " + r.URL.Path
+	if function != endFunction {
+		if err := a.answering.take(ctx, 1); err != nil {
+			respond(w, token, nil, a.gone(err))
+			return
+		}
+		defer a.answering.give(1)
+	}
 	size := r.ContentLength
 	switch {
 	case size < 0: // it doesn't say
@@ -205,7 +278,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		respond(w, token, nil, a.gone(err))
 		return
 	}
-	defer a.held.give(size)
+	release := sync.OnceFunc(func() { a.held.give(size) })
+	defer release()
 	if err := s.reading.take(ctx, size); err != nil {
 		respond(w, token, nil, a.gone(err))
 		return
@@ -218,6 +292,27 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		respond(w, token, nil, err)
 		return
 	}
+	work, finish := ctx, func(error) {}
+	if function == endFunction {
+		e, first, ended := a.join(body)
+		if !first {
+			// aw has sent it again, because the first one takes long. This one needs
+			// nothing but the answer to that.
+			body = nil
+			arrived()
+			release()
+			leave()
+			select {
+			case <-e.done:
+				respond(w, token, nil, e.err)
+			case <-ctx.Done():
+				respond(w, token, nil, a.gone(ctx.Err()))
+			}
+			return
+		}
+		// Others may wait for this one, so it goes on when its own aw has given up.
+		work, finish = a.journal.ctx, ended
+	}
 	type result struct {
 		answer []byte
 		err    error
@@ -225,20 +320,22 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	done := make(chan result, 1)
 	// Beside this, since the Log may take its time when the attempt has ended.
 	go func() {
+		var got result
 		defer func() {
 			if p := recover(); p != nil {
 				s.logger.Error("a request of a run's journal panicked", "panic", p)
-				done <- result{err: refuse(http.StatusInternalServerError, "the journal could not answer")}
+				got = result{err: refuse(http.StatusInternalServerError, "the journal could not answer")}
 			}
+			finish(got.err)
+			done <- got
 		}()
-		if err := s.parsing.take(ctx, 1); err != nil {
-			done <- result{err: a.gone(err)}
+		if err := s.parsing.take(work, 1); err != nil {
+			got.err = a.gone(err)
 			return
 		}
 		read := sync.OnceFunc(func() { s.parsing.give(1); arrived() })
 		defer read()
-		answer, err := a.answer(r.Context(), r.Method+" "+r.URL.Path, token, body, read)
-		done <- result{answer, err}
+		got.answer, got.err = a.answer(work, function, token, body, read)
 	}()
 	var got result
 	select {
@@ -296,13 +393,15 @@ func (a *Attempt) read(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 	return buffer.Bytes(), nil
 }
 
+const endFunction = "POST /v1/calls/end"
+
 // answer is the body of a success. It is empty for an `end`. read is called once
 // all of the request's body was looked at.
 func (a *Attempt) answer(ctx context.Context, function, token string, body []byte, read func()) ([]byte, error) {
 	switch function {
 	case "POST /v1/calls/begin":
 		return a.journal.begin(ctx, body, token, read)
-	case "POST /v1/calls/end":
+	case endFunction:
 		return nil, a.journal.end(ctx, body, read)
 	case "GET /v1/history":
 		read()
