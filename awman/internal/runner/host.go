@@ -145,12 +145,12 @@ func (r *record) end() string {
 	r.attempt.End()
 	select {
 	case <-r.attempt.Idle():
-		_ = r.settled(context.Background())
 	case <-r.a.turn.Done():
 	}
 	if r.keep != nil {
-		// A step on its way to botcore would set the thread's refs after a later
-		// one has.
+		// What aw was told is taken gets stored, unless that has failed. And a
+		// step on its way to botcore would set the thread's refs after a later one
+		// has.
 		r.keep.rest()
 	}
 	// Whatever is still under way changes nothing of the session any more.
