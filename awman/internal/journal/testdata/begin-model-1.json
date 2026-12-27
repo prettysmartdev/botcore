@@ -1,0 +1,3 @@
+{"kind": "model", "key": "model/1", "name": null, "effect": null,
+ "input": {"system":["You are a helpful assistant."],"system_sha256":"0e66e5597254e63726a912a331317c7674ba0913bbe5fd3af2150521145aaf62","messages":{"base":null,"new":[{"role":"user","parts":[{"type":"text","text":"what do my notes say?"}]}],"sha256":"6aef83c3d51ebf8dbb14ceb6376602c5c6127a3b8fb67a58dfb368212d42526d"},"tools":[{"name":"read_file","description":"Reads a file.","input-schema":"{\"type\":\"object\"}","ext":[["aw.effect","\"pure\""]]}],"tools_sha256":"eab6eefb265d53148a1970c57170851fee0accca1714f20b225e7928f72f7733","params":[["max-tokens","1024"]],"meta":[]},
+ "input_sha256": "0ed2bc0b14550a4cf043d59caf8293c95814a67b3937403270c2a8f5d5fadbd5"}

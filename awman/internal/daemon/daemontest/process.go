@@ -80,11 +80,20 @@ func Process(command func(run *Run) (*exec.Cmd, error)) Agent {
 		switch {
 		case ctx.Err() != nil:
 			return ctx.Err()
+		case killed(cmd.ProcessState):
+			// awman gives the exit code that a container has then.
+			return fmt.Errorf("the agent in %s exited with status 137", cmd.Dir)
 		case err != nil:
 			return fmt.Errorf("the agent in %s ended: %w", cmd.Dir, err)
 		}
 		return nil
 	}
+}
+
+// killed reports whether a process was ended by SIGKILL.
+func killed(p *os.ProcessState) bool {
+	status, ok := p.Sys().(syscall.WaitStatus)
+	return ok && status.Signaled() && status.Signal() == syscall.SIGKILL
 }
 
 func lines(r io.Reader, fn func([]byte)) {

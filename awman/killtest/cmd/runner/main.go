@@ -60,6 +60,17 @@ func serve(ctx context.Context, file string) error {
 	if missing := status.Missing(); len(missing) > 0 {
 		return fmt.Errorf("awman lacks what the runner needs (%s)", strings.Join(missing, ", "))
 	}
+	host := runner.NewHost(cfg.JournalPort, log)
+	defer host.Close()
+	o.Journal = host
+	runtimes, journaled := make([]runtime.Runtime, len(cfg.Runtimes)), false
+	for i, r := range cfg.Runtimes {
+		rt := runner.New(r, api, o)
+		if err := rt.Fits(status); err != nil {
+			return err
+		}
+		runtimes[i], journaled = rt, journaled || r.Journal
+	}
 	socket, err := api.Socket()
 	if err != nil {
 		return err
@@ -69,6 +80,11 @@ func serve(ctx context.Context, file string) error {
 		return err
 	}
 	defer release()
+	if journaled {
+		if err := host.Listen(status.HostAddress); err != nil {
+			return err
+		}
+	}
 	cleaning, done := context.WithTimeout(ctx, time.Minute)
 	_, err = runner.Clean(cleaning, api, o)
 	done()
@@ -76,10 +92,6 @@ func serve(ctx context.Context, file string) error {
 		return fmt.Errorf("stopping what an earlier runner left behind: %w", err)
 	}
 
-	runtimes := make([]runtime.Runtime, len(cfg.Runtimes))
-	for i, r := range cfg.Runtimes {
-		runtimes[i] = runner.New(r, api, o)
-	}
 	return runtime.Run(ctx, runtime.Config{
 		URL: cfg.Botcore, Token: token, Runtimes: runtimes, MaxThreads: cfg.MaxThreads, Logger: log,
 	})

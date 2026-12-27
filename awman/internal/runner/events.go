@@ -29,6 +29,9 @@ const (
 	Fresh = "fresh"
 	// Resumed: the agent's own conversation, from where the last turn left it.
 	Resumed = "resumed"
+	// Replayed: the turn ran again, in a new conversation, and what the agent
+	// had finished before came back from the journal.
+	Replayed = "replayed"
 )
 
 // StreamText is the value of Start.Stream for an agent whose tool calls and
@@ -39,7 +42,7 @@ const StreamText = "text"
 type Start struct {
 	// Agent is awman's name for the agent.
 	Agent string `json:"agent"`
-	// Conversation is Fresh or Resumed.
+	// Conversation is Fresh, Resumed or Replayed.
 	Conversation string `json:"conversation"`
 	// Stream says what the turn's events can hold. It is always StreamText:
 	// text, and summaries of what the agent does.
@@ -53,7 +56,8 @@ type Text struct {
 
 // ToolCall is the data of an EventToolCall.
 type ToolCall struct {
-	// ID is the runner's own number for the call in this turn.
+	// ID is the runner's own number for the call in this turn. With a journal,
+	// the number of the turn's command comes before it.
 	ID string `json:"id"`
 	// Title is awman's summary of the call, of 200 characters at most.
 	Title  string `json:"title,omitempty"`
@@ -69,8 +73,8 @@ type Activity struct {
 
 // Stop is the data of an EventStop.
 type Stop struct {
-	// Recovered says how the agent got its memory for this turn: Fresh or
-	// Resumed.
+	// Recovered says how the agent got its memory for this turn: Fresh, Resumed
+	// or Replayed.
 	Recovered string `json:"recovered"`
 	// Error is awman's code for why the command failed, or empty.
 	Error string `json:"error,omitempty"`

@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -221,14 +223,19 @@ func (c *Client) Submit(ctx context.Context, key string, n NewCommand) (Command,
 	case len(literal(n.Prompt)) > MaxPrompt:
 		return Command{}, ErrPromptTooLong
 	}
+	secrets, err := plainSecrets(n)
+	if err != nil {
+		return Command{}, err
+	}
 	h := http.Header{"Idempotency-Key": {key}}
 	if n.Traceparent != "" {
 		h.Set("Traceparent", n.Traceparent)
 	}
 	var w wireCommand
-	_, err := c.call(ctx, request{
+	_, err = c.call(ctx, request{
 		method: "POST", path: "/worker/commands", header: h,
-		body: wireNewCommand{Session: n.Session, Subcommand: "exec prompt", Args: arguments(n), Labels: n.Labels},
+		body:    wireNewCommand{Session: n.Session, Subcommand: "exec prompt", Args: arguments(n), Labels: n.Labels, Secrets: secrets},
+		secrets: n.Secrets,
 	}, &w)
 	if err != nil {
 		return Command{}, err
@@ -263,6 +270,68 @@ func (c *Client) CloseProfile(ctx context.Context, key, session, agent, profile 
 	return cmd, nil
 }
 
+var secretName = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
+
+// plainSecrets are the values of the command's secrets and variables as awman
+// gets them. It refuses what awman would, with an error that never has a value in
+// it.
+func plainSecrets(n NewCommand) (map[string]string, error) {
+	if len(n.Secrets)+len(n.Variables) > MaxSecrets {
+		return nil, fmt.Errorf("a command can have %d secrets at most", MaxSecrets)
+	}
+	out := make(map[string]string, len(n.Secrets)+len(n.Variables))
+	add := func(name, value string) error {
+		_, twice := out[name]
+		switch {
+		case len(name) > maxSecretName || !secretName.MatchString(name):
+			// The name isn't shown either: the two could have been mixed up.
+			return errors.New("the name of a secret must be made of capital letters, digits and _")
+		case value == "" || len(value) > MaxSecret || strings.Contains(value, "\x00"):
+			return fmt.Errorf("the secret %s must have 1 to %d bytes and no zero byte", name, MaxSecret)
+		case twice:
+			return fmt.Errorf("%s is both a secret and a variable", name)
+		}
+		out[name] = value
+		return nil
+	}
+	for name, value := range n.Secrets {
+		if err := add(name, string(value)); err != nil {
+			return nil, err
+		}
+	}
+	for name, value := range n.Variables {
+		if err := add(name, value); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// shortestPart is how much of a secret has to be at the end of a text to be
+// taken for a piece of it.
+const shortestPart = 8
+
+// Hide puts word in the place of a secret in a text. If the text was cut off
+// within the secret, its end is the secret's beginning, and that goes too. awman
+// marks a cut with an ellipsis.
+func Hide(text, secret, word string) string {
+	if secret == "" {
+		return text
+	}
+	text = strings.ReplaceAll(text, secret, word)
+	rest, mark := strings.CutSuffix(text, "…")
+	for n := min(len(secret)-1, len(rest)); n >= shortestPart; n-- {
+		if strings.HasSuffix(rest, secret[:n]) {
+			rest = rest[:len(rest)-n] + word
+			if mark {
+				rest += "…"
+			}
+			return rest
+		}
+	}
+	return text
+}
+
 // arguments are what "awman exec prompt" gets. A value is joined to its option,
 // so that one with a dash in front stays a value. After "--" awman reads no
 // options, and what follows is the prompt.
@@ -274,7 +343,12 @@ func (c *Client) CloseProfile(ctx context.Context, key, session, agent, profile 
 // without a terminal always does. The other value, auto, would let awman fall
 // back to guessing if it ever ran one of these commands with a terminal. awman
 // takes the option only with a profile, so a command without a profile has
-// neither, and awman does start that one again after a crash.
+// neither, and awman does start that one again after a crash. awman refuses the
+// option for aw, so a command can be Plain.
+//
+// awman puts a secret into the agent's environment only if an overlay asks for
+// its name. awman stores the arguments, so they have the name and never the
+// value.
 func arguments(n NewCommand) []string {
 	var args []string
 	option := func(name, value string) {
@@ -285,10 +359,18 @@ func arguments(n NewCommand) []string {
 	option("agent", n.Agent)
 	option("model", n.Model)
 	option("settings-profile", n.Profile)
-	if n.Profile != "" {
+	if n.Profile != "" && !n.Plain {
 		option("automation", "require_full")
 	}
+	if n.Yolo {
+		args = append(args, "--yolo")
+	}
 	option("agent-session", n.Resume)
+	names := slices.AppendSeq(slices.Collect(maps.Keys(n.Secrets)), maps.Keys(n.Variables))
+	slices.Sort(names)
+	for _, name := range names {
+		option("overlay", "env("+name+")")
+	}
 	return append(args, "--", literal(n.Prompt))
 }
 

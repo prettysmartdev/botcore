@@ -40,6 +40,7 @@ type snaps struct {
 	// files has those of each snapshot that was ever stored, by its id.
 	files map[string]string
 	of    map[string]core.ThreadID // whose each one is
+	by    map[string]string        // the session that took it
 	// gone are the snapshots that were stored and then removed.
 	gone map[string]bool
 	// again are those that awman named as the newest after it had removed them.
@@ -78,7 +79,7 @@ type host struct {
 func newSnaps(t *testing.T, lease time.Duration) *snaps {
 	return &snaps{
 		env: newEnv(t, lease), refs: map[core.ThreadID]map[string]string{}, files: map[string]string{},
-		of: map[string]core.ThreadID{}, gone: map[string]bool{}, again: map[string]bool{}, lost: map[string]bool{}, clones: map[string]origin{},
+		of: map[string]core.ThreadID{}, by: map[string]string{}, gone: map[string]bool{}, again: map[string]bool{}, lost: map[string]bool{}, clones: map[string]origin{},
 	}
 }
 
@@ -117,6 +118,10 @@ func (s *snaps) addHost() *host {
 		}
 		c := clones.New(d, h.dir, filepath.Join(bin, "fakeagent"), s.ledger.srv.URL)
 		c.Started = h.started
+		if h.journal != "" {
+			c.Journal = h.journal
+			d.Look(c.Look)
+		}
 		d.Agent(c.Agent())
 		d.Setup(func(ctx context.Context, made daemontest.Session) error {
 			h.cloned(made)
@@ -179,6 +184,9 @@ func (h *host) passed(name string, req []byte, status int, answer []byte) {
 			s.refs[core.ThreadID(th)] = map[string]string{}
 		}
 		maps.Copy(s.refs[core.ThreadID(th)], refs)
+		if s.journaled && strings.HasPrefix(name, commit) {
+			defer s.callStored(core.ThreadID(th), strings.TrimPrefix(name, commit), string(req))
+		}
 	case name == take:
 		var got struct {
 			ID      string `json:"id"`
@@ -195,7 +203,7 @@ func (h *host) passed(name string, req []byte, status int, answer []byte) {
 		here := map[string]bool{}
 		for _, n := range h.d.Snapshots(repo, string(th)) {
 			if n.State == daemon.SnapshotStored {
-				here[n.ID], s.files[n.ID], s.of[n.ID] = true, n.Files, th
+				here[n.ID], s.files[n.ID], s.of[n.ID], s.by[n.ID] = true, n.Files, th, n.Session
 			}
 		}
 		for id, of := range s.of {
@@ -233,15 +241,21 @@ func (h *host) started(run *daemontest.Run, files string) {
 	defer s.mu.Unlock()
 	if !slices.ContainsFunc(s.begun, func(b begun) bool { return b.session == run.Session }) {
 		// The runner has stored the refs before it submits, so they say where
-		// the session comes from.
+		// the session comes from. Or the session had a turn before whose agent
+		// never started, and then the ref can have a snapshot of its own.
 		of := s.clones[run.Session]
-		if id := s.refs[s.ledger.threadOf(run.Prompt)][rt.RefSnapshot]; of.from != id {
+		if id := s.refs[s.ledger.threadOf(run.Prompt)][rt.RefSnapshot]; of.from != id && s.by[id] != run.Session {
 			s.t.Errorf("a new session starts from the snapshot %q, and the ref is %q", of.from, id)
 		}
 		// awman merges the branch into a snapshot that is older than it.
 		if files != of.files && !(of.from != "" && holds(files, of.files)) {
 			s.t.Errorf("the first agent of a new session found the files %s, want %s", files, of.files)
 		}
+	}
+	if token := run.Env[rt.TokenSecret]; token != "" {
+		s.env.mu.Lock()
+		s.tokens = append(s.tokens, token)
+		s.env.mu.Unlock()
 	}
 	s.begun = append(s.begun, begun{h, run.Prompt, run.Session, files})
 }

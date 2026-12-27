@@ -81,8 +81,11 @@ type Daemon struct {
 	lateEvents    bool
 	failPush      *Failure
 	loseAnswers   int
+	secretsOff    bool
+	hostAddress   string // empty if awman gives none
 	snapshotsOff  bool
 	holdSnapshots bool
+	look          func(session string) (string, bool) // see Look
 	failSnapshots string
 	busyReleases  int
 	incomplete    [2]string // the path and the reason of what a snapshot would miss
@@ -145,6 +148,10 @@ type command struct {
 	read            int // how many events have been sent to someone
 	run             *Run
 	execution       string
+	// secretNames are stored with the command, and secrets only in memory,
+	// until the command has ended.
+	secretNames []string
+	secrets     map[string]string
 }
 
 // Start starts a stand-in that ends with the test. Without an Agent, every
@@ -173,7 +180,8 @@ func newDaemon(t host, dir string) *Daemon {
 	return &Daemon{
 		t: t, dir: dir, socket: filepath.Join(dir, "api.sock"),
 		changed: make(chan struct{}), keys: map[string]*answer{}, store: newStore(), maxJobs: DefaultMaxJobs,
-		agent: func(context.Context, *Run) error { return nil },
+		hostAddress: "127.0.0.1",
+		agent:       func(context.Context, *Run) error { return nil },
 	}
 }
 
@@ -289,6 +297,20 @@ func (d *Daemon) FailPush(f *Failure) {
 	d.set(func() { d.failPush = f })
 }
 
+// SecretsOff has the stand-in behave as an awman without command secrets: it
+// takes no notice of them.
+func (d *Daemon) SecretsOff(on bool) {
+	d.set(func() { d.secretsOff = on })
+}
+
+// HostAddress sets the address that awman gives for a process of the machine
+// that its sandboxes are to reach. With an empty one, awman gives none, as one
+// that doesn't know of it. The real one can only change over a restart, which
+// is up to the test. It is 127.0.0.1 at first.
+func (d *Daemon) HostAddress(address string) {
+	d.set(func() { d.hostAddress = address })
+}
+
 // LoseAnswers breaks the connection instead of answering the next n requests
 // that change something. Their work is done all the same. Go's HTTP client
 // sends some requests again by itself then, and each of these counts.
@@ -321,6 +343,7 @@ func (d *Daemon) Kill() {
 	d.up = false
 	d.life++
 	for _, c := range d.commands {
+		c.secrets = nil
 		if c.run != nil {
 			c.run.lost = true
 		}
@@ -339,14 +362,15 @@ func (d *Daemon) Kill() {
 // Restart starts the daemon again, and kills it first if it runs. It does with
 // what it finds what awman does:
 //
-//   - A command with a profile whose sandbox had started ends with the error
+//   - A command with --automation whose sandbox had started ends with the error
 //     execution_lost. Its sandbox is not stopped. While that runs, awman
 //     refuses every command with the same profile, with settings_profile_busy.
 //   - If such a command was being cancelled, it ends as cancelled. Its sandbox
 //     is not stopped either.
 //   - Any other running command is queued again, with the next attempt. Its old
-//     sandbox is stopped first.
-//   - A queued command stays queued.
+//     sandbox is stopped first, or keeps the profile busy if it has one.
+//   - A queued command stays queued. If it had secrets, they are lost, and it
+//     fails with secrets_lost when its turn comes.
 //   - A session that was being set up has failed, and is closed.
 //   - A pending snapshot has failed, with daemon_restarted.
 //
@@ -403,11 +427,8 @@ func (d *Daemon) recover(c *command) {
 	started := c.run != nil
 	c.events = c.events[:c.read]
 	switch {
-	case started && c.opts.profile != "":
-		c.profile().left = c.run
-		if !c.run.alive() {
-			c.profile().left = nil
-		}
+	case started && c.opts.automation != "":
+		c.leave()
 		automation := map[string]any{
 			"execution_id": c.execution, "native_session_id": nil, "last_turn_id": nil,
 			"native_start_mode": "default", "workspace_access": "read_write", "status_support": "none",
@@ -424,16 +445,29 @@ func (d *Daemon) recover(c *command) {
 		})
 	case c.cancelled != "":
 		if started {
-			c.run.stop()
+			c.leave()
 		}
 		d.end(c, daemon.Cancelled, "cancelled", cancelledResult("step"))
 	default:
 		if started {
-			c.run.stop()
+			c.leave()
 		}
 		c.run = nil
 		c.status, c.started = daemon.Queued, ""
 		c.attempt++
+	}
+}
+
+// leave has a command's sandbox outlive the daemon. With a profile, it goes on and
+// keeps that busy. Without one, awman stops it.
+func (c *command) leave() {
+	if c.opts.profile == "" {
+		c.run.stop()
+		return
+	}
+	c.profile().left = nil
+	if c.run.alive() {
+		c.profile().left = c.run
 	}
 }
 
@@ -499,6 +533,9 @@ type Command struct {
 	Labels map[string]string
 	// The rest is what awman read from Args.
 	Agent, Model, Profile, Resume, Prompt string
+	// SecretNames are the names of the command's secrets. awman never shows
+	// their values.
+	SecretNames []string
 	// CancelAsked says that somebody asked to cancel the command.
 	CancelAsked bool
 }
@@ -525,7 +562,7 @@ func (d *Daemon) Commands() []Command {
 			ID:         c.id, Session: c.session.id, Status: c.status, Attempt: c.attempt, Starts: c.starts, Code: c.code,
 			Key: c.key, Args: slices.Clone(c.args), Header: c.header.Clone(), Labels: c.labels,
 			Agent: c.opts.agent, Model: c.opts.model, Profile: c.opts.profile, Resume: c.opts.resume, Prompt: c.opts.prompt,
-			CancelAsked: c.cancelled != "",
+			CancelAsked: c.cancelled != "", SecretNames: slices.Clone(c.secretNames),
 		}
 	}
 	return out

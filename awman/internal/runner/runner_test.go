@@ -127,7 +127,9 @@ type process struct {
 	command    func(ctx context.Context, id string, next func() (daemon.Command, error)) (daemon.Command, error)
 	unfinished func(next func() ([]daemon.Command, error)) ([]daemon.Command, error)
 	events     func(daemon.Event)                     // sees each one before the runner does
+	again      func(daemon.Event) bool                // makes one of a second attempt
 	release    func(ctx context.Context, keep string) // runs before a release reaches awman
+	take       func()                                 // runs before a request for a snapshot reaches awman
 	create     func(daemon.Session) daemon.Session    // changes awman's answer
 
 	dead chan struct{}
@@ -232,6 +234,9 @@ func (p *process) Events(ctx context.Context, id, after string) iter.Seq2[daemon
 			if err == nil && p.events != nil {
 				p.events(ev)
 			}
+			if err == nil && p.again != nil && p.again(ev) {
+				ev.Attempt = 2
+			}
 			if !yield(ev, err) || err != nil {
 				return
 			}
@@ -249,6 +254,8 @@ type fixture struct {
 	o   Options
 	log *logbook
 	ledger
+	// host is the journal of a runtime that has one.
+	host host
 	// secrets are more texts that nobody may see in the thread.
 	secrets []string
 
@@ -290,6 +297,9 @@ func start(t *testing.T, s setup) *fixture {
 	f.o.Logger = slog.New(slog.NewTextHandler(f.log, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	if s.cfg != nil {
 		s.cfg(&f.cfg)
+	}
+	if f.cfg.Journal && f.o.Journal == nil {
+		f.o.Journal = &f.host
 	}
 	f.d.Agent(func(ctx context.Context, run *daemontest.Run) error {
 		f.mu.Lock()
@@ -424,7 +434,10 @@ func (f *fixture) failed(turn core.TurnID, want string) {
 func (f *fixture) wantNoLeak(turn core.TurnID, end runtimetest.End) {
 	f.t.Helper()
 	secrets := append([]string{f.d.Socket(), f.d.Home()}, f.secrets...)
-	for _, r := range f.Refs() {
+	for name, r := range f.Refs() {
+		if name == RefJournal {
+			continue // a number, which is in many texts
+		}
 		secrets = append(secrets, r.Value)
 		secrets = append(secrets, strings.Fields(r.Value)...)
 	}
@@ -613,7 +626,12 @@ func (t unstorableTurn) Step(ctx context.Context, key string, e runtime.Effect, 
 }
 
 func (p *process) TakeSnapshot(ctx context.Context, session string, t daemon.TakeSnapshot) (daemon.Snapshot, error) {
-	return through(ctx, p, func() (daemon.Snapshot, error) { return p.API.TakeSnapshot(ctx, session, t) })
+	return through(ctx, p, func() (daemon.Snapshot, error) {
+		if p.take != nil {
+			p.take()
+		}
+		return p.API.TakeSnapshot(ctx, session, t)
+	})
 }
 
 func (p *process) SnapshotState(ctx context.Context, session, id string, wait time.Duration) (daemon.Snapshot, error) {

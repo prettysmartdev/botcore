@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,7 +21,6 @@ import (
 	"github.com/prettysmartdev/botcore/awman/internal/config"
 	"github.com/prettysmartdev/botcore/awman/internal/daemon"
 	"github.com/prettysmartdev/botcore/awman/internal/lease"
-	"github.com/prettysmartdev/botcore/sdk/core"
 	"github.com/prettysmartdev/botcore/sdk/runtime"
 )
 
@@ -57,13 +57,20 @@ const (
 	// works in another session while it is set, the files are lost; the ref is
 	// cleared only after a turn has failed to say so.
 	RefUnsaved = "awman.unsaved"
+	// RefJournal is the number of an event in the thread's log. What the next
+	// turn has to know of the agent's conversation is after it.
+	RefJournal = "awman.journal"
 )
 
 // LabelThread is the label that a thread's awman session carries, with the
 // thread's id as its value. LabelTurn is the same for a command and its turn.
+// With a journal a turn can have several commands, one for each time it ran, and
+// LabelStart is the command's number among them. A runner that lost the thread
+// must stop its own and no later one.
 const (
 	LabelThread = "botcore/thread"
 	LabelTurn   = "botcore/turn"
+	LabelStart  = "botcore/start"
 )
 
 // Options are the times that the runtime keeps. A zero value has its default.
@@ -96,6 +103,9 @@ type Options struct {
 	// DaemonWait is for how long the awman daemon may be away during a turn
 	// before the turn fails. The default is 30 seconds.
 	DaemonWait time.Duration
+	// Journal serves the runtimes with journal = true. They are refused without
+	// it.
+	Journal JournalHost
 	// Logger is optional. The default is slog.Default().
 	Logger *slog.Logger
 }
@@ -144,11 +154,14 @@ func New(cfg config.Runtime, api daemon.API, o Options) *Runtime {
 // Name is the entry's name.
 func (r *Runtime) Name() string { return r.cfg.Name }
 
-// Capabilities are all off. Without Replay, botcore fails a turn that lost its
-// runner instead of starting it again, which is what on_interrupt = "stop"
-// promises: the agent may have acted outside its workspace, and nothing here
-// knows how far it got.
-func (r *Runtime) Capabilities() runtime.Capabilities { return runtime.Capabilities{} }
+// Capabilities are all off without a journal. Without Replay, botcore fails a
+// turn that lost its runner instead of starting it again, which is what
+// on_interrupt = "stop" promises: the agent may have acted outside its
+// workspace, and nothing here knows how far it got. With a journal, that knows,
+// and the turn runs again.
+func (r *Runtime) Capabilities() runtime.Capabilities {
+	return runtime.Capabilities{Replay: r.cfg.Journal}
+}
 
 // Version is the version of what the runtime stores in steps and refs, not of
 // the build.
@@ -199,6 +212,11 @@ func (r *Runtime) open(ctx context.Context, th runtime.Thread, log *slog.Logger)
 		snapshot: th.Refs[RefSnapshot].Value, last: th.Refs[RefSession].Value,
 		unsaved: th.Refs[RefUnsaved].Value, only: th.Refs[RefUnsaved].Value,
 	}
+	// If the ref can't be read, the whole log is.
+	s.since, _ = strconv.ParseInt(th.Refs[RefJournal].Value, 10, 64)
+	if err := s.reach(ctx); err != nil {
+		return nil, err
+	}
 	if err := r.attach(ctx, s); err != nil {
 		return nil, err
 	}
@@ -210,11 +228,11 @@ func (r *Runtime) open(ctx context.Context, th runtime.Thread, log *slog.Logger)
 	s.tidy(s.snapshot)
 	if sess, conv, ok := strings.Cut(th.Refs[RefConversation].Value, " "); ok && sess == id {
 		s.stored = conv
-		if s.conversation == "" {
+		if s.conversation == "" && !r.cfg.Journal {
 			s.conversation = conv
 		}
 	}
-	if s.conversation == "" {
+	if s.conversation == "" && !r.cfg.Journal {
 		// A turn that was cut off before its end could store nothing, and
 		// awman has the conversation since the command ended. Without it, the
 		// agent would forget all that it did in the clone.
@@ -582,16 +600,16 @@ func sleep(ctx context.Context, d time.Duration) error {
 
 // chase goes on trying to cancel a command that could not be cancelled because
 // awman was away, so that it can't start, or run on, once awman is back. id is
-// the command, or empty if nobody knows whether awman has one for the turn: it
-// is then looked for by the turn's label, once. It touches no other command,
-// since the thread can have another owner by now.
-func (r *Runtime) chase(session string, turn core.TurnID, id string, log *slog.Logger) {
+// the command, or empty if nobody knows whether awman has it: it is then looked
+// for by its own labels, once. It touches no other command, since the thread can
+// have another owner by now.
+func (r *Runtime) chase(session string, own map[string]string, id string, log *slog.Logger) {
 	go func() {
 		ctx, done := context.WithTimeout(context.Background(), r.o.Chase)
 		defer done()
 		wait := r.o.Poll
 		for {
-			err := r.cancelLeft(ctx, session, turn, id)
+			err := r.cancelLeft(ctx, session, own, id)
 			if err == nil {
 				log.Warn("cancelled the turn's command after awman came back")
 				return
@@ -610,14 +628,14 @@ func (r *Runtime) chase(session string, turn core.TurnID, id string, log *slog.L
 
 var errNothingLeft = errors.New("awman has no command of the turn")
 
-func (r *Runtime) cancelLeft(ctx context.Context, session string, turn core.TurnID, id string) error {
+func (r *Runtime) cancelLeft(ctx context.Context, session string, own map[string]string, id string) error {
 	if id == "" {
 		left, err := r.api.Unfinished(ctx, session)
 		if err != nil {
 			return err
 		}
 		for _, c := range left {
-			if c.Labels[LabelTurn] == string(turn) {
+			if carries(c, own) {
 				id = c.ID
 			}
 		}

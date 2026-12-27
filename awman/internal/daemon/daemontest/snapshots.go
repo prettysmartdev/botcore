@@ -212,6 +212,33 @@ func (d *Daemon) HoldSnapshots(on bool) {
 	})
 }
 
+// EndSnapshot ends one snapshot that HoldSnapshots keeps pending: it is stored, or
+// fails with a code if there is one. The others stay as they are.
+func (d *Daemon) EndSnapshot(id, code string) {
+	d.set(func() {
+		for _, s := range d.sessions {
+			for _, n := range s.snapshots {
+				if n.ID != id || n.State != daemon.SnapshotPending {
+					continue
+				}
+				hold, fail := d.holdSnapshots, d.failSnapshots
+				d.holdSnapshots, d.failSnapshots = false, code
+				d.push(s, n)
+				d.holdSnapshots, d.failSnapshots = hold, fail
+				return
+			}
+		}
+		d.t.Errorf("ending the snapshot %q, which isn't pending", id)
+	})
+}
+
+// Look has each new snapshot take the files that fn finds in the session's clone
+// at that moment. Without it, a snapshot has what the agent said last with
+// Run.Write. If ok is false, there is no clone to look into.
+func (d *Daemon) Look(fn func(session string) (files string, ok bool)) {
+	d.set(func() { d.look = fn })
+}
+
 // BusyReleases has awman refuse the next n requests to release snapshots, as it
 // does when too many are under way.
 func (d *Daemon) BusyReleases(n int) {
@@ -520,6 +547,11 @@ func (d *Daemon) takeSnapshot(r *http.Request) (int, any) {
 		return 409, map[string]any{
 			"code": "snapshot_incomplete", "error": "the snapshot would miss " + d.incomplete[0],
 			"details": map[string]any{"path": d.incomplete[0], "reason": d.incomplete[1]},
+		}
+	}
+	if d.look != nil {
+		if files, ok := d.look(s.id); ok {
+			s.files = files
 		}
 	}
 	wait := in.Wait == nil || *in.Wait

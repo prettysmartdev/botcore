@@ -1,0 +1,6 @@
+{"messages": [
+  {"role":"user","parts":[{"type":"text","text":"what do my notes say?"}]},
+  {"role":"assistant","parts":[{"type":"text","text":"Let me look."},{"type":"tool-call","id":"toolu_01","name":"read_file","arguments":"{\"path\":\"notes.txt\"}"}]},
+  {"role":"tool","parts":[{"type":"tool-result","call-id":"toolu_01","content":[{"type":"text","text":"buy milk"}],"is-error":false}]},
+  {"role":"assistant","parts":[{"type":"text","text":"They say to buy milk."}]}
+]}

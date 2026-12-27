@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"encoding/json"
 	"errors"
 	"slices"
 )
@@ -16,11 +17,21 @@ type wireStatus struct {
 	Features map[string]struct {
 		MaxJobs *int `json:"max_concurrent_jobs"`
 	} `json:"features"`
+	// HostAccess is read by itself, so that a shape that isn't known counts as
+	// none and doesn't break the rest.
+	HostAccess json.RawMessage `json:"host_access"`
 }
 
 func (w wireStatus) status() Status {
 	s := Status{Version: w.Version, Capabilities: w.Capabilities, MaxJobs: w.MaxJobs}
 	s.Snapshots = slices.Contains(w.Capabilities, "workspace_snapshots")
+	s.Secrets = slices.Contains(w.Capabilities, "command_secrets")
+	var access struct {
+		Address string `json:"address"`
+	}
+	if json.Unmarshal(w.HostAccess, &access) == nil {
+		s.HostAddress = access.Address
+	}
 	if m := w.Features["worker"].MaxJobs; m != nil && (s.MaxJobs <= 0 || *m < s.MaxJobs) {
 		s.MaxJobs = *m
 	}
@@ -81,6 +92,8 @@ type wireNewCommand struct {
 	Subcommand string            `json:"subcommand"`
 	Args       []string          `json:"args"`
 	Labels     map[string]string `json:"labels,omitempty"`
+	// Secrets has the values as they are, so this must never be printed.
+	Secrets map[string]string `json:"secrets,omitempty"`
 }
 
 type wireCommand struct {
@@ -103,6 +116,7 @@ type wireResult struct {
 		Message string `json:"message"`
 	} `json:"failure"`
 	Error   string `json:"error"`
+	Exit    int    `json:"exit_code"`
 	Message string `json:"final_message"`
 	// Pushed is null if there was nothing to push or the push failed, and not
 	// there at all if none was tried.
@@ -128,7 +142,7 @@ func (w *wireResult) result() *Result {
 	if w == nil {
 		return r
 	}
-	r.Message = w.Message
+	r.Message, r.ExitCode = w.Message, w.Exit
 	r.FailureMessage = w.Error
 	if f := w.Failure; f != nil {
 		r.FailureCode, r.FailureMessage = f.Code, or(f.Message, w.Error)

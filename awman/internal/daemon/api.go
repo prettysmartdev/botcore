@@ -72,6 +72,12 @@ type Status struct {
 	MaxJobs int
 	// Snapshots says that awman can take snapshots. The runner can do without.
 	Snapshots bool
+	// Secrets says that a command can have Secrets. Only the journal needs it.
+	Secrets bool
+	// HostAddress is the address on which a process of this machine can listen
+	// for awman's sandboxes, as awman gives it, or empty if awman gives none.
+	// It can be another one after awman was started again.
+	HostAddress string
 }
 
 // The capabilities that the runner can't do without.
@@ -155,9 +161,55 @@ type NewCommand struct {
 	// start one.
 	Resume string
 	Labels map[string]string
+	// Yolo has the agent work without asking for permission. awman does that by
+	// itself for the commands of a runner, but not for aw, which wants to be
+	// told.
+	Yolo bool
+	// Plain has awman run the agent without its automation mode, although the
+	// command has a profile. awman refuses that mode for aw, which has nothing
+	// that awman could go by. A plain command that is cut off by awman's end is
+	// queued again, so it needs Secrets: awman has lost them by then, and ends
+	// it with SecretsLost before anything starts.
+	Plain bool
+	// Secrets are more variables for the agent's environment, by name. awman
+	// keeps the values in memory and nowhere else. If it is started again
+	// before the command has begun, the command fails with SecretsLost.
+	Secrets map[string]Secret
+	// Variables reach the agent in the same way, and are lost in the same way,
+	// but are not secret: errors can have their values. awman has no other way to
+	// give the agent a variable.
+	Variables map[string]string
 	// Traceparent is the W3C header of the turn's trace, or empty.
 	Traceparent string
 }
+
+// Secret is a value that must not be seen. Whatever prints it, a log or an
+// error, gets a word in its place.
+type Secret string
+
+const hidden = "[secret]"
+
+func (Secret) String() string   { return hidden }
+func (Secret) GoString() string { return hidden }
+
+// MarshalText hides the value from encoders too. What goes to awman is
+// converted to a plain string first.
+func (Secret) MarshalText() ([]byte, error) { return []byte(hidden), nil }
+
+// The limits that awman has for the secrets of a command.
+const (
+	MaxSecrets    = 32
+	MaxSecret     = 8 << 10
+	maxSecretName = 128
+)
+
+// SecretsLost is awman's code for a command that it did not start, because it
+// was started again itself and no longer had the command's secrets.
+const SecretsLost = "secrets_lost"
+
+// SnapshotIncomplete is awman's code for a snapshot that it didn't take, because
+// it would leave out files. The Error says which.
+const SnapshotIncomplete = "snapshot_incomplete"
 
 // MaxPrompt is the longest prompt that awman takes, in bytes. A prompt that
 // begins with a dash is sent with one more byte before it.
@@ -204,6 +256,9 @@ const (
 type Result struct {
 	// FailureCode and FailureMessage are awman's, and empty if it ended well.
 	FailureCode, FailureMessage string
+	// ExitCode is the agent's own if it ran Plain, unless its work could not be
+	// pushed. For any other command it says little.
+	ExitCode int
 	// Message is the agent's last message.
 	Message string
 	// Pushed says that awman pushed the session's branch after this command,
@@ -214,6 +269,7 @@ type Result struct {
 	// Conversation is the agent's own id of the conversation it ran in.
 	Conversation string
 	// Sandbox is SandboxGone or SandboxLeft.
+	// awman tells it only of a command that isn't Plain.
 	Sandbox string
 }
 
@@ -294,6 +350,9 @@ type Error struct {
 	HTTP    int
 	Code    string
 	Message string
+	// Path and Reason say what a snapshot would miss, if that is the problem.
+	// The path is within the clone.
+	Path, Reason string
 }
 
 func (e *Error) Error() string {

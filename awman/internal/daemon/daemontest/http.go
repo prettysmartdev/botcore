@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -93,16 +94,18 @@ func (d *Daemon) serve(life int, r *http.Request, body []byte, fn func(*http.Req
 	}
 	key := r.Header.Get("Idempotency-Key")
 	slot := r.Method + " " + r.URL.Path + " " + key
+	// awman keeps no value of a secret with the key.
+	asked := withoutSecrets(body)
 	status, out := 0, []byte(nil)
 	if old := d.keys[slot]; key != "" && old != nil {
 		status, out = old.status, old.body
-		if old.request != string(body) {
+		if old.request != asked {
 			status, out = encode(refuse(422, "idempotency_conflict", "Idempotency-Key reused with a different request body"))
 		}
 	} else {
 		status, out = encode(fn(r))
 		if key != "" && status < 500 {
-			d.keys[slot] = &answer{request: string(body), status: status, body: out}
+			d.keys[slot] = &answer{request: asked, status: status, body: out}
 		}
 		if r.Method != http.MethodGet {
 			d.dispatch()
@@ -114,6 +117,18 @@ func (d *Daemon) serve(life int, r *http.Request, body []byte, fn func(*http.Req
 		panic(http.ErrAbortHandler)
 	}
 	return status, out
+}
+
+// withoutSecrets is a request without the values of its secrets.
+func withoutSecrets(body []byte) string {
+	var in map[string]json.RawMessage
+	var secrets map[string]string
+	if json.Unmarshal(body, &in) != nil || in["secrets"] == nil || json.Unmarshal(in["secrets"], &secrets) != nil {
+		return string(body)
+	}
+	_, in["secrets"] = encode(0, slices.Sorted(maps.Keys(secrets)))
+	_, out := encode(0, in)
+	return string(out)
 }
 
 func encode(status int, v any) (int, []byte) {
@@ -146,6 +161,12 @@ func (d *Daemon) getStatus(*http.Request) (int, any) {
 	if !d.snapshotsOff {
 		out["capabilities"] = append(out["capabilities"].([]string), "workspace_snapshots")
 		out["snapshots"] = map[string]any{"method": method, "readable": []string{method}}
+	}
+	if !d.secretsOff {
+		out["capabilities"] = append(out["capabilities"].([]string), "command_secrets")
+	}
+	if d.hostAddress != "" {
+		out["host_access"] = map[string]any{"address": d.hostAddress}
 	}
 	return 200, out
 }
@@ -286,6 +307,28 @@ func checkLabels(labels map[string]string) error {
 	return nil
 }
 
+var secretName = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
+
+// checkSecrets refuses what awman does. No value is in the error.
+func checkSecrets(secrets map[string]string) error {
+	if len(secrets) > 32 {
+		return errors.New("too many command secrets (maximum 32)")
+	}
+	for name, value := range secrets {
+		switch {
+		case len(name) > 128 || !secretName.MatchString(name):
+			return fmt.Errorf("command secret name '%s' must match %s", name, secretName)
+		case value == "":
+			return fmt.Errorf("command secret '%s' is empty", name)
+		case len(value) > 8192:
+			return fmt.Errorf("command secret '%s' exceeds 8 KiB", name)
+		case strings.Contains(value, "\x00"):
+			return fmt.Errorf("command secret '%s' contains NUL", name)
+		}
+	}
+	return nil
+}
+
 func (d *Daemon) createSession(r *http.Request) (int, any) {
 	var in struct {
 		Type   string            `json:"session_type"`
@@ -401,12 +444,19 @@ func (d *Daemon) createCommand(r *http.Request) (int, any) {
 		Subcommand string            `json:"subcommand"`
 		Args       []string          `json:"args"`
 		Labels     map[string]string `json:"labels"`
+		Secrets    map[string]string `json:"secrets"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		return refuse(400, "invalid_request", "%v", err)
 	}
 	if err := checkLabels(in.Labels); err != nil {
 		return refuse(400, "invalid_request", "%v", err)
+	}
+	if d.secretsOff {
+		in.Secrets = nil
+	}
+	if err := checkSecrets(in.Secrets); err != nil {
+		return refuse(400, "invalid_secrets", "%v", err)
 	}
 	var o options
 	switch in.Subcommand {
@@ -444,6 +494,9 @@ func (d *Daemon) createCommand(r *http.Request) (int, any) {
 	}
 	if c.labels == nil {
 		c.labels = map[string]string{}
+	}
+	if len(in.Secrets) > 0 {
+		c.secretNames, c.secrets = slices.Sorted(maps.Keys(in.Secrets)), in.Secrets
 	}
 	d.commands = append(d.commands, c)
 	return 202, map[string]any{

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -133,6 +134,37 @@ func oldDaemon(t *testing.T) string {
 	go func() { _ = s.Serve(l) }()
 	t.Cleanup(func() { _ = s.Close() })
 	return socket
+}
+
+// A journal needs more of awman, and the runner says what is missing before it
+// does anything.
+func TestServeRefusesAJournal(t *testing.T) {
+	d := daemontest.Start(t)
+	d.SecretsOff(true)
+	d.HostAddress("")
+	journal := "\n[[runtime]]\nname = \"replays\"\nagent = \"aw\"\nmanifest = \"m\"\njournal = true\n"
+	refused := func(want string) {
+		t.Helper()
+		err := serve(t.Context(), write(t, d.Socket(), journal), io.Discard, withToken)
+		if err == nil || !strings.Contains(err.Error(), `the runtime "replays" has journal = true`) || !strings.Contains(err.Error(), want) {
+			t.Errorf("serve returned %v, want %q", err, want)
+		}
+	}
+	refused("(command_secrets, host_access)")
+	d.SecretsOff(false)
+	d.HostAddress("127.0.0.1")
+
+	// The port is in aw's manifest, so no other one will do.
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	journal = fmt.Sprintf("journal_port = %d\n", l.Addr().(*net.TCPAddr).Port) + journal
+	err = serve(t.Context(), write(t, d.Socket(), journal), io.Discard, withToken)
+	if err == nil || !strings.Contains(err.Error(), "the journal can't listen on "+l.Addr().String()) {
+		t.Errorf("serve returned %v with the journal's port taken", err)
+	}
 }
 
 func TestFits(t *testing.T) {

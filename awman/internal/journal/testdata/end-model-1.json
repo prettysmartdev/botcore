@@ -1,0 +1,7 @@
+{"kind": "model", "key": "model/1",
+ "messages_sha256": "6aef83c3d51ebf8dbb14ceb6376602c5c6127a3b8fb67a58dfb368212d42526d",
+ "output": [{"type": "text-delta", "text": "Let me look."},
+            {"type": "tool-call", "id": "toolu_01", "name": "read_file", "arguments": "{\"path\":\"notes.txt\"}"},
+            {"type": "usage", "input-tokens": 412, "output-tokens": 38, "cache-read-tokens": null,
+             "cache-write-tokens": null, "model": "some-model", "cost-usd": null, "reasoning-tokens": null},
+            {"type": "stop", "reason": "tool-use"}]}

@@ -129,7 +129,7 @@ func (s *session) keep(ctx context.Context, t runtime.Turn) {
 		return
 	}
 	var confirm func()
-	_, err := t.Step(ctx, "awman/snapshot", runtime.Once, func(_ context.Context, st *runtime.Step) (any, error) {
+	_, err := s.step(ctx, t, "awman/snapshot", 1, func(st *runtime.Step, _ int) (any, error) {
 		confirm = s.point(st)
 		return nil, nil
 	})
@@ -151,7 +151,7 @@ func (s *session) sync(ctx context.Context, t runtime.Turn) error {
 		return nil
 	}
 	var confirm func()
-	_, err := t.Step(ctx, "awman/files", runtime.Once, func(_ context.Context, st *runtime.Step) (any, error) {
+	_, err := s.step(ctx, t, "awman/files", 1, func(st *runtime.Step, _ int) (any, error) {
 		confirm = s.point(st)
 		return nil, nil
 	})
@@ -218,6 +218,27 @@ func (s *session) tidy(keep string) {
 		defer stop()
 		s.release(ctx, keep, c.leave)
 	}()
+}
+
+// tidied waits until no clean-up is under way. One that names no snapshot would
+// remove those that a journaled turn takes, and a call that has ended can't wait
+// that long. So it is over before the agent starts.
+func (s *session) tidied(ctx context.Context) error {
+	if s.tidying == nil {
+		return nil
+	}
+	s.tidying.yield()
+	// It ends by itself after as long.
+	limit := time.NewTimer(s.rt.o.ReleaseWait)
+	defer limit.Stop()
+	select {
+	case <-s.tidying.done:
+		return nil
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	case <-limit.C:
+		return errors.New("awman is still removing the thread's older snapshots, so the agent was not started: no snapshot can be taken meanwhile")
+	}
 }
 
 // release asks awman to remove the thread's snapshots but keep. awman removes

@@ -2,6 +2,7 @@ package daemontest
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -9,7 +10,13 @@ import (
 // options are what awman reads from the arguments of "exec prompt".
 type options struct {
 	agent, model, profile, resume, automation, prompt string
+	// overlays are the names of the variables that the overlays ask for, each
+	// with a space after it.
+	overlays string
+	yolo     bool
 }
+
+var envOverlay = regexp.MustCompile(`^env\(([A-Za-z_][A-Za-z0-9_]*)\)$`)
 
 // parse reads arguments by awman's rules. After "--" nothing is an option, an
 // option has its value behind "=" or in the next argument, and --automation
@@ -34,6 +41,9 @@ func parse(args []string) (options, error) {
 		name, value, joined := strings.Cut(strings.TrimPrefix(a, "--"), "=")
 		into := values[name]
 		switch {
+		case a == "--yolo":
+			o.yolo = true
+			continue
 		case name == "automation":
 			if !joined {
 				value = "auto"
@@ -43,13 +53,21 @@ func parse(args []string) (options, error) {
 			}
 			o.automation = value
 			continue
-		case into == nil:
+		case into == nil && name != "overlay":
 			return o, fmt.Errorf("unknown flag '%s' for command `exec prompt`", a)
 		case !joined:
 			if i++; i == len(args) {
 				return o, fmt.Errorf("the flag '%s' needs a value", a)
 			}
 			value = args[i]
+		}
+		if name == "overlay" {
+			variable := envOverlay.FindStringSubmatch(value)
+			if variable == nil {
+				return o, fmt.Errorf("the stand-in only has overlays of one env(NAME), not %q", value)
+			}
+			o.overlays += variable[1] + " "
+			continue
 		}
 		*into = value
 	}
@@ -73,6 +91,6 @@ func readsAsOption(prompt string) bool {
 	name, _, _ := strings.Cut(prompt, "=")
 	return slices.Contains([]string{
 		"-h", "--help", "-V", "--version", "-n", "--headless", "--yolo", "--agent", "--model",
-		"--settings-profile", "--agent-session", "--automation",
+		"--settings-profile", "--agent-session", "--automation", "--overlay", "--yolo",
 	}, name)
 }
