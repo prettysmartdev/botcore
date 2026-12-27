@@ -1,0 +1,3 @@
+{"kind": "tool", "key": "toolu_01", "name": "read_file", "effect": "pure",
+ "input": {"id":"toolu_01","name":"read_file","arguments":{"path":"notes.txt"}},
+ "input_sha256": "92c680d4f676096882471d181da8b459af0d5340aa16469d6755c3a85fb892c3"}

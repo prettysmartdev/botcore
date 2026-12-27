@@ -1,0 +1,3 @@
+{"kind": "tool", "key": "toolu_01",
+ "output": {"call-id": "toolu_01", "content": [{"type": "text", "text": "buy milk"}],
+            "is-error": false, "status": null}}

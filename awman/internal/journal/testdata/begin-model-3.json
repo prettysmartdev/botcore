@@ -1,0 +1,3 @@
+{"kind": "model", "key": "model/3", "name": null, "effect": null,
+ "input": {"system_sha256":"0e66e5597254e63726a912a331317c7674ba0913bbe5fd3af2150521145aaf62","messages":{"base":{"count":1,"sha256":"6aef83c3d51ebf8dbb14ceb6376602c5c6127a3b8fb67a58dfb368212d42526d"},"new":[{"role":"user","parts":[{"type":"text","text":"Summary so far: the notes say \"buy milk\"."}]}],"sha256":"6f16038bd10bd0bfe18439592f9aa7d5863635607e71ff49ea547a9021721d67"},"tools_sha256":"eab6eefb265d53148a1970c57170851fee0accca1714f20b225e7928f72f7733","params":[["max-tokens","1024"]],"meta":[]},
+ "input_sha256": "341931628a7b0536eed547df0fe56dff1b475cde79172dad458ec79d5d0f3c4a"}
