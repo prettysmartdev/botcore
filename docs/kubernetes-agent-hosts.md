@@ -173,7 +173,7 @@ awman looks for `awman-<repo>-<agent>`. `<repo>` is the last part of the reposit
 
 ### Build them in CI
 
-In the repository, `awman init --agent claude` writes `Dockerfile.dev`, for what the project needs, and `.awman/Dockerfile.claude`, which adds the agent. Commit both. Then CI builds them in this order, because the second begins with the first:
+In the repository, `awman init --agent claude` writes `Dockerfile.dev`, for what the project needs, and `.awman/Dockerfile.claude`, which adds the agent. Commit both. If a repository doesn't have them, awman writes its own into each thread's clone, and they end up on the thread's branch with the first turn. Then CI builds them in this order, because the second begins with the first:
 
 ```sh
 docker build --platform linux/amd64 -t awman-shop:latest -f Dockerfile.dev .
@@ -305,6 +305,7 @@ Steps 3 and 4 take 80 seconds at most. The chart sets the pod's grace period to 
 - The sandboxes die with awman, and none is left on the node.
 - botcore gives the threads to other hosts when their leases have run out, 30 seconds later by default. A turn without a journal fails.
 - When awman 0.15.3 starts again on that volume, it doesn't run a turn's command again once its agent has started. It does start one that had not got that far. The runner then stops it, and the turn fails.
+- If awman 0.15.3 is killed after an agent has ended and before its files are pushed, it calls the command done when it starts again, and pushes nothing. The runner fails such a turn with `awman ended the agent's command without pushing its work`. The files are in the thread's clone on that host, and the thread's next turn there pushes them. If the thread goes on at another host instead, they stay behind.
 
 So set `drain.timeout` to less than the time that your nodes really have, minus 90 seconds.
 
@@ -375,7 +376,7 @@ New nodes take minutes to come. Turns wait in the queue meanwhile, and nothing i
 
 ## A time limit on turns
 
-awman doesn't notice a microVM that hangs, for example after a cloud has moved the node's virtual machine while it ran. The turn then runs forever and keeps its slot. Leases don't help, because the runner is alive.
+awman doesn't notice a microVM that hangs, for example after a cloud has moved the node's virtual machine while it ran. A guest whose agent has used up its memory can do the same: in a test, such a guest kept its processor busy for minutes and never ended. The turn then runs forever and keeps its slot. Leases don't help, because the runner is alive.
 
 ```yaml
 runtimes:
@@ -497,11 +498,29 @@ Only what somebody ran is in this table. A cluster that isn't in it is untested,
 | k3s, three nodes without KVM | 2026-12-28 | k3s v1.33.13, awman 0.15.3 | The chart with the real awman and the real runner. A node without `/dev/kvm`, a wrong `kvm.gid`, a second pod for a volume with `ReadWriteOncePod`, and the NetworkPolicy from inside a pod: the DNS, botcore and a public HTTPS address were open. The API's Service, another pod, the metadata address, and the kubelet's and the API's port on the nodes were closed | Passed. No microVM and no turn |
 | k3s, one server and three workers in Docker containers, without KVM | 2026-12-28 | k3s v1.33.13+k3s2, a stand-in for awman | The suite `make e2e-agent-hosts`, with the chart, the runner and botcore: two pools, killed containers and pods, a stop in the middle of turns, a time limit on a turn, a node that is drained and one that is cut off, too little disk, no KVM and a wrong group, the NetworkPolicy without the way to a public address, and upgrades of the hosts and of botcore under load. Then 300 turns while pods, containers and nodes went away at random | Passed. Of the 300 turns, 293 were done, and 7 failed because they lost their host, as they do without a journal. No real awman and no microVM: the tests that need KVM were skipped |
 | None: Docker on one machine | 2026-12-28 | awman 0.15.3 with its Docker runtime | The real runner beside the real awman, both as plain processes: turns that push files, a time limit on a turn, a stop with and without enough time, and awman killed in the middle | Passed. Not in a pod, and not with microVMs |
+| k3s, one server and three workers in Docker containers, on a virtual machine with KVM | 2026-12-28 | k3s v1.33.13+k3s2, awman 0.15.3, generic-device-plugin at cbb5433 | The suite `make e2e-agent-hosts AGENT_HOSTS=kvm`, all of it: the same as two rows up with the real awman and a microVM for each turn, a script in place of the agent, and a Git server and a registry in the cluster. Besides, a look around from inside a microVM, a microVM that is stopped until its turn's time limit, the device plugin, and awman killed between an agent's end and the push. Then 1,000 turns while pods, containers and nodes went away at random | Passed, once the runner failed a turn that awman had ended without a push. Of the 1,000 turns, 925 were done, and 75 failed because they lost their host or their awman. Each ended once, no agent began twice, no microVM was left, and the file of each turn that was done was on its thread's branch |
+| k3s, one node, on that machine | 2026-12-28 | k3s v1.33.13+k3s2, awman 0.15.3, Helm 3.19.4 | [The page for k3s](agent-hosts/k3s.md) by hand, from the install of k3s to its removal, with a scripted agent in place of Claude Code and a Git server in the cluster in place of GitHub. `awman init` and the two builds of Claude Code's image were run as the page has them | Passed. The turn ran in a microVM, and its file was on the thread's branch. No real agent, no model, no GitHub |
 | GKE Standard | | | | **Untested** |
 | EKS | | | | **Untested** |
 | AKS Standard | | | | **Untested** |
 
-So a turn from botcore in a microVM, in a pod of the chart, isn't in the table yet, nor is a real agent with a model. arm64 can't work yet: awman's microVM runtime doesn't have it on Linux.
+So a real agent with a model isn't in the table yet, nor is a push to GitHub with a token. arm64 can't work yet: awman's microVM runtime doesn't have it on Linux.
+
+### Measured
+
+On the machine of the last two rows, a cloud virtual machine with 4 vCPUs (Haswell class), 7.6 GB of memory and nested virtualization. The agent is a script that writes one file, so these are the times of the hosts alone. Another machine has other numbers.
+
+| | |
+|---|---|
+| Start of a microVM, until awman says that it runs | 0.76 s with 512 MiB (0.68 to 1.02, 20 turns), 0.91 s with 2048 MiB (0.84 to 1.06, 21 turns). With two starting at once, 0.91 s with 512 MiB |
+| From the submit to the first event of the agent | 2.5 s on a thread that has its clone (2.3 to 2.7, 15 turns). 3.0 s on a new thread, with the clone. 5.0 s for the first turn of a host, with the image from a registry in the cluster |
+| From the submit to the end of such a turn | 3.3 s. Of that, 0.03 s pass until botcore has started the turn, and 0.8 s from the agent's end until its file is pushed |
+| Memory of a microVM whose guest has used all of its 512 MiB | 510 MiB of its own, and 47 MiB of files that the kernel can give back |
+| Memory of awman's container with two such microVMs | 1119 MiB that can't be given back: the two microVMs, about 40 of awman itself, and 12 of the kernel's. The rest up to the limit of 1664 MiB, which the formula gives, was file cache. Nothing was killed. The least that the chart takes, 1154 MiB, is 35 MiB more than that |
+| A pod that was deleted by force, until its successor is ready | 8.2 s without a turn, 10.7 s with one. Its microVMs were gone within 4 s |
+| A killed container of awman or of the runner, until the pod is ready again | 3 to 5 s. More after several kills in a row, up to 92 s, because Kubernetes then waits before it starts a container again |
+| A turn whose host was deleted, until it has failed | 26 s, with botcore's lease of 30 seconds |
+| A new agent host, from `helm install` to ready | 13 s, with the image on the node |
 
 ## What is left
 

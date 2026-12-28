@@ -121,7 +121,7 @@ func TestRecordedCommands(t *testing.T) {
 		}},
 		"command_pushed.json": {daemon.Done, daemon.Result{
 			Message: "all done", Conversation: conversation, Sandbox: daemon.SandboxGone,
-			Pushed: true, Commit: "9f2c1d5e7a3b4c6d8e0f1a2b3c4d5e6f7a8b9c0d",
+			Pushed: true, PushTried: true, Commit: "9f2c1d5e7a3b4c6d8e0f1a2b3c4d5e6f7a8b9c0d",
 		}},
 		"command_cancelled.json": {daemon.Cancelled, daemon.Result{
 			FailureStage: "step", FailureCode: "cancelled", FailureMessage: "cancelled", ExitCode: 130, Conversation: conversation, Sandbox: daemon.SandboxGone,
@@ -167,7 +167,9 @@ func TestCommandShapes(t *testing.T) {
 		{"cleanup failed", `{"id":"c","status":"done","result":{"automation":{"cleanup_status":"failed","native_session_id":null}}}`,
 			daemon.Command{ID: "c", Status: daemon.Done, Attempt: 1, Result: left}},
 		{"nothing pushed", `{"id":"c","status":"done","result":{"pushed":null,"git":{"head_sha":"abc"}}}`,
-			daemon.Command{ID: "c", Status: daemon.Done, Attempt: 1, Result: left}},
+			daemon.Command{ID: "c", Status: daemon.Done, Attempt: 1, Result: &daemon.Result{PushTried: true, Sandbox: daemon.SandboxLeft}}},
+		{"no word on the push", `{"id":"c","status":"done","result":{"automation":{"cleanup_status":"complete"},"exit_code":0,"outcome":"done"}}`,
+			daemon.Command{ID: "c", Status: daemon.Done, Attempt: 1, Result: &daemon.Result{Sandbox: daemon.SandboxGone}}},
 		{"exit code", `{"id":"c","status":"error","result":{"exit_code":137,"failure":{"code":"step_failed","message":"Command exited with code 137"}}}`,
 			daemon.Command{ID: "c", Status: daemon.Failed, Attempt: 1, Result: &daemon.Result{
 				FailureCode: "step_failed", FailureMessage: "Command exited with code 137", ExitCode: 137, Sandbox: daemon.SandboxLeft}}},
@@ -484,7 +486,7 @@ func TestSubmit(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, err := c.Command(t.Context(), cmd.ID)
-		want := daemon.Result{Message: "did " + literal(p), Pushed: true, Commit: "abc", Conversation: "c1", Sandbox: daemon.SandboxGone}
+		want := daemon.Result{Message: "did " + literal(p), Pushed: true, PushTried: true, Commit: "abc", Conversation: "c1", Sandbox: daemon.SandboxGone}
 		if err != nil || got.Status != daemon.Done || *got.Result != want {
 			t.Errorf("%q ended as %+v, %+v, %v", p, got, got.Result, err)
 		}

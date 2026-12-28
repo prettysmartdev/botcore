@@ -425,6 +425,8 @@ func (d *Daemon) exited(c *command, r *Run, err error) {
 		}
 		switch {
 		case !c.session.push:
+		case d.skipPush:
+			delete(result, "git")
 		case r.commit == "":
 			result["pushed"] = nil
 			if d.store.branch(branch{c.session.repo, c.session.branch}) == c.session.files && c.session.remote == c.session.files {

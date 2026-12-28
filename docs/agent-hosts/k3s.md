@@ -5,15 +5,32 @@ From an empty machine to a turn that ran in a microVM, on one node. [The guide](
 You need:
 
 - An x86-64 machine with Linux and KVM, 4 CPUs, 8 GB of memory and 40 GB of free disk. A virtual machine needs nested virtualization.
-- `sudo`, Docker, Helm, `kubectl`, `curl`, `jq`, Git, and a checkout of this repository.
+- `sudo`, Docker, Helm, `kubectl`, `make`, `curl`, `jq`, Git, and a checkout of this repository.
 - A repository on GitHub that the agent may work on, and a token that may read and write its contents and nothing else.
 - A key for a model. This page has Claude Code with a key of Anthropic's API. The turn at the end costs what a small task costs.
 
-## 1. Close the ports
+## 1. The ports
 
-**If the machine has a public address, close it before you install anything.** k3s listens on all addresses: on 6443 for the API server, on 10250 for the kubelet, and on 8472 (UDP) for the network between nodes. None of them may be reachable from the internet. Allow only SSH in the firewall of your cloud, or in that of the machine.
+k3s listens on all addresses of the machine: on 6443 for the API server, on 10250 for the kubelet, and on 8472 (UDP) for the network between nodes. It can't keep them to the loopback, because the cluster's own pods reach the API server at the machine's address.
 
-When k3s runs, check from another machine. All must fail or time out:
+**On a machine with a public address, anybody can reach these ports unless a firewall is in the way**, over IPv6 as over IPv4. Both ask for a certificate or a token, and that is then all there is between the internet and a machine with a privileged pod. A machine in a private network, or behind a router that passes nothing on, needs no more than it has.
+
+Where the firewall is, is yours to choose:
+
+- **In your cloud.** Allow only SSH to the machine. Nothing changes on the machine itself.
+- **On the machine.** These rules drop what arrives for k3s at the interface of the default route, and leave everything else as it is. They were tried on this page's machine, with Debian 13:
+
+  ```sh
+  IFACE=$(ip route show default | awk '{print $5; exit}')
+  for t in iptables ip6tables; do
+    sudo $t -t raw -I PREROUTING -i "$IFACE" -p tcp -m multiport --dports 6443,10250 -j DROP
+    sudo $t -t raw -I PREROUTING -i "$IFACE" -p udp --dport 8472 -j DROP
+  done
+  ```
+
+  They are gone when the machine starts again, unless you store them with what your distribution has for that. The same lines with `-D` in place of `-I` take them out. With more than one node, the nodes need these ports among each other: drop only what comes from outside of their network.
+
+To check, try from another machine when k3s runs. All should fail or time out:
 
 ```sh
 nc -vz -w 5 ADDRESS 6443
@@ -44,7 +61,7 @@ export KUBECONFIG=~/.kube/k3s.yaml
 kubectl wait --for=condition=Ready node --all --timeout=2m
 ```
 
-Now check the ports of step 1.
+This is the moment to check the ports of step 1.
 
 ## 4. The node and the namespace
 

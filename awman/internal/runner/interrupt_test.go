@@ -93,6 +93,26 @@ func TestPushFails(t *testing.T) {
 	}
 }
 
+// awman 0.15.3 calls a command done that it finds after it was killed between
+// the agent's end and the push. Its work is not on the branch, so the turn is
+// not done, and the thread goes on.
+func TestEndedWithoutPush(t *testing.T) {
+	f := start(t, setup{})
+	f.d.SkipPush(true)
+	f.agent("one", func(_ context.Context, run *daemontest.Run) error { run.Commit("c0ffee42"); return nil })
+	turn := f.fails("one", "without pushing its work")
+	if s := find[Stop](f, turn, EventStop); s.Pushed || s.Error != "not_pushed" {
+		t.Errorf("stop is %+v", s)
+	}
+	if r, ok := f.Refs()[RefCommit]; ok {
+		t.Errorf("a commit that is not on the remote is a ref: %q", r.Value)
+	}
+	f.d.SkipPush(false)
+	f.acts("two")
+	f.must("two")
+	f.wantStarts("one", 1)
+}
+
 func TestCancel(t *testing.T) {
 	f := start(t, setup{})
 	f.holds("one", nil)

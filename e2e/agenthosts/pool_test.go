@@ -176,9 +176,19 @@ func (p *pool) ready() {
 			return false, err
 		}
 		is := func(path ...string) int { n, _ := o.at(path...).(float64); return int(n) }
-		return is("status", "observedGeneration") == is("metadata", "generation") && is("status", "readyReplicas") == want &&
-				is("status", "updatedReplicas") == want && o.str("status", "currentRevision") == o.str("status", "updateRevision"),
-			fmt.Errorf("%v", o["status"])
+		if is("status", "observedGeneration") != is("metadata", "generation") || is("status", "readyReplicas") != want ||
+			is("status", "updatedReplicas") != want || o.str("status", "currentRevision") != o.str("status", "updateRevision") {
+			return false, fmt.Errorf("%v", o["status"])
+		}
+		// A pod that is told to go counts as ready until it is gone, and another one then
+		// takes its place. Kubernetes tells the pod of a node to go that it has missed.
+		hosts, err := p.hosts()
+		for _, h := range hosts {
+			if h.str("metadata", "deletionTimestamp") != "" {
+				return false, fmt.Errorf("%s is told to go", h.name())
+			}
+		}
+		return err == nil, err
 	})
 }
 
@@ -233,7 +243,17 @@ type awmanCommand struct {
 	Status  string            `json:"status"`
 	Attempt int               `json:"attempt"`
 	Labels  map[string]string `json:"labels"`
+	Result  struct {
+		Failure struct {
+			Stage string `json:"stage"`
+		} `json:"failure"`
+	} `json:"result"`
 }
+
+// refused says that awman refused the command before it started anything. It does that if it
+// can't go on in the conversation of a turn that was cut off, and the runner then starts
+// another command for the turn, with a new conversation.
+func (c awmanCommand) refused() bool { return c.Result.Failure.Stage == "preflight" }
 
 func (p *pool) commands(pod string) ([]awmanCommand, error) {
 	out, err := kubectl(p.t.Context(), "exec", "-n", p.ns, pod, "-c", "runner", "--", "hostkit", "commands")
@@ -466,8 +486,8 @@ func (p *pool) settled() {
 	}
 }
 
-// once checks what the hosts' awmans know: no turn has two commands, and none is done whose
-// command awman began again. awman 0.15.3 does that with one that was killed before its agent
+// once checks what the hosts' awmans know: no turn has two commands that started, and none is
+// done whose command awman began again. awman 0.15.3 does that with one that was killed before its agent
 // started, and the runner then stops it and fails the turn. That its script didn't run twice
 // is seen from the turn's log.
 func (p *pool) once(done map[string]bool) {
@@ -483,6 +503,9 @@ func (p *pool) once(done map[string]bool) {
 		must(p.t, err)
 		for _, c := range all {
 			turn := c.Labels["botcore/turn"]
+			if c.refused() {
+				continue
+			}
 			if c.Attempt != 1 {
 				note(p.t, "awman on %s began the command %s of the turn %s %d times: it is %s", h.name(), c.ID, turn, c.Attempt, c.Status)
 				if done[turn] {

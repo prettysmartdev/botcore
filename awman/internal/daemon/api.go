@@ -282,6 +282,12 @@ type Result struct {
 	// nothing or the push failed.
 	Pushed bool
 	Commit string
+	// PushTried says that awman's result has a word on the push, whether it
+	// pushed or found nothing new. In a session that pushes it is false only if
+	// awman did not end the command in its usual way: awman 0.15.3 calls a
+	// command done whose agent had ended when awman was killed, and whose work
+	// it then never committed or pushed.
+	PushTried bool
 	// Conversation is the agent's own id of the conversation it ran in.
 	Conversation string
 	// Sandbox is SandboxGone or SandboxLeft.

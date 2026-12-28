@@ -511,6 +511,13 @@ func (s *session) finish(ctx context.Context, t runtime.Turn, end daemon.Command
 	case end.Attempt > 1:
 		stop.Error = "second_attempt"
 		outcome = errRerun
+	case end.Status == daemon.Done && !res.PushTried:
+		// awman 0.15.3 calls a command done whose agent had ended when awman
+		// was killed, and never commits or pushes what it left. The files are
+		// in the clone, and nothing says that they are anywhere else.
+		log.Error("awman ended the command without a word on the push: was it started again in the middle?")
+		stop.Error = "not_pushed"
+		outcome = errors.New("awman ended the agent's command without pushing its work, as it does when it is started again just then; the files are in the thread's clone on that machine")
 	case end.Status == daemon.Done:
 		if res.Sandbox != daemon.SandboxGone && !s.rt.cfg.Journal {
 			log.Warn("awman did not confirm that the command's sandbox is gone")

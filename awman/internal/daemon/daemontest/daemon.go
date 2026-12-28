@@ -82,6 +82,7 @@ type Daemon struct {
 	profileSticks bool
 	lateEvents    bool
 	failPush      *Failure
+	skipPush      bool
 	loseAnswers   int
 	secretsOff    bool
 	hostAddress   string // empty if awman gives none
@@ -297,6 +298,13 @@ func (d *Daemon) LateEvents(on bool) {
 // FailPush makes every push fail in this way, or succeed again with nil.
 func (d *Daemon) FailPush(f *Failure) {
 	d.set(func() { d.failPush = f })
+}
+
+// SkipPush has commands end as awman 0.15.3 ends one that it finds after it was
+// killed between the agent's end and the push: done, with the files in the
+// clone, nothing committed or pushed, and no word on a push in the result.
+func (d *Daemon) SkipPush(on bool) {
+	d.set(func() { d.skipPush = on })
 }
 
 // SecretsOff has the stand-in behave as an awman without command secrets: it

@@ -122,9 +122,28 @@ type wireResult struct {
 	Message string `json:"final_message"`
 	// Pushed is null if there was nothing to push or the push failed, and not
 	// there at all if none was tried.
-	Pushed *struct {
+	Pushed wirePush `json:"pushed"`
+}
+
+// wirePush is the result's word on the push.
+type wirePush struct {
+	// Tried says that the result had the key, with a push or with null.
+	Tried bool
+	SHA   string
+}
+
+func (p *wirePush) UnmarshalJSON(b []byte) error {
+	var push *struct {
 		SHA string `json:"sha"`
-	} `json:"pushed"`
+	}
+	if err := json.Unmarshal(b, &push); err != nil {
+		return err
+	}
+	p.Tried = true
+	if push != nil {
+		p.SHA = push.SHA
+	}
+	return nil
 }
 
 func (w wireCommand) command() Command {
@@ -149,7 +168,8 @@ func (w *wireResult) result() *Result {
 	if f := w.Failure; f != nil {
 		r.FailureStage, r.FailureCode, r.FailureMessage = f.Stage, f.Code, or(f.Message, w.Error)
 	}
-	if p := w.Pushed; p != nil && p.SHA != "" {
+	r.PushTried = w.Pushed.Tried
+	if p := w.Pushed; p.SHA != "" {
 		// The commit that git left in the clone, git.head_sha, is not proof of
 		// anything on the remote.
 		r.Pushed, r.Commit = true, p.SHA
