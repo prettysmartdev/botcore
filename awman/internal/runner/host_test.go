@@ -455,8 +455,45 @@ func TestATurnThatStoresTooMuchForTheNextOne(t *testing.T) {
 		ids = append(ids, fmt.Sprintf("large:c%d:1000000", i))
 	}
 	x.says("one", strings.Join(ids, " "), "look:b:x", "large:last:1000000")
-	x.dies(fakeaw.Began, "b")
-	turn := x.must("one")
+	// Under -race, encoding the multi-megabyte outputs and replaying them
+	// can together take more
+	// than runtimetest's ten-second turn wait on a busy runner. Observe each
+	// durable result and each replay with the same bounded wait instead.
+	progress := make(chan fakeaw.Moment, 2*calls+1)
+	var killed sync.Once
+	x.watch(func(m fakeaw.Moment, die func()) {
+		if m.What == fakeaw.Began && m.Key == "b" {
+			killed.Do(die)
+		}
+		if strings.HasPrefix(m.Key, "c") && (m.What == fakeaw.Stored || m.What == fakeaw.Replayed) || m.Key == "last" && m.What == fakeaw.Stored {
+			select {
+			case progress <- m:
+			case <-t.Context().Done():
+			}
+		}
+	})
+	turn := x.Submit("one")
+	seen := map[string]bool{}
+	for range 2*calls + 1 {
+		select {
+		case m := <-progress:
+			key := m.What + " " + m.Key
+			if seen[key] {
+				t.Fatalf("repeated journal progress %s", key)
+			}
+			seen[key] = true
+		case <-time.After(10 * time.Second):
+			t.Fatalf("journal recovery stopped progressing after %v", seen)
+		}
+	}
+	for i := range calls {
+		for _, what := range []string{fakeaw.Stored, fakeaw.Replayed} {
+			if key := fmt.Sprintf("%s c%d", what, i); !seen[key] {
+				t.Errorf("missing journal progress %s", key)
+			}
+		}
+	}
+	x.end(turn, runtimetest.Done)
 	if x.d.Starts("one") != 2 {
 		t.Errorf("%d starts", x.d.Starts("one"))
 	}
