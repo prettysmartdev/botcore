@@ -294,13 +294,17 @@ func TestTurnTimeout(t *testing.T) {
 			// Without a process to stop, this would try nothing, and neither would any check
 			// that no sandbox is left.
 			var pids []string
+			var first string
 			until(t, "the microVM's process is on "+h.node(), 30*time.Second, func() (bool, error) {
 				var err error
 				if pids, err = sandboxes(t.Context(), h.node()); err != nil || len(pids) > 0 {
 					return err == nil, err
 				}
-				all, err := onNode(t.Context(), h.node(), "ps -o pid,args")
-				return false, errors.Join(err, fmt.Errorf("the node's processes:\n%s", all))
+				// The first list is from the time when the agent surely worked.
+				if first == "" {
+					first, err = onNode(t.Context(), h.node(), "ps -o pid,args; ls -l /proc/[0-9]*/fd 2>/dev/null | grep -B30 kvm")
+				}
+				return false, errors.Join(err, fmt.Errorf("the node's processes:\n%s", first))
 			})
 			_, err := onNode(t.Context(), h.node(), "kill -STOP "+strings.Join(pids, " "))
 			must(t, err)

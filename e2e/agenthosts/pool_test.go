@@ -371,11 +371,21 @@ func (p *pool) interrupted(turn *report.HostTurn) {
 	p.works(turn)
 }
 
-// sandbox finds the processes of sandboxes: a microVM of awman, or an agent of the stand-in.
-var sandbox = regexp.MustCompile(`(?m)^ *(\d+) +(\S*awman machine |\S*/fakeagent).*$`)
+// sandbox finds the agents of the stand-in, which are plain processes.
+var sandbox = regexp.MustCompile(`(?m)^ *(\d+) +\S*/fakeagent.*$`)
+
+// kvmUsers prints the processes of a node that have /dev/kvm open: the microVMs. What such a
+// process is called is awman's business, and has not been the same everywhere.
+const kvmUsers = `for p in /proc/[0-9]*; do for f in $p/fd/*; do
+	if [ "$(readlink $f 2>/dev/null)" = /dev/kvm ]; then echo ${p#/proc/}; break; fi
+done; done`
 
 // sandboxes lists the processes of those on a node, by the node's own list.
 func sandboxes(ctx context.Context, node string) ([]string, error) {
+	if mode != standin {
+		out, err := onNode(ctx, node, kvmUsers)
+		return strings.Fields(out), err
+	}
 	out, err := onNode(ctx, node, "ps -o pid,args")
 	if err != nil {
 		return nil, err
