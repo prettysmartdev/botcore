@@ -1,8 +1,8 @@
 name: Nightly
 
 # The failure tests and the conformance suite with many more rounds than a pull
-# request runs, the load test at its full size, all tests in a cluster, and known
-# vulnerabilities.
+# request runs, the load test at its full size, all tests in a cluster, those of the
+# agent hosts with microVMs, and known vulnerabilities.
 on:
   schedule:
     - cron: "23 3 * * *"
@@ -129,3 +129,42 @@ jobs:
           cache-dependency-path: ts/package-lock.json
       - run: make kind
       - run: make e2e
+
+  # All of the agent hosts' suite with the real awman, and then many turns while pods and nodes
+  # go away. Each has a machine of its own.
+  agent-hosts:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tests: TestInstall|TestNoKVM|TestDisk|TestDevicePlugin|TestKill|TestDrain|TestLostNode|TestTurnTimeout|TestNetworkPolicy|TestSandbox|TestUpgrade
+            minutes: 100
+          - tests: TestSoak
+            minutes: 220
+    name: agent-hosts (${{ matrix.tests == 'TestSoak' && 'soak' || 'suite' }})
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ matrix.minutes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: "**/go.sum"
+      # The machine has the device, but not for this user. Without it this fails here: a job that
+      # is green has run microVMs.
+      - name: Make /dev/kvm usable
+        run: |
+          if [ ! -c /dev/kvm ]; then
+            echo "::error::This machine has no /dev/kvm, so no microVM can run on it."
+            exit 1
+          fi
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle
+          ls -l /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+      - run: make e2e-agent-hosts AGENT_HOSTS=kvm E2E="$TESTS" SOAK_TURNS=1000 E2E_AGENT_HOSTS_TIMEOUT="$((MINUTES - 15))m"
+        env:
+          TESTS: ${{ matrix.tests }}
+          MINUTES: ${{ matrix.minutes }}

@@ -2,6 +2,7 @@ package daemontest
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -392,6 +393,10 @@ func (d *Daemon) createSession(r *http.Request) (int, any) {
 		}
 		if err != nil {
 			s.setup, s.setupError, s.setupStage = daemon.SetupFailed, err.Error(), "clone"
+			var f *Failure
+			if errors.As(err, &f) {
+				s.setupStage, s.setupCode = cmp.Or(f.Stage, s.setupStage), f.Code
+			}
 		} else {
 			d.fetch(s)
 		}

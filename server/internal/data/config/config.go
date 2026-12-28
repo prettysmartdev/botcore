@@ -19,6 +19,9 @@ import (
 type Config struct {
 	DatabaseURL string
 	Listen      string
+	// Wait is for how long an instance that starts goes on trying to reach a database
+	// that it can't reach. 0 is to try once.
+	Wait time.Duration
 	// TLSCert and TLSKey are files. Both are set, or neither.
 	TLSCert, TLSKey string
 	// Token is an admin token besides those in the database. Empty means none.
@@ -108,6 +111,9 @@ func Settings() []Setting {
 		{Name: "database-url", Env: DatabaseEnv, Secret: true,
 			Help: "Postgres URL, or a SQLite file as sqlite:PATH",
 			set:  func(c *Config, v string) error { c.DatabaseURL = v; return nil }},
+		{Name: "wait", Env: "BOTCORE_WAIT", Default: "0s",
+			Help: "if the database can't be reached at the start, try again every second for this long, such as 30s",
+			set:  duration(func(c *Config) *time.Duration { return &c.Wait }, 0)},
 		{Name: "listen", Env: "BOTCORE_LISTEN", Default: "127.0.0.1:8080",
 			Help: "address to listen on",
 			set:  func(c *Config, v string) error { c.Listen = v; return nil }},
@@ -266,10 +272,9 @@ func (e invalid) Unwrap() []error { return []error{e.error, model.ErrConfig} }
 
 // Resolve reads the settings from flags, then the environment, then the
 // defaults. A flag wins over the environment. It returns the arguments
-// that are not flags. own adds flags that a command has besides the settings. Any
-// error but flag.ErrHelp is a model.ErrConfig.
-func Resolve(args []string, getenv func(string) string, own ...func(*flag.FlagSet)) (Config, []string, error) {
-	c, rest, err := resolve(args, getenv, own)
+// that are not flags. Any error but flag.ErrHelp is a model.ErrConfig.
+func Resolve(args []string, getenv func(string) string) (Config, []string, error) {
+	c, rest, err := resolve(args, getenv)
 	if err == nil {
 		err = c.check()
 	}
@@ -291,7 +296,7 @@ func (c Config) check() error {
 	return nil
 }
 
-func resolve(args []string, getenv func(string) string, own []func(*flag.FlagSet)) (Config, []string, error) {
+func resolve(args []string, getenv func(string) string) (Config, []string, error) {
 	c := Config{Limits: Limits{}.OrDefault()}
 	fs := flag.NewFlagSet("botcore", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -300,9 +305,6 @@ func resolve(args []string, getenv func(string) string, own []func(*flag.FlagSet
 		if !s.Secret {
 			flags[s.Name] = fs.String(s.Name, "", s.Help)
 		}
-	}
-	for _, add := range own {
-		add(fs)
 	}
 	if err := fs.Parse(args); err != nil {
 		return c, nil, err

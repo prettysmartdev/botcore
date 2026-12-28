@@ -105,6 +105,24 @@ The operator:
 - The pods that it makes keep to the same profile as those of the chart and have no token of the cluster. Only for runners is the file system not read-only.
 - Its metrics listen on a loopback address. On another one they have TLS, and the cluster is asked whether the caller may read them.
 
+### Agent hosts
+
+What the chart for [agent hosts](../../docs/kubernetes-agent-hosts.md) gives and takes. It is experimental:
+
+- **A pool of agent hosts is one trust domain**: its nodes, its credentials, its repositories and its agents. Tenants who don't trust each other get separate pools, each with its own token, credentials, namespace and nodes. The chart insists on a node selector and a toleration, so that nothing else has to share these nodes.
+- What keeps an agent in is the microVM. The rest here limits what somebody gets who comes out of it, or who takes over one of the containers.
+- With `kvm.mode: privileged`, the container `awman` can reach everything on its node. awman itself runs as an ordinary user there. With `device-plugin`, the container has no privileges and no capabilities, and of the node's devices only `/dev/kvm`. awman needs no more than that, so it is what production should use. The plugin's own pods are privileged then.
+- The container `runner` has no root, no capabilities, no way to more privileges and a read-only file system. It meets the profile `restricted` by itself, although its namespace has to allow more for awman.
+- One init container is root, with `CHOWN`, `FOWNER` and `DAC_OVERRIDE` and no other capability. It sets the owners of two volumes and ends before awman starts. No agent runs beside it.
+- The pod has no token of a service account, no Docker and no socket of the node.
+- **Credentials for the model, Git and the registry are only in the container `awman`, and the token for botcore only in `runner`.** Neither gets the other's, and a sandbox gets nothing of botcore's. They come from Secrets. The configurations of both programs are in annotations of the pod, which whoever may read pods can read.
+- The two share awman's socket and run as one user, because awman lets in only its own. So whoever has the runner can have awman do whatever awman can. The boundary between them keeps their credentials apart, and nothing more. The runner's container doesn't mount awman's state.
+- awman's network listener stays off, and the chart refuses to turn it on.
+- awman's network mode is `allowlist`, with the names in the values. It should stay that way: the other modes let an agent connect to more than its work needs.
+- NetworkPolicies let nobody in, and out only to the DNS, botcore, and public addresses at the port for HTTPS. Private and reserved addresses and the cloud's metadata are closed. What a sandbox sends leaves through the pod, so this covers it too. A policy knows no names, so it is the second line behind awman's list. Nodes and an API server with public addresses have to be named in the values (`networkPolicy.public.except`), because the chart can't know them. Kubernetes doesn't promise that a policy holds towards the pod's own node.
+- The nodes should have no permissions in the cloud but to pull images.
+- The images of agents should have a `USER`, and be pinned by digest (`agentImages.repositories`), because whoever can push to the registry otherwise decides what runs.
+
 ## Data
 
 - Only botcore holds database credentials. Agent code and its sandbox don't need them.

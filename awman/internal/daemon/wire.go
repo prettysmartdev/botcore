@@ -66,6 +66,7 @@ type wireSession struct {
 	Status     string `json:"status"`
 	Setup      string `json:"setup_status"`
 	SetupError *struct {
+		Stage   string `json:"stage"`
 		Code    string `json:"code"`
 		Message string `json:"message"`
 	} `json:"setup_error"`
@@ -79,7 +80,7 @@ func (w wireSession) session() Session {
 		Setup: w.Setup, Labels: w.Labels,
 	}
 	if w.SetupError != nil {
-		s.SetupCode, s.SetupError = w.SetupError.Code, w.SetupError.Message
+		s.SetupStage, s.SetupCode, s.SetupError = w.SetupError.Stage, w.SetupError.Code, w.SetupError.Message
 	}
 	if w.Snapshots != nil {
 		s.SnapshotKey = w.Snapshots.Key
@@ -112,6 +113,7 @@ type wireResult struct {
 		Cleanup      string `json:"cleanup_status"`
 	} `json:"automation"`
 	Failure *struct {
+		Stage   string `json:"stage"`
 		Code    string `json:"code"`
 		Message string `json:"message"`
 	} `json:"failure"`
@@ -145,7 +147,7 @@ func (w *wireResult) result() *Result {
 	r.Message, r.ExitCode = w.Message, w.Exit
 	r.FailureMessage = w.Error
 	if f := w.Failure; f != nil {
-		r.FailureCode, r.FailureMessage = f.Code, or(f.Message, w.Error)
+		r.FailureStage, r.FailureCode, r.FailureMessage = f.Stage, f.Code, or(f.Message, w.Error)
 	}
 	if p := w.Pushed; p != nil && p.SHA != "" {
 		// The commit that git left in the clone, git.head_sha, is not proof of

@@ -1,0 +1,103 @@
+# With a device plugin, a registry with a path and a login, images by digest, two agents, one of
+# them our own, and autoscaling.
+fullnameOverride: hosts
+image:
+  repository: registry.example.com:5000/botcore-agent-host
+  tag: 1.2.3
+  digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
+  pullSecrets: [registry-pull]
+botcore:
+  url: https://botcore.example.com
+  tokenSecret:
+    name: runner-token
+    key: hosts
+runtimes:
+  - name: claude
+    agent: claude
+    model: some-model
+    repos: ["github.com/acme/*"]
+    turnTimeout: 2h
+    onInterrupt: stop
+  - name: ours
+    agent: ours
+slots: 4
+guest:
+  vcpus: 2
+  memory: 4096
+kvm:
+  mode: device-plugin
+  gid: 36
+  resourceName: example.com/kvm
+network:
+  allow: [api.anthropic.com, "*.example.com"]
+agentImages:
+  registry: ghcr.io/acme
+  credentialsSecret: registry-login
+  repositories:
+    - Web_Shop
+    - name: api
+      digests:
+        claude: sha256:2222222222222222222222222222222222222222222222222222222222222222
+awman:
+  config:
+    agents:
+      auth:
+        mode: none
+    runtime:
+      builtin:
+        images:
+          awman-api-ours:latest: {type: registry, reference: "quay.io/acme/ours@sha256:3333333333333333333333333333333333333333333333333333333333333333"}
+        network:
+          nameservers: [10.43.0.10]
+  env:
+    - name: ANTHROPIC_API_KEY
+      valueFrom:
+        secretKeyRef: {name: model, key: key}
+  agents:
+    ours: |
+      schema = 1
+      display_name = "Ours"
+      [run]
+      command = ["ours"]
+      non_interactive = "-p"
+      output_format = "claude_stream_json"
+      [automation]
+      adapter = "claude"
+      [image]
+      install = ["true"]
+  resources:
+    requests: {cpu: "6"}
+    limits: {memory: 20Gi}
+runner:
+  env:
+    - name: LOG_LEVEL
+      value: debug
+persistence:
+  storageClass: fast
+  size: 200Gi
+  retain: false
+drain:
+  timeout: 60
+  terminationGracePeriodSeconds: 200
+nodeSelector: {example.com/kvm: "true"}
+tolerations: [{key: example.com/kvm, operator: Exists}]
+autoscaling:
+  enabled: true
+  maxReplicas: 10
+  metrics:
+    - type: External
+      external:
+        metric: {name: botcore_queue_length}
+        target: {type: AverageValue, averageValue: "2"}
+  behavior:
+    scaleDown: {stabilizationWindowSeconds: 600}
+networkPolicy:
+  botcore: [{ipBlock: {cidr: 198.51.100.7/32}}]
+  botcorePorts: [443]
+  dns: []
+  public:
+    ports: [443, 22]
+    except: [203.0.113.0/24, "2001:db8::/32"]
+podAnnotations: {example.com/team: agents}
+podLabels: {team: agents}
+priorityClassName: agents

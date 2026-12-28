@@ -8,7 +8,7 @@ Storage location: none. State is in the database. Only `botcore dev` keeps files
 
 ### Command structure
 Top level command groups:
-- `botcore serve`: run an instance. With `--wait DURATION`, such as `--wait 30s`, it goes on trying to reach a database that it can't reach at the start, as the commands below do, and then ends with 1. That is for a new pod, whose first connections can be refused. By default it tries once.
+- `botcore serve`: run an instance. With `--wait DURATION`, such as `--wait 30s`, it goes on trying to reach a database that it can't reach at the start, as the commands below do, and then ends with 1. That is for a new pod, whose first connections can be refused. By default it tries once. `BOTCORE_WAIT` is its environment variable.
 - `botcore dev`: run a botcore for the project in this directory, see below
 - `botcore tui`: show the threads and the runners of any botcore in the terminal, see below
 - `botcore init`: write a small runner and a client into a project
@@ -131,7 +131,7 @@ The address is `--url`, else `BOTCORE_URL`, else that of `botcore dev` in `DIR`,
 
 ### Flag structure
 Flag guidance:
-- Every setting has an environment variable and a flag of the same name. The flag wins. Only `serve` has these flags. Its `--wait` is an option of the start and has no variable. `migrate`, `token`, `generation` and `doctor` take the URL of the database from the environment, because it is a secret. `dev`, `tui`, `init`, `doctor` and `version` have a few flags of their own.
+- Every setting has an environment variable and a flag of the same name. The flag wins. Only `serve` has these flags. That includes `--wait`, as `BOTCORE_WAIT`. The `--wait` of `migrate` and `token` is a flag only. `migrate`, `token`, `generation` and `doctor` take the URL of the database from the environment, because it is a secret. `dev`, `tui`, `init`, `doctor` and `version` have a few flags of their own.
 - Secrets are read from the environment only, so they don't show up in process lists. `botcore dev --postgres` and `botcore tui --token` are the exceptions, and both can be left out: Postgres reads `PGPASSWORD`, and `tui` reads `BOTCORE_TOKEN`.
 
 ### Inputs and outputs

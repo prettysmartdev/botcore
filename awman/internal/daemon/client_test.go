@@ -104,7 +104,7 @@ func TestRecordedSessions(t *testing.T) {
 	}
 	s := got[0]
 	if len(got) != 2 || s.ID != "ses_35e833f6253b4d29bc660befc374421c" || !s.Closing || s.Setup != daemon.SetupFailed ||
-		!strings.HasPrefix(s.SetupError, "Base image: ") || s.Labels["botcore/thread"] != "t1" {
+		s.SetupStage != daemon.StageReady || !strings.HasPrefix(s.SetupError, "Base image: ") || s.Labels["botcore/thread"] != "t1" {
 		t.Errorf("got %+v", got)
 	}
 }
@@ -124,14 +124,14 @@ func TestRecordedCommands(t *testing.T) {
 			Pushed: true, Commit: "9f2c1d5e7a3b4c6d8e0f1a2b3c4d5e6f7a8b9c0d",
 		}},
 		"command_cancelled.json": {daemon.Cancelled, daemon.Result{
-			FailureCode: "cancelled", FailureMessage: "cancelled", ExitCode: 130, Conversation: conversation, Sandbox: daemon.SandboxGone,
+			FailureStage: "step", FailureCode: "cancelled", FailureMessage: "cancelled", ExitCode: 130, Conversation: conversation, Sandbox: daemon.SandboxGone,
 		}},
 		"command_failed.json": {daemon.Failed, daemon.Result{
-			FailureCode: "agent_turn_failed", FailureMessage: "agent_turn_failed: the agent exited with status 137",
+			FailureStage: "step", FailureCode: "agent_turn_failed", FailureMessage: "agent_turn_failed: the agent exited with status 137",
 			ExitCode: 1, Conversation: conversation, Sandbox: daemon.SandboxGone,
 		}},
 		"command_lost.json": {daemon.Failed, daemon.Result{
-			FailureCode: "execution_lost", FailureMessage: lost, ExitCode: 1, Sandbox: daemon.SandboxLeft,
+			FailureStage: "step", FailureCode: "execution_lost", FailureMessage: lost, ExitCode: 1, Sandbox: daemon.SandboxLeft,
 		}},
 	} {
 		t.Run(file, func(t *testing.T) {

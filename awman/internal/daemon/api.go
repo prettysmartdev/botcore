@@ -128,6 +128,17 @@ const (
 	SetupFailed = "failed"
 )
 
+// The stages in which something can fail because of the agent's image.
+const (
+	// StageReady and StageReadyTimeout are of a session's setup: the clone is
+	// there, and awman makes itself ready for the agent, which is mostly to get
+	// its image.
+	StageReady        = "ready"
+	StageReadyTimeout = "ready_timeout"
+	// StageSetup is of a command: awman was still getting the agent's image.
+	StageSetup = "setup"
+)
+
 // Session is awman's record of a clone.
 type Session struct {
 	ID string
@@ -139,7 +150,10 @@ type Session struct {
 	// SetupCode is awman's code for why the setup failed, such as
 	// snapshot_not_found, or empty.
 	SetupCode string
-	Labels    map[string]string
+	// SetupStage is how far the setup had come when it failed, such as
+	// StageReady.
+	SetupStage string
+	Labels     map[string]string
 	// SnapshotKey is the one that the session was created with.
 	SnapshotKey string
 }
@@ -256,6 +270,8 @@ const (
 type Result struct {
 	// FailureCode and FailureMessage are awman's, and empty if it ended well.
 	FailureCode, FailureMessage string
+	// FailureStage is how far the command had come, such as StageSetup.
+	FailureStage string
 	// ExitCode is the agent's own if it ran Plain, unless its work could not be
 	// pushed. For any other command it says little.
 	ExitCode int

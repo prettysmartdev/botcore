@@ -3,6 +3,8 @@ package runner
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -137,5 +139,86 @@ func TestCleanStopsAllAtOnce(t *testing.T) {
 	}
 	if alive := d.Alive(); len(alive) != 0 {
 		t.Errorf("alive after the clean-up: %v", alive)
+	}
+}
+
+// awman can be away when the runner exits, or be another one in the middle of it.
+// The runner goes on asking until nothing of its threads runs, and says so if it has
+// to give up.
+func TestFinish(t *testing.T) {
+	d := daemontest.Start(t)
+	api, ctx := d.Client(), t.Context()
+	started := make(chan struct{}, 8)
+	d.Agent(func(ctx context.Context, _ *daemontest.Run) error {
+		started <- struct{}{}
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	submit := func(key string, labels map[string]string) string {
+		t.Helper()
+		s, err := api.CreateSession(ctx, key, daemon.NewSession{Repo: "https://example.com/a/b", Branch: "b-" + key, Labels: labels})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := api.Submit(ctx, key, daemon.NewCommand{Session: s.ID, Agent: "claude", Prompt: key, Profile: "p-" + key})
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-started
+		return c.ID
+	}
+	log := &logbook{}
+	o := Options{Poll: 2 * time.Millisecond, Logger: slog.New(slog.NewTextHandler(log, nil))}
+	finish := func(limit time.Duration) error {
+		ctx, done := context.WithTimeout(ctx, limit)
+		defer done()
+		return Finish(ctx, api, o)
+	}
+	ours := map[string]string{LabelThread: "thread-1"}
+
+	// Nothing to do.
+	foreign := submit("foreign", map[string]string{"other/owner": "someone"})
+	if err := finish(time.Minute); err != nil || log.String() != "" {
+		t.Errorf("Finish = %v with nothing of the runner's, and the log says %s", err, log)
+	}
+
+	// awman is slow.
+	d.SlowCancel(300 * time.Millisecond)
+	a, b := submit("a", ours), submit("b", ours)
+	if err := finish(time.Minute); err != nil {
+		t.Errorf("Finish = %v", err)
+	}
+	if alive := d.Alive(); len(alive) != 1 || alive[0] != foreign {
+		t.Errorf("alive after %s and %s were stopped: %v, want only %s", a, b, alive, foreign)
+	}
+
+	// awman is slower than the runner may wait.
+	submit("c", ours)
+	if err := finish(50 * time.Millisecond); err == nil || !strings.Contains(err.Error(), "awman did not end 1 commands in time") {
+		t.Errorf("Finish = %v", err)
+	}
+	if err := finish(time.Minute); err != nil {
+		t.Errorf("Finish = %v", err)
+	}
+
+	// awman is away, and comes back with a command.
+	d.SlowCancel(0)
+	submit("d", ours)
+	d.Kill()
+	if err := finish(50 * time.Millisecond); err == nil || !strings.Contains(err.Error(), "awman did not say what still runs") {
+		t.Errorf("Finish = %v", err)
+	}
+	back := time.AfterFunc(50*time.Millisecond, d.Restart)
+	defer back.Stop()
+	if err := finish(time.Minute); err != nil {
+		t.Errorf("Finish = %v", err)
+	}
+	for _, s := range d.Sessions() {
+		if s.Labels[LabelThread] == "" {
+			continue
+		}
+		if left, err := api.Unfinished(ctx, s.ID); err != nil || len(left) > 0 {
+			t.Errorf("%+v still runs, %v", left, err)
+		}
 	}
 }

@@ -11,7 +11,7 @@ saw. The in-process counterpart is in `awman/internal/runner`.
 | botcore | The real server binary, built from `server/cmd/botcore`, on SQLite, with a lease of 2 or 3 seconds |
 | Runner | The real packages, put together by `cmd/runner` as `cmd/botcore-awman` does. Only the times differ, because the product has no settings for them |
 | awman | **A stand-in**: `cmd/fakeawman` serves `internal/daemon/daemontest` on a Unix socket. In the snapshot tests, the test's own process does |
-| Sandbox | **A stand-in**: `cmd/fakeagent` in a process group of its own, which follows the script in its prompt. Parallel calls are processes of their own in that group. It takes 150 ms to stop one that is cancelled |
+| Sandbox | **A stand-in**: `cmd/fakeagent` in a process group of its own, which follows the script in its prompt. Parallel calls are processes of their own in that group. It takes 150 ms to stop one that is cancelled, or longer where a test says so |
 | The outside world | A ledger inside the test process. It writes down every action that arrives before it answers, and no other process can read or change it |
 | The network | Real, over loopback. The tests that cut it put a small TCP proxy between the runner and botcore |
 
@@ -37,6 +37,9 @@ Every test ends with one more turn on the thread, unless it says otherwise, and 
 | `TestCancelDuringParallelCalls` | A client cancels, and the agent is dead when the turn has ended |
 | `TestNextRunner` | A new runner process takes over from a dead one, and the old agent is dead before any command starts |
 | `TestRunnerCleansUp` | The same if the thread gets no other turn. The old agent is dead when the new runner connects |
+| `TestRunnerStopsWhatRuns` | The runner is told to stop and awman takes longer to stop an agent than a turn waits. The runner's process ends only once the agent is dead |
+| `TestRunnerLetsATurnEnd` | The same with `finish_timeout`: the running turn ends well, and the next one waits for the next runner |
+| `TestRunnerStopsAfterFinishTimeout` | The turn takes longer than that, and is stopped |
 | `TestSecondRunnerIsRefused` | A second runner beside the same daemon ends with an error and stops nothing |
 
 ## Snapshots

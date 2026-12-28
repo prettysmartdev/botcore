@@ -35,14 +35,16 @@ const (
 )
 
 // Agent plays the agent of a command. The command is done if it returns nil,
-// and has failed if it returns an error. A *Failure sets the error's code.
+// and has failed if it returns an error. A *Failure sets the error's code and
+// stage.
 //
 // ctx ends when the sandbox is stopped or killed. The function should return
 // soon after, because a real process would be gone at once.
 type Agent func(ctx context.Context, run *Run) error
 
-// Failure is an error with one of awman's codes.
-type Failure struct{ Code, Message string }
+// Failure is an error with one of awman's codes. Stage is how far awman had come.
+// Left empty, a command failed in "step" and the setup of a session in "clone".
+type Failure struct{ Code, Message, Stage string }
 
 func (f *Failure) Error() string { return f.Message }
 

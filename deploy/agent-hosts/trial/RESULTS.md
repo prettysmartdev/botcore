@@ -219,3 +219,21 @@ scripts/99-stop.sh              # stops every pod, keeps the namespace and k3s
 Scripts 05 and 06 start from an empty volume and delete the pod and its claim first. To see open problem 1, change the `awman` container's command in `30-pod.yaml` back to `["awman", "daemon", "start"]` and run `04-kill.sh`.
 
 To remove everything: `k3s kubectl delete namespace agent-hosts-trial`, `/usr/local/bin/k3s-uninstall.sh`, and `docker rmi botcore-agent-host-trial:dev localhost:30500/awman-trial-scripted localhost:30500/awman-trial2-scripted`.
+
+## After the trial
+
+Written on 2026-12-28, when the image, the chart and the runner's new settings were built. Everything above is as it was on the day of the trial. These of its open points were looked at since:
+
+| Point | Tried with | Result |
+|---|---|---|
+| The real `botcore-awman` runner | awman 0.15.3 with its Docker runtime, as plain processes on one machine | Turns run and push their files. A time limit on a turn stops it, and the next turn works. A stop lets a turn end if there is time, and otherwise ends it and leaves no sandbox |
+| Question 4, "runs an interrupted command again" | The same, with `kill -9` on awman | That is so for a plain command, the kind that the trial used. The runner's own commands aren't run again once their agent has started: the turn fails. One that had not got that far is started again, and the runner then stops it |
+| Open problem 1 | The real awman 0.15.3 in the chart's pod | It also holds for `startup.lock`. The chart removes both files, and the old socket, before each start |
+| Open problem 7, no output while a command runs | The real runner | awman passes events on as they happen only to a client that was there before the first one. The trial's client came later. The runner now opens the stream when the command begins to run |
+| NetworkPolicy | The chart on k3s v1.33.13 with three nodes, from inside the pod | The DNS, botcore and a public HTTPS address were open. The API's Service, another pod, `169.254.169.254`, and the kubelet's and the API's port on the nodes were closed. Nothing was sent from a guest |
+| A node without KVM | The same | The pod stays in `Init`, with the Event `MountVolume.SetUp failed for volume "kvm" : hostPath type check failed: /dev/kvm is not a character device` |
+| The wrong group of `/dev/kvm` | The same | The init container `kvm-check` stops the pod and names both numbers |
+
+The machine with the three nodes had no KVM, so no microVM and no turn ran there.
+
+There is a suite for a whole cluster since, `make e2e-agent-hosts`, see [`e2e/agenthosts`](../../../e2e/agenthosts/doc.go). It passed on the same day on a machine without KVM, with a stand-in for awman: turns from botcore on three nodes, with killed pods, a drained and a lost node, upgrades, and 300 turns while pods and nodes went away. Its tests that need microVMs were skipped there. CI has jobs that run them with the real awman, in the chart's pods, and none of these had run when this was written. What else is under [Not tested](#not-tested) is still not tested.

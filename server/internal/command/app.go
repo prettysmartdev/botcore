@@ -335,9 +335,7 @@ type CLIOption struct {
 // Catalogue is the single source of CLI commands and their help.
 func Catalogue() []CLICommand {
 	return []CLICommand{
-		{Name: "serve", Flags: true, Help: "run an instance", Options: []CLIOption{
-			{"wait", "DURATION", "if the database can't be reached at the start, try again every second for this long, such as 30s; by default not at all"},
-		}},
+		{Name: "serve", Flags: true, Help: "run an instance"},
 		{Name: "dev", NoDatabase: true, Help: "run a botcore for the project in this directory, with everything it needs", Options: []CLIOption{
 			{"dir", "DIR", "where the database and the settings for runners and clients go; by default " + config.DevDir + " in this directory"},
 			{"port", "PORT", "the port to listen on; by default the one that the project had last, or else a free one from " + strconv.Itoa(firstPort) + " to " + strconv.Itoa(firstPort+portsOf-1)},

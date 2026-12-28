@@ -1,6 +1,7 @@
 package daemontest
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -402,7 +403,7 @@ func (d *Daemon) exited(c *command, r *Run, err error) {
 			fail("step", "step_failed", fmt.Sprintf("Command exited with code %d", exit))
 			result["exit_code"] = exit
 		} else if isFailure {
-			fail("step", f.Code, f.Message)
+			fail(cmp.Or(f.Stage, "step"), f.Code, f.Message)
 		} else {
 			fail("step", "agent_turn_failed", "agent_turn_failed: "+err.Error())
 		}

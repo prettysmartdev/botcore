@@ -1,0 +1,326 @@
+{{- include "agentHosts.validate" . -}}
+{{- $v := .Values }}
+{{- $name := include "agentHosts.fullname" . }}
+{{- $state := include "agentHosts.state" . }}
+{{- $home := include "agentHosts.awmanHome" . }}
+{{- $socket := include "agentHosts.socketDir" . }}
+{{- $image := include "agentHosts.image" . | quote }}
+{{- $privileged := eq $v.kvm.mode "privileged" }}
+{{- $ours := "agent-hosts.botcore.prettysmart.dev" }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agentHosts.labels" . | nindent 4 }}
+spec:
+  {{- if not $v.autoscaling.enabled }}
+  replicas: {{ int $v.replicas }}
+  {{- end }}
+  # There is no Service: the runner dials out, and nobody has to reach a pod.
+  serviceName: {{ $name }}
+  # The agent hosts don't know of each other, so all may start and go at once. An update still
+  # replaces one at a time.
+  podManagementPolicy: Parallel
+  updateStrategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      {{- include "agentHosts.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- with $v.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- include "agentHosts.selector" . | nindent 8 }}
+        app.kubernetes.io/part-of: botcore
+      annotations:
+        {{- with $v.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        # The configuration is here and not in a ConfigMap, because that would change for the
+        # old pods, too: one that starts again in the middle of an update would then have more
+        # slots than memory.
+        {{ $ours }}/awman-config: |-
+          {{- include "agentHosts.awmanConfig" . | nindent 10 }}
+        {{ $ours }}/runner-config: |-
+          {{- include "agentHosts.runnerConfig" . | nindent 10 }}
+        {{- range $i, $agent := keys $v.awman.agents | sortAlpha }}
+        {{ $ours }}/awman-agent-{{ $i }}: {{ get $v.awman.agents $agent | toJson }}
+        {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      # Variables for the namespace's Services could be taken for awman's own.
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ include "agentHosts.gracePeriod" . }}
+      {{- with $v.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with $v.image.pullSecrets }}
+      imagePullSecrets:
+        {{- range . }}
+        - name: {{ . }}
+        {{- end }}
+      {{- end }}
+      nodeSelector:
+        {{- toYaml $v.nodeSelector | nindent 8 }}
+      tolerations:
+        {{- toYaml $v.tolerations | nindent 8 }}
+      {{- if $v.onePerNode }}
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            # Those of other releases and namespaces, too.
+            - topologyKey: kubernetes.io/hostname
+              namespaceSelector: {}
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: botcore-agent-hosts
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        # The group of /dev/kvm on the node.
+        supplementalGroups: [{{ int64 $v.kvm.gid }}]
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        # A new volume belongs to root and is open to everybody, and awman refuses such a
+        # directory for its state and its socket. This is the only root in the pod, and it has
+        # ended before anything else starts.
+        - name: owners
+          image: {{ $image }}
+          imagePullPolicy: {{ $v.image.pullPolicy }}
+          command:
+            - sh
+            - -ec
+            - |
+              mkdir -p {{ $state }}/space
+              set -- {{ $state }} {{ $state }}/space {{ $home }} {{ $home }}/data {{ $socket }}
+              chown 1000:1000 "$@"
+              chmod 0700 "$@"
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 64Mi}
+          securityContext:
+            runAsNonRoot: false
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+              add: [CHOWN, FOWNER, DAC_OVERRIDE]
+          terminationMessagePolicy: FallbackToLogsOnError
+          volumeMounts:
+            - name: state
+              mountPath: {{ $state }}
+            - name: socket
+              mountPath: {{ $socket }}
+        # Says what is wrong if awman couldn't start a microVM on this node. It has the same
+        # rights as awman's container.
+        - name: kvm-check
+          image: {{ $image }}
+          imagePullPolicy: {{ $v.image.pullPolicy }}
+          command: [kvm-check, -gid, {{ int64 $v.kvm.gid | quote }}]
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits:
+              memory: 64Mi
+              {{- if not $privileged }}
+              {{ $v.kvm.resourceName }}: 1
+              {{- end }}
+          securityContext:
+            {{- include "agentHosts.kvmSecurityContext" . | nindent 12 }}
+          terminationMessagePolicy: FallbackToLogsOnError
+          {{- if $privileged }}
+          volumeMounts:
+            - name: kvm
+              mountPath: /dev/kvm
+          {{- end }}
+        # awman's configuration, new at each start of the pod.
+        - name: prepare
+          image: {{ $image }}
+          imagePullPolicy: {{ $v.image.pullPolicy }}
+          command:
+            - sh
+            - -ec
+            - |
+              umask 077
+              mkdir -p {{ $state }}/home
+              cp /etc/awman/config.json {{ $home }}/config.json
+              rm -rf {{ $home }}/agents
+              mkdir {{ $home }}/agents
+              {{- if $v.awman.agents }}
+              cp /etc/awman/agents/*.toml {{ $home }}/agents/
+              {{- end }}
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 64Mi}
+          securityContext:
+            {{- include "agentHosts.restricted" . | nindent 12 }}
+          terminationMessagePolicy: FallbackToLogsOnError
+          volumeMounts:
+            - name: state
+              mountPath: {{ $state }}
+            - name: awman-config
+              mountPath: /etc/awman
+              readOnly: true
+        # restartPolicy makes it a sidecar: it starts before the runner and stops after it.
+        - name: awman
+          image: {{ $image }}
+          imagePullPolicy: {{ $v.image.pullPolicy }}
+          restartPolicy: Always
+          # When awman 0.15.3 is killed, it leaves files behind that say that process 1 is awman,
+          # or that it is just starting. In the new container it is process 1 itself, and would
+          # wait for itself for ever. Nothing of the old container is alive then, so they go. They
+          # are also what keeps two awmans from one directory, which is Kubernetes' task here:
+          # see "One pod for each volume" in README.md.
+          command:
+            - sh
+            - -c
+            - rm -f {{ $socket }}/awman.pid {{ $socket }}/startup.lock {{ $socket }}/api.sock; exec awman daemon start
+          env:
+            {{- include "agentHosts.awmanEnv" . | nindent 12 }}
+            {{- with $v.awman.env }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          # There is no liveness probe: a restart of awman ends every microVM.
+          startupProbe:
+            exec:
+              command: [test, -S, {{ $socket }}/api.sock]
+            periodSeconds: 1
+            timeoutSeconds: 5
+            failureThreshold: 120
+          resources:
+            requests:
+              cpu: {{ default (mul $v.slots $v.guest.vcpus) $v.awman.resources.requests.cpu | quote }}
+              memory: {{ include "agentHosts.memory" . }}Mi
+            limits:
+              memory: {{ include "agentHosts.memory" . }}Mi
+              {{- if not $privileged }}
+              {{ $v.kvm.resourceName }}: 1
+              {{- end }}
+          securityContext:
+            {{- include "agentHosts.kvmSecurityContext" . | nindent 12 }}
+          terminationMessagePolicy: FallbackToLogsOnError
+          volumeMounts:
+            - name: state
+              mountPath: {{ $state }}
+            - name: socket
+              mountPath: {{ $socket }}
+            {{- if $v.agentImages.credentialsSecret }}
+            - name: registry-login
+              mountPath: /etc/registry-login
+              readOnly: true
+            {{- end }}
+            {{- if $privileged }}
+            - name: kvm
+              mountPath: /dev/kvm
+            {{- end }}
+      containers:
+        - name: runner
+          image: {{ $image }}
+          imagePullPolicy: {{ $v.image.pullPolicy }}
+          command: [botcore-awman, run, -config, /etc/botcore-awman/botcore-awman.toml]
+          env:
+            - name: BOTCORE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $v.botcore.tokenSecret.name }}
+                  key: {{ $v.botcore.tokenSecret.key }}
+            {{- with $v.runner.env }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          # The checks that the runner makes before it takes work. There is no liveness probe:
+          # the runner ends by itself when it can't go on.
+          readinessProbe:
+            exec:
+              command: [botcore-awman, doctor, -config, /etc/botcore-awman/botcore-awman.toml]
+            periodSeconds: 15
+            timeoutSeconds: 15
+            failureThreshold: 2
+          resources:
+            {{- toYaml $v.runner.resources | nindent 12 }}
+          securityContext:
+            {{- include "agentHosts.restricted" . | nindent 12 }}
+          terminationMessagePolicy: FallbackToLogsOnError
+          volumeMounts:
+            - name: socket
+              mountPath: /run/awman
+            - name: runner-config
+              mountPath: /etc/botcore-awman
+              readOnly: true
+            {{- if $v.persistence.minFree }}
+            # An empty directory of awman's volume, only to see how much space that has left.
+            - name: state
+              mountPath: /var/lib/awman-space
+              subPath: space
+              readOnly: true
+            {{- end }}
+      volumes:
+        # Only this pod has it, so no other awman can ever meet this one's files.
+        - name: socket
+          emptyDir:
+            sizeLimit: 16Mi
+        - name: awman-config
+          downwardAPI:
+            items:
+              - path: config.json
+                fieldRef:
+                  fieldPath: metadata.annotations['{{ $ours }}/awman-config']
+              {{- range $i, $agent := keys $v.awman.agents | sortAlpha }}
+              - path: agents/{{ $agent }}.toml
+                fieldRef:
+                  fieldPath: metadata.annotations['{{ $ours }}/awman-agent-{{ $i }}']
+              {{- end }}
+        - name: runner-config
+          downwardAPI:
+            items:
+              - path: botcore-awman.toml
+                fieldRef:
+                  fieldPath: metadata.annotations['{{ $ours }}/runner-config']
+        {{- with $v.agentImages.credentialsSecret }}
+        - name: registry-login
+          secret:
+            secretName: {{ . }}
+            items:
+              - key: .dockerconfigjson
+                path: config.json
+        {{- end }}
+        {{- if $privileged }}
+        # With this type, a node without KVM gives an event, and not an empty directory.
+        - name: kvm
+          hostPath:
+            path: /dev/kvm
+            type: CharDevice
+        {{- end }}
+        {{- if not $v.persistence.enabled }}
+        - name: state
+          emptyDir:
+            sizeLimit: {{ $v.persistence.size }}
+        {{- end }}
+  {{- if $v.persistence.enabled }}
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: {{ ternary "Retain" "Delete" $v.persistence.retain }}
+    whenScaled: {{ ternary "Retain" "Delete" $v.persistence.retain }}
+  # A claim for each pod, and never one that is there already: two pods with one volume would be
+  # two awmans in one directory.
+  volumeClaimTemplates:
+    - apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata:
+        name: state
+        labels:
+          {{- include "agentHosts.selector" . | nindent 10 }}
+      spec:
+        accessModes: [{{ $v.persistence.accessMode }}]
+        {{- with $v.persistence.storageClass }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ $v.persistence.size }}
+  {{- end }}

@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 
@@ -212,5 +213,77 @@ func TestBranchIsOnTheRemoteAlready(t *testing.T) {
 	defer mu.Unlock()
 	if len(bases) != 2 || bases[0] != "main" || bases[1] != "" {
 		t.Errorf("the clones were asked for with the bases %q, want main and then none", bases)
+	}
+}
+
+// Without the agent's image a second clone would fail like the first, so there is
+// none. The thread learns the rule that the image's name follows, and the operator
+// the name.
+func TestNoImage(t *testing.T) {
+	const image = "awman-app-claude:latest"
+	for name, tc := range map[string]struct{ stage, code, message, want string }{
+		"missing":       {"ready", "", "Agent image: image 'registry.example.com/" + image + "' was not found in registry registry.example.com", "awman could not get the agent's image (stage ready of the session's setup)"},
+		"refused login": {"ready", "", "Image source: registry registry.example.com denied access to " + image + " with the credentials from login", "runtime.builtin.imageSource"},
+		"with a code":   {"ready", "image_preparation_failed", "Import image: claude: " + image, "awman could not get the agent's image (image_preparation_failed)"},
+		"no microVMs":   {"ready", "", "can't open /dev/kvm for " + image, "could not get ready to run the agent (stage ready of the session's setup)"},
+		"base image":    {"ready", "", "Base image: the base image of " + image + " could not be built", "could not get ready to run the agent"},
+		"too slow":      {"ready_timeout", "", "ReadyEngine exceeded the 600s setup deadline: " + image, "could not get ready to run the agent (stage ready_timeout of the session's setup)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, setup{})
+			f.secrets = []string{image, "awman-app"}
+			f.d.Setup(func(context.Context, daemontest.Session) error {
+				return &daemontest.Failure{Stage: tc.stage, Code: tc.code, Message: tc.message}
+			})
+			f.fails("one", tc.want)
+			if s := f.wantSessions(1); s[0].Status != "closed" {
+				t.Errorf("the failed session is %s", s[0].Status)
+			}
+			if log := f.log.String(); !strings.Contains(log, image) || !strings.Contains(log, "awman-app-<the agent in awman's agents.default>") {
+				t.Error("the runner's log does not name the image")
+			}
+			// Once the image is there, the thread goes on.
+			f.d.Setup(nil)
+			f.must("two")
+			f.wantStarts("one", 0)
+		})
+	}
+}
+
+// The image of an agent that isn't awman's default is only looked for when its
+// command starts.
+func TestNoImageForTheCommand(t *testing.T) {
+	const image = "awman-app-claude:latest"
+	for code, stage := range map[string]string{"image_preparation_failed": "setup", "internal": "setup"} {
+		t.Run(code, func(t *testing.T) {
+			f := start(t, setup{})
+			f.secrets = []string{image}
+			f.agent("one", func(context.Context, *daemontest.Run) error {
+				return &daemontest.Failure{Stage: stage, Code: code, Message: "image '" + image + "' has not been imported"}
+			})
+			turn := f.fails("one", "awman could not get the agent's image ("+code+")")
+			if got := find[Stop](f, turn, EventStop); got.Error != code {
+				t.Errorf("the turn stops as %+v", got)
+			}
+			if !strings.Contains(f.log.String(), image) {
+				t.Error("the runner's log does not name the image")
+			}
+			f.must("two")
+			f.wantStarts("one", 1)
+			f.wantSessions(1)
+		})
+	}
+}
+
+func TestImageName(t *testing.T) {
+	for repo, want := range map[string]string{
+		"https://example.com/acme/app.git":  "awman-app-claude",
+		"https://example.com/acme/My App/":  "awman-my-app-claude",
+		"git@example.com:tools":             "awman-tools-claude",
+		"ssh://git@example.com/acme/a.b_c/": "awman-a.b_c-claude",
+	} {
+		if got := imageName(repo, "claude"); got != want {
+			t.Errorf("the image of %s is %q, want %q", repo, got, want)
+		}
 	}
 }

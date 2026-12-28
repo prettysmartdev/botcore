@@ -1,0 +1,23 @@
+# The least that the chart takes.
+botcore:
+  url: http://botcore.botcore.svc:8080
+  tokenSecret:
+    name: runner-token
+runtimes:
+  - name: claude
+    agent: claude
+kvm:
+  gid: 992
+agentImages:
+  registry: registry.example.com
+nodeSelector:
+  example.com/kvm: "true"
+tolerations:
+  - key: example.com/kvm
+    operator: Exists
+    effect: NoSchedule
+networkPolicy:
+  botcore:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: botcore

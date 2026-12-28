@@ -70,12 +70,13 @@ type unanswered struct{ error }
 func (u *unanswered) Unwrap() error { return u.error }
 
 // conversationRefused has awman's codes for a command that it refused because
-// of the conversation to go on in: the agent has no files of it, or awman
-// can't hand it to the agent any more. awman refuses before it starts
-// anything.
+// of the conversation to go on in: the agent has no files of it, awman can't
+// hand it to the agent any more, or the agent has another login by now than the
+// one that the conversation ran with. awman refuses before it starts anything.
 var conversationRefused = map[string]bool{
 	"native_session_not_found":      true,
 	"native_capability_unavailable": true,
+	"credentials_changed":           true,
 }
 
 // after gives the context for what is left to do when a turn is over and its
@@ -111,6 +112,7 @@ func (s *session) RunTurn(ctx context.Context, t runtime.Turn) error {
 	return s.unreached(s.run(ctx, t))
 }
 
+// run runs the turn, for as long as the runtime's limit allows.
 func (s *session) run(ctx context.Context, t runtime.Turn) error {
 	prompt := s.prompt(t.Input())
 	size := len(prompt)
@@ -120,24 +122,47 @@ func (s *session) run(ctx context.Context, t runtime.Turn) error {
 	if size > daemon.MaxPrompt {
 		return fmt.Errorf("the turn's input is %d bytes with its prefix, and awman takes %d at most", size, daemon.MaxPrompt)
 	}
+	limited, over, done := s.limit(ctx)
+	defer done()
+	rec := &recorder{s: s, t: t}
+	end, recovered, err := s.agent(ctx, limited, t, rec, prompt)
+	switch {
+	case err == nil:
+		// The limit is for the agent, and the agent is done.
+		done()
+		return s.finish(ctx, t, end, recovered, s.log.With("turn", t.ID(), "command", end.ID))
+	case over() && ctx.Err() == nil:
+		return s.overdue(ctx, t, rec, recovered)
+	}
+	if rec.cut {
+		s.keep(ctx, t)
+	}
+	return err
+}
+
+// agent has awman run the prompt, and starts it again if that is safe. It returns
+// the command that says how the turn ends. ctx is over when the runtime's limit is
+// reached, and turn only when the turn itself is.
+func (s *session) agent(turn, ctx context.Context, t runtime.Turn, rec *recorder, prompt string) (end daemon.Command, recovered string, err error) {
 	// An earlier turn can have left the session broken: its command behind,
 	// because awman was away when it was to be cancelled, or the session closed.
 	if err := s.ready(ctx, t); err != nil {
-		return err
+		return end, Fresh, err
 	}
-	late := &after{turn: ctx, o: s.rt.o}
+	late := &after{turn: turn, o: s.rt.o}
 	defer func() { late.close() }()
-	rec := &recorder{s: s, t: t}
 	var forgot, closed bool // what was done to get a refused command through
 	starts := 1
 	for next := 1; ; {
-		end, recovered, try, err := s.command(ctx, t, late, rec, prompt, next)
+		var try int
+		rec.asked = true
+		end, recovered, try, err = s.command(ctx, t, late, rec, prompt, next)
 		next = try + 1
 		if s.rt.cfg.Journal && starts < maxStarts && ctx.Err() == nil && (errors.Is(err, errRerun) || errors.As(err, new(*unanswered)) || err == nil && wasInterrupted(end)) {
 			starts++
 			// The next command gets the whole time to be stopped in.
 			late.close()
-			late = &after{turn: ctx, o: s.rt.o}
+			late = &after{turn: turn, o: s.rt.o}
 			// A new command, whose agent gets back what is stored.
 			failure := ""
 			if end.Result != nil {
@@ -145,14 +170,14 @@ func (s *session) run(ctx context.Context, t runtime.Turn) error {
 			}
 			s.log.Warn("the agent's command was interrupted, starting another one", "turn", t.ID(), "command", end.ID, "code", failure, "start", starts)
 			if err := s.ready(ctx, t); err != nil {
-				return err
+				return end, recovered, err
 			}
 			rec.rerun, closed = true, false
 			continue
 		}
 		if err != nil {
-			s.keep(ctx, t)
-			return err
+			rec.cut = true
+			return end, recovered, err
 		}
 		log := s.log.With("turn", t.ID(), "command", end.ID)
 		if !closed && refusedAs(end, profileBusy) {
@@ -162,7 +187,7 @@ func (s *session) run(ctx context.Context, t runtime.Turn) error {
 			closed = true
 			log.Warn("awman left the agent's settings profile busy, closing it")
 			if err := s.closeProfile(ctx, t, try); err != nil {
-				return err
+				return end, recovered, err
 			}
 			continue
 		}
@@ -172,11 +197,11 @@ func (s *session) run(ctx context.Context, t runtime.Turn) error {
 			// conversation, instead of failing this turn and all that follow.
 			log.Warn("awman can't go on in the agent's conversation, starting a new one", "code", end.Result.FailureCode)
 			if err := s.forget(ctx, t); err != nil {
-				return err
+				return end, recovered, err
 			}
 			continue
 		}
-		return s.finish(ctx, t, end, recovered, log)
+		return end, recovered, nil
 	}
 }
 
@@ -407,7 +432,7 @@ func (s *session) command(ctx context.Context, t runtime.Turn, late *after, rec 
 		return end, recovered, try, errors.New("this turn was started before and had its command then; it is not started again")
 	}
 	log := s.log.With("turn", t.ID(), "command", cmd.ID)
-	rec.a = a
+	rec.a, rec.started = a, true
 
 	// following ends with the turn, and also when something can't be stored:
 	// the agent must not work on without a record.
@@ -493,6 +518,10 @@ func (s *session) finish(ctx context.Context, t runtime.Turn, end daemon.Command
 	case end.Status == daemon.Cancelled:
 		stop.Error = "cancelled"
 		outcome = errors.New("the agent's command was cancelled in awman, and not by the runner")
+	case imageFailed(end):
+		log.Error("awman could not get the agent's image", "image", imageName(s.thread.Refs[RefRepo].Value, s.rt.cfg.Agent), "stage", res.FailureStage, "code", res.FailureCode, "error", res.FailureMessage)
+		stop.Error = code(res.FailureCode)
+		outcome = fmt.Errorf(imageText, stop.Error)
 	default:
 		log.Error("the command failed", "code", res.FailureCode, "error", res.FailureMessage)
 		stop.Error = code(res.FailureCode)
@@ -820,9 +849,15 @@ func (s *session) follow(ctx context.Context, id string, out chan<- daemon.Event
 	var (
 		cursor string
 		away   time.Time // since when the daemon hasn't answered
-		broke  bool      // the stream ended without its last event
+		broke  bool      // the stream ended without its last event, or awman was away before it
 		again  bool      // the command has ended, and the stream was read once more
 	)
+	if err := s.begun(ctx, id); err != nil {
+		if ctx.Err() != nil {
+			return context.Cause(ctx)
+		}
+		broke = true
+	}
 	for {
 		if broke {
 			// Either the daemon is away, or it came back. It can have ended the
@@ -878,6 +913,36 @@ func (s *session) follow(ctx context.Context, id string, out chan<- daemon.Event
 	}
 }
 
+// begun waits until awman has started a command, so that its events come as they
+// happen. A stream that is opened while the command is in awman's queue looks only once
+// a second whether it has started, and misses the first events then. After that awman
+// passes nothing on until its log has what was missed, which is at the end for an agent
+// that says little. The events only come late if begun gets this wrong. Its error is
+// awman's or the end of ctx, or errRerun.
+func (s *session) begun(ctx context.Context, id string) error {
+	for since := time.Now(); ; {
+		c, err := s.rt.api.Command(ctx, id)
+		if err != nil {
+			return err
+		}
+		if c.Attempt > 1 { // awman was away between two looks
+			return errRerun
+		}
+		if c.Status != daemon.Queued {
+			// awman opens the stream's source a few milliseconds after it says that the
+			// command runs, and has its first event a tenth of a second later.
+			return sleep(ctx, min(s.rt.o.Poll, 40*time.Millisecond))
+		}
+		wait := 20 * time.Millisecond
+		if time.Since(since) > 5*time.Second { // another command has the place
+			wait = 100 * time.Millisecond
+		}
+		if err := sleep(ctx, min(s.rt.o.Poll, wait)); err != nil {
+			return err
+		}
+	}
+}
+
 // recorder stores what the agent does during one command. Events commit when
 // their step ends, so a step is closed about a second after its first event.
 type recorder struct {
@@ -888,6 +953,10 @@ type recorder struct {
 	a     *attempt // of the command
 	// rerun says that an earlier run of the turn had a command.
 	rerun bool
+	// asked says that the runner began to submit a command in this run, started that
+	// awman had one and the thread's log says so, and cut that the last one was not
+	// followed to its end.
+	asked, started, cut bool
 	// found is the agent's own id of its conversation, once awman has given
 	// it and until botcore has stored it.
 	found string

@@ -1,0 +1,38 @@
+# Everything in the cluster, without volumes: a registry without TLS, and a journal.
+image:
+  repository: registry.registry.svc.cluster.local:5000/botcore-agent-host
+replicas: 3
+botcore:
+  url: http://botcore.botcore.svc:8080
+  tokenSecret:
+    name: runner-token
+runtimes:
+  - name: journaled
+    agent: aw
+    journal: true
+    manifest: aw
+    snapshot: call
+    effects: {read_file: pure, "write file": once}
+slots: 1
+kvm:
+  gid: 108
+agentImages:
+  registry: registry.registry.svc.cluster.local:5000
+  insecure: true
+  repositories: [shop]
+persistence:
+  enabled: false
+  size: 20Gi
+  minFree: ""
+nodeSelector: {example.com/kvm: "true"}
+tolerations: [{operator: Exists}]
+onePerNode: false
+podDisruptionBudget:
+  enabled: false
+networkPolicy:
+  botcore: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: botcore}}}]
+  public:
+    enabled: false
+  extraEgress:
+    - ports: [{port: 5000, protocol: TCP}]
+      to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: registry}}}]

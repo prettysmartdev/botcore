@@ -1,5 +1,5 @@
-// Command fetch gets the JSON schemas that the test of the chart compares its resources
-// with, for the oldest and the newest Kubernetes that the chart is for, and puts them
+// Command fetch gets the JSON schemas that the tests of the charts compare their resources
+// with, for the oldest and the newest Kubernetes that each chart is for, and puts them
 // into schemas/. They come from fixed commits, without the descriptions, which are most of
 // them. Run it with "make chart-schemas" after a change of this file.
 package main
@@ -19,8 +19,9 @@ const (
 	others     = "https://raw.githubusercontent.com/datreeio/CRDs-catalog/949aa8790a8382b195262b7b0655f7c91989fb62/"
 )
 
-// versions are the same as in chart_test.go.
-var versions = []string{"1.30.0", "1.37.0"}
+// versions are the same as in the tests: the oldest for botcore, the oldest for the agent hosts,
+// and the newest.
+var versions = []string{"1.30.0", "1.33.0", "1.37.0"}
 
 var kinds = []string{
 	"clusterrole-rbac-v1", "clusterrolebinding-rbac-v1", "configmap-v1", "deployment-apps-v1",

@@ -1,0 +1,368 @@
+---
+# Source: botcore-agent-hosts/templates/networkpolicy.yaml
+# Of the whole pod, and so of the agents: awman makes their connections for them.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: pool-botcore-agent-hosts
+  namespace: agent-hosts
+  labels:
+    app.kubernetes.io/name: botcore-agent-hosts
+    app.kubernetes.io/instance: pool-botcore-agent-hosts
+    app.kubernetes.io/component: agent-host
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-agent-hosts-0.0.0-dev
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: botcore-agent-hosts
+      app.kubernetes.io/instance: pool-botcore-agent-hosts
+      app.kubernetes.io/component: agent-host
+  policyTypes: [Ingress, Egress]
+  # Nobody. The runner has no port for metrics yet.
+  ingress: []
+  egress:
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+      to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+    - ports:
+        - port: 8080
+          protocol: TCP
+      to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: botcore
+    - ports:
+      - port: 5000
+        protocol: TCP
+      to:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: registry
+
+---
+# Source: botcore-agent-hosts/templates/statefulset.yaml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: pool-botcore-agent-hosts
+  namespace: agent-hosts
+  labels:
+    app.kubernetes.io/name: botcore-agent-hosts
+    app.kubernetes.io/instance: pool-botcore-agent-hosts
+    app.kubernetes.io/component: agent-host
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-agent-hosts-0.0.0-dev
+spec:
+  replicas: 3
+  # There is no Service: the runner dials out, and nobody has to reach a pod.
+  serviceName: pool-botcore-agent-hosts
+  # The agent hosts don't know of each other, so all may start and go at once. An update still
+  # replaces one at a time.
+  podManagementPolicy: Parallel
+  updateStrategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: botcore-agent-hosts
+      app.kubernetes.io/instance: pool-botcore-agent-hosts
+      app.kubernetes.io/component: agent-host
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: botcore-agent-hosts
+        app.kubernetes.io/instance: pool-botcore-agent-hosts
+        app.kubernetes.io/component: agent-host
+        app.kubernetes.io/part-of: botcore
+      annotations:
+        # The configuration is here and not in a ConfigMap, because that would change for the
+        # old pods, too: one that starts again in the middle of an update would then have more
+        # slots than memory.
+        agent-hosts.botcore.prettysmart.dev/awman-config: |-
+          {
+            "daemon": {
+              "features": {
+                "worker": {
+                  "enabled": true,
+                  "maxConcurrentJobs": 1,
+                  "pull": {
+                    "enabled": false
+                  }
+                }
+              },
+              "maxConcurrentJobs": 1
+            },
+            "runtime": {
+              "builtin": {
+                "imageSource": {
+                  "registry": "registry.registry.svc.cluster.local:5000",
+                  "type": "registry"
+                },
+                "memory": "2048MiB",
+                "mountQuota": "4GiB",
+                "network": {
+                  "allow": [],
+                  "hostPorts": [
+                    7071
+                  ],
+                  "mode": "allowlist"
+                },
+                "registries": {
+                  "registry.registry.svc.cluster.local:5000": {
+                    "insecure": true
+                  }
+                },
+                "rootDisk": "8GiB",
+                "stateDir": "/state/builtin",
+                "vcpus": 1
+              },
+              "kind": "builtin"
+            }
+          }
+        agent-hosts.botcore.prettysmart.dev/runner-config: |-
+          botcore = "http://botcore.botcore.svc:8080"
+          awman_socket = "/run/awman/api.sock"
+          max_threads = 1
+          finish_timeout = "480s"
+          
+          [[runtime]]
+          name = "journaled"
+          agent = "aw"
+          journal = true
+          manifest = "aw"
+          snapshot = "call"
+          
+          [runtime.effects]
+          "read_file" = "pure"
+          "write file" = "once"
+    spec:
+      automountServiceAccountToken: false
+      # Variables for the namespace's Services could be taken for awman's own.
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 570
+      nodeSelector:
+        example.com/kvm: "true"
+      tolerations:
+        - operator: Exists
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        # The group of /dev/kvm on the node.
+        supplementalGroups: [108]
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        # A new volume belongs to root and is open to everybody, and awman refuses such a
+        # directory for its state and its socket. This is the only root in the pod, and it has
+        # ended before anything else starts.
+        - name: owners
+          image: "registry.registry.svc.cluster.local:5000/botcore-agent-host:0.0.0-dev"
+          imagePullPolicy: IfNotPresent
+          command:
+            - sh
+            - -ec
+            - |
+              mkdir -p /state/space
+              set -- /state /state/space /state/awman /state/awman/data /state/awman/data/daemon
+              chown 1000:1000 "$@"
+              chmod 0700 "$@"
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 64Mi}
+          securityContext:
+            runAsNonRoot: false
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+              add: [CHOWN, FOWNER, DAC_OVERRIDE]
+          terminationMessagePolicy: FallbackToLogsOnError
+          volumeMounts:
+            - name: state
+              mountPath: /state
+            - name: socket
+              mountPath: /state/awman/data/daemon
+        # Says what is wrong if awman couldn't start a microVM on this node. It has the same
+        # rights as awman's container.
+        - name: kvm-check
+          image: "registry.registry.svc.cluster.local:5000/botcore-agent-host:0.0.0-dev"
+          imagePullPolicy: IfNotPresent
+          command: [kvm-check, -gid, "108"]
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits:
+              memory: 64Mi
+          securityContext:
+            runAsNonRoot: true
+            privileged: true
+          terminationMessagePolicy: FallbackToLogsOnError
+          volumeMounts:
+            - name: kvm
+              mountPath: /dev/kvm
+        # awman's configuration, new at each start of the pod.
+        - name: prepare
+          image: "registry.registry.svc.cluster.local:5000/botcore-agent-host:0.0.0-dev"
+          imagePullPolicy: IfNotPresent
+          command:
+            - sh
+            - -ec
+            - |
+              umask 077
+              mkdir -p /state/home
+              cp /etc/awman/config.json /state/awman/config.json
+              rm -rf /state/awman/agents
+              mkdir /state/awman/agents
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 64Mi}
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          terminationMessagePolicy: FallbackToLogsOnError
+          volumeMounts:
+            - name: state
+              mountPath: /state
+            - name: awman-config
+              mountPath: /etc/awman
+              readOnly: true
+        # restartPolicy makes it a sidecar: it starts before the runner and stops after it.
+        - name: awman
+          image: "registry.registry.svc.cluster.local:5000/botcore-agent-host:0.0.0-dev"
+          imagePullPolicy: IfNotPresent
+          restartPolicy: Always
+          # When awman 0.15.3 is killed, it leaves files behind that say that process 1 is awman,
+          # or that it is just starting. In the new container it is process 1 itself, and would
+          # wait for itself for ever. Nothing of the old container is alive then, so they go. They
+          # are also what keeps two awmans from one directory, which is Kubernetes' task here:
+          # see "One pod for each volume" in README.md.
+          command:
+            - sh
+            - -c
+            - rm -f /state/awman/data/daemon/awman.pid /state/awman/data/daemon/startup.lock /state/awman/data/daemon/api.sock; exec awman daemon start
+          env:
+            - name: HOME
+              value: /state/home
+            - name: AWMAN_HOME
+              value: /state/awman
+            # As in config.json. A repository's own configuration counts more than that file, and less than
+            # these: a larger microVM than the pod has memory for would end all of them.
+            - name: AWMAN_RUNTIME_BUILTIN_VCPUS
+              value: "1"
+            - name: AWMAN_RUNTIME_BUILTIN_MEMORY
+              value: 2048MiB
+            - name: AWMAN_RUNTIME_BUILTIN_ROOT_DISK
+              value: 8GiB
+            - name: AWMAN_RUNTIME_BUILTIN_MOUNT_QUOTA
+              value: 4GiB
+            # The agent whose image awman gets with each clone.
+            - name: AWMAN_AGENTS_DEFAULT
+              value: "aw"
+          # There is no liveness probe: a restart of awman ends every microVM.
+          startupProbe:
+            exec:
+              command: [test, -S, /state/awman/data/daemon/api.sock]
+            periodSeconds: 1
+            timeoutSeconds: 5
+            failureThreshold: 120
+          resources:
+            requests:
+              cpu: "1"
+              memory: 2496Mi
+            limits:
+              memory: 2496Mi
+          securityContext:
+            runAsNonRoot: true
+            privileged: true
+          terminationMessagePolicy: FallbackToLogsOnError
+          volumeMounts:
+            - name: state
+              mountPath: /state
+            - name: socket
+              mountPath: /state/awman/data/daemon
+            - name: kvm
+              mountPath: /dev/kvm
+      containers:
+        - name: runner
+          image: "registry.registry.svc.cluster.local:5000/botcore-agent-host:0.0.0-dev"
+          imagePullPolicy: IfNotPresent
+          command: [botcore-awman, run, -config, /etc/botcore-awman/botcore-awman.toml]
+          env:
+            - name: BOTCORE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: runner-token
+                  key: token
+          # The checks that the runner makes before it takes work. There is no liveness probe:
+          # the runner ends by itself when it can't go on.
+          readinessProbe:
+            exec:
+              command: [botcore-awman, doctor, -config, /etc/botcore-awman/botcore-awman.toml]
+            periodSeconds: 15
+            timeoutSeconds: 15
+            failureThreshold: 2
+          resources:
+            limits:
+              memory: 256Mi
+            requests:
+              cpu: 100m
+              memory: 64Mi
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          terminationMessagePolicy: FallbackToLogsOnError
+          volumeMounts:
+            - name: socket
+              mountPath: /run/awman
+            - name: runner-config
+              mountPath: /etc/botcore-awman
+              readOnly: true
+      volumes:
+        # Only this pod has it, so no other awman can ever meet this one's files.
+        - name: socket
+          emptyDir:
+            sizeLimit: 16Mi
+        - name: awman-config
+          downwardAPI:
+            items:
+              - path: config.json
+                fieldRef:
+                  fieldPath: metadata.annotations['agent-hosts.botcore.prettysmart.dev/awman-config']
+        - name: runner-config
+          downwardAPI:
+            items:
+              - path: botcore-awman.toml
+                fieldRef:
+                  fieldPath: metadata.annotations['agent-hosts.botcore.prettysmart.dev/runner-config']
+        # With this type, a node without KVM gives an event, and not an empty directory.
+        - name: kvm
+          hostPath:
+            path: /dev/kvm
+            type: CharDevice
+        - name: state
+          emptyDir:
+            sizeLimit: 20Gi

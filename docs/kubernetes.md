@@ -8,6 +8,8 @@ The [Helm chart](../deploy/chart/botcore/README.md) installs botcore in one of t
 - **Without it**, with `operator.enabled=false`. The chart makes plain resources, and you do some steps
   by hand.
 
+Coding agents in microVMs, on nodes with KVM, have [a chart and a guide of their own](kubernetes-agent-hosts.md).
+
 You need Kubernetes 1.30 or newer, Helm 3 or 4, and a Postgres. The chart brings none, but has
 [a small one](../deploy/chart/botcore/examples/postgres.yaml) for trying botcore out.
 
@@ -152,8 +154,11 @@ Helm never changes the definitions of the resources, also not back. The newer on
 
 ### Turns that run in a downtime
 
-The calls of apps fail until botcore is back. A submit that has a key can be repeated until it is accepted, and
-its turn runs once.
+The calls of apps fail until botcore is back. **Give each submit a key.** One that has a key can be repeated until
+it is accepted, and its turn runs once. An app can't always tell whether a submit that failed was stored, so one
+that is sent again without a key can make a second turn, and the agent does its work twice. The key is any text
+of yours that is the same for the same input, such as the id of the message in your app: `Key` in Go, and `key`
+in TypeScript and in JSON.
 
 Runners go on with the turns that they have, and store the results once botcore is back. But if a runner
 can't reach botcore for 20 seconds, it stops its turns. That is two thirds of `BOTCORE_LEASE_TTL`. Another
@@ -374,8 +379,11 @@ the firewall of the database as well.
 
 Where policies are enforced, the network needs a moment to learn the address of a new pod, and refuses its
 connections until then. So the migration waits for the database, and a new pod of botcore does for up to 30
-seconds (`botcore serve --wait 30s`). After that it starts again. A setting that is wrong, such as a password or a
-certificate of Postgres that the URL doesn't accept, isn't waited for: the log says it at once.
+seconds (`botcore serve --wait 30s`). After that it starts again. In manifests of
+your own, the variable `BOTCORE_WAIT=30s` does the same. The chart always sets the flag, which wins, so it
+refuses the variable in `settings`. A
+setting that is wrong, such as a password or a certificate of Postgres that the URL doesn't accept, isn't waited
+for: the log says it at once.
 
 ## Several installations
 
@@ -463,6 +471,8 @@ The Secret `shop` then has two keys: `token`, and `url`, where botcore is in the
 - **If you delete the Secret, or change the token in it,** the operator makes a new one, because nobody else has the old one. The old one is revoked after the overlap.
 - **If you delete the resource,** its tokens are revoked, and only then does it go. With a `RunnerPool` that is deleted, that happens after its pods have ended, which can take `gracePeriodSeconds`. The condition then says `WaitingForPods`. If you delete only the `BotcoreToken` of a pool, it is revoked at once, and the pool gets another one.
 - **After a restore of the database,** the operator stores the token again if the backup is from before it. If the database has it as revoked, it makes a new one. [Revoke again](#after-a-restore) what was revoked since the backup.
+
+**The Secret exists only in the namespace of the `BotcoreToken`, which is that of its `Botcore`.** A pod can't read a Secret of another namespace. So a program in another one needs a copy, which the operator doesn't know: after each rotation you copy it again, and restart the program before `spec.overlap` is over. Agent hosts are such a program, and [their guide](kubernetes-agent-hosts.md#the-runner-token) has the commands.
 
 Whoever may read Secrets in the namespace can read the token.
 

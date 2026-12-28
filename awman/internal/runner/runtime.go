@@ -363,7 +363,7 @@ func (r *Runtime) find(ctx context.Context, th runtime.Thread, log *slog.Logger)
 	case 0:
 		return none, false, nil
 	case 1:
-		return live[0], true, r.ready(ctx, live[0].ID, log)
+		return live[0], true, r.ready(ctx, live[0].ID, th.Refs[RefRepo].Value, log)
 	}
 	// Each could have files that the other lacks, and nothing says which one
 	// the last turn ran in. Somebody has to look.
@@ -412,7 +412,7 @@ func (r *Runtime) create(ctx context.Context, th runtime.Thread, req daemon.NewS
 			r.mu.Unlock()
 			return "", errors.New("awman made a clone without snapshots, though it says that it has them")
 		}
-		if last = r.ready(ctx, s.ID, log); last == nil {
+		if last = r.ready(ctx, s.ID, req.Repo, log); last == nil {
 			return s.ID, nil
 		}
 		if ctx.Err() != nil {
@@ -426,6 +426,14 @@ func (r *Runtime) create(ctx context.Context, th runtime.Thread, req daemon.NewS
 				log.Warn("could not close a session whose setup failed", "session", s.ID, "error", err)
 			}
 			return "", unusable(failed.code)
+		}
+		if failed != nil && failed.notReady() != "" {
+			// awman needs something that isn't there, such as the agent's image. A
+			// second clone would only be refused later.
+			if err := r.api.CloseSession(ctx, s.ID); err != nil {
+				log.Warn("could not close a session whose setup failed", "session", s.ID, "error", err)
+			}
+			return "", last
 		}
 		if errors.As(last, &failed) && req.Base != "" && branchExists(failed.why) {
 			// The thread's branch is on the remote, and no ref said so: a turn
@@ -445,8 +453,8 @@ func (r *Runtime) create(ctx context.Context, th runtime.Thread, req daemon.NewS
 	return "", last
 }
 
-// ready waits until awman has set the session up.
-func (r *Runtime) ready(ctx context.Context, id string, log *slog.Logger) error {
+// ready waits until awman has set the session of a repository up.
+func (r *Runtime) ready(ctx context.Context, id, repo string, log *slog.Logger) error {
 	for {
 		s, err := r.api.Session(ctx, id)
 		switch {
@@ -458,8 +466,15 @@ func (r *Runtime) ready(ctx context.Context, id string, log *slog.Logger) error 
 			return nil
 		case s.Setup == daemon.SetupFailed:
 			// What awman says can hold the repository's address, which is a ref.
-			log.Error("awman could not set up the clone", "session", id, "error", s.SetupError)
-			return &setupFailed{why: s.SetupError, code: s.SetupCode}
+			failed := &setupFailed{why: s.SetupError, code: s.SetupCode, stage: s.SetupStage}
+			if failed.notReady() != "" {
+				// awman does this for its own default agent, whichever one the turn is for.
+				log.Error("awman has the clone and could not get ready for the agent", "session", id, "stage", s.SetupStage, "code", s.SetupCode,
+					"image", imageName(repo, "<the agent in awman's agents.default>"), "error", s.SetupError)
+			} else {
+				log.Error("awman could not set up the clone", "session", id, "stage", s.SetupStage, "code", s.SetupCode, "error", s.SetupError)
+			}
+			return failed
 		}
 		if err := sleep(ctx, r.o.Poll); err != nil {
 			return err
@@ -470,9 +485,12 @@ func (r *Runtime) ready(ctx context.Context, id string, log *slog.Logger) error 
 // setupFailed is a clone that awman could not set up. What awman says of it
 // can hold the repository's address, which is a ref, so the error's text does
 // not have it.
-type setupFailed struct{ why, code string }
+type setupFailed struct{ why, code, stage string }
 
-func (*setupFailed) Error() string {
+func (f *setupFailed) Error() string {
+	if text := f.notReady(); text != "" {
+		return text
+	}
 	return "awman could not clone the repository or set up its branch; the runner's log says why"
 }
 
@@ -576,12 +594,15 @@ func (r *Runtime) patient(ctx context.Context, fn func() error) error {
 	}
 }
 
+// noCode stands for a problem that awman has no name for.
+const noCode = "no code"
+
 // code returns awman's name for a problem if it looks like one.
 func code(c string) string {
 	if c == "" || len(c) > 64 || strings.ContainsFunc(c, func(r rune) bool {
 		return !(r == '_' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9')
 	}) {
-		return "no code"
+		return noCode
 	}
 	return c
 }
