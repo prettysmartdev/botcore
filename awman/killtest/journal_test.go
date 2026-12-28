@@ -183,7 +183,9 @@ func (s *snaps) goesOn(tn *turn) (unknown []string) {
 	done := s.end(tn).Status == "done"
 	if done {
 		unknown = s.wantTold(tn, s.results(tn))
-		s.wantDone(tn)
+		// Its snapshots may still be there: awman can be away just when the runner
+		// asks it to remove them, and then the next turn does. That one is checked.
+		s.wantRef(tn.thread, "")
 	}
 	next := s.submit(tn.thread, asks("next", "act:0 write:a"))
 	s.wantDone(next)
