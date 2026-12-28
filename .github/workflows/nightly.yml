@@ -12,10 +12,6 @@ on:
         description: Also run all branch CI jobs before opening a PR
         type: boolean
         default: false
-      diagnose_load:
-        description: Retain CPU, blocking and database-wait evidence for the full load test
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -128,34 +124,7 @@ jobs:
         with:
           go-version-file: server/go.mod
           cache-dependency-path: "**/go.sum"
-      - name: Measure the full load and optionally retain bottleneck evidence
-        shell: bash
-        env:
-          DIAGNOSE: ${{ inputs.diagnose_load }}
-          POSTGRES_ID: ${{ job.services.postgres.id }}
-        run: |
-          if [ "$DIAGNOSE" = true ]; then
-            # This is the job's existing private Postgres, with trust auth.
-            # Only counts/wait kinds/ages: no query text, payloads or credentials.
-            printf '%s\n' \
-              "SELECT state, wait_event_type, wait_event, CASE WHEN query ILIKE '%pg_locks%' THEN 'feed horizon' WHEN query ILIKE '%events%' THEN 'events' WHEN query ILIKE '%threads%' THEN 'threads' ELSE split_part(ltrim(query), ' ', 1) END AS operation, count(*), max(clock_timestamp() - xact_start) AS oldest_transaction FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() GROUP BY state, wait_event_type, wait_event, operation;" \
-              '\watch 0.1' | docker exec -i "$POSTGRES_ID" psql -X -U postgres -d botcore_test > load-database.log 2>&1 &
-            sampler=$!
-            trap 'kill "$sampler" 2>/dev/null || true; wait "$sampler" 2>/dev/null || true' EXIT
-            export GOTESTFLAGS='-cpuprofile=load.cpu -mutexprofile=load.mutex -mutexprofilefraction=10 -blockprofile=load.block -blockprofilerate=1000000'
-          fi
-          make test-load
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && inputs.diagnose_load
-        with:
-          name: load-bottleneck-evidence
-          path: |
-            example/load.cpu
-            example/load.mutex
-            example/load.block
-            load-database.log
-          if-no-files-found: error
-          retention-days: 7
+      - run: make test-load
 
   # A pull request runs some of these tests.
   e2e:
