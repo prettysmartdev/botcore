@@ -337,7 +337,21 @@ func (p *pool) runs(turn *report.HostTurn) host {
 		}
 		return begins(*turn) > 0, errors.Join(err, fmt.Errorf("%+v", *turn))
 	})
-	return p.where(turn)
+	h := p.where(turn)
+	// What says later that no sandbox is left has to see one while there is one. Else it would
+	// be content with a list in which it finds none, whatever runs.
+	until(p.t, "the sandbox of "+turn.Name+" is in the list of "+h.node(), 30*time.Second, func() (bool, error) {
+		pids, err := sandboxes(p.t.Context(), h.node())
+		if err != nil || len(pids) > 0 {
+			return err == nil, err
+		}
+		if err := p.look(turn); err == nil && turn.Ends > 0 {
+			return true, nil // it was over before anybody looked
+		}
+		out, err := onNode(p.t.Context(), h.node(), "ps -o pid,args")
+		return false, errors.Join(err, fmt.Errorf("the node's processes:\n%s", out))
+	})
+	return h
 }
 
 // where finds the host that got a turn.

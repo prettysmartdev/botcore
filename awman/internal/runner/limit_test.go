@@ -131,6 +131,32 @@ func TestCancelBeforeTheTimeout(t *testing.T) {
 	f.wantNothingAlive()
 }
 
+// The agent can be done just before the limit, when the runner doesn't know it yet. Its work
+// is done and pushed then, so the turn has not failed: somebody would have it done again.
+func TestDoneJustBeforeTheTimeout(t *testing.T) {
+	const limit = 200 * time.Millisecond
+	f := start(t, setup{cfg: limited(limit), api: func(f *fixture, p *process) {
+		// awman says that the command runs until the limit is over, though it has ended.
+		var began time.Time
+		p.command = func(_ context.Context, _ string, next func() (daemon.Command, error)) (daemon.Command, error) {
+			c, err := next()
+			if began.IsZero() {
+				began = time.Now()
+			}
+			if c.Ended() && time.Since(began) < limit*3/2 {
+				c.Status, c.Result = daemon.Running, nil
+			}
+			return c, err
+		}
+	}})
+	f.acts("one")
+	turn := f.must("one")
+	if got := find[Stop](f, turn, EventStop); got.Error != "" {
+		t.Errorf("the turn stops as %+v", got)
+	}
+	f.want(t, "one")
+}
+
 func TestShort(t *testing.T) {
 	for d, want := range map[time.Duration]string{
 		2 * time.Hour: "2h", 10 * time.Minute: "10m", 90 * time.Minute: "1h30m", 90 * time.Second: "1m30s",

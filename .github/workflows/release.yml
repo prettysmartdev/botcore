@@ -228,7 +228,7 @@ jobs:
           overwrite: true # if all jobs are run again
 
   publish-binaries:
-    needs: [build-binaries, try-packages, build-image, build-operator-image, build-agent-host-image, build-chart]
+    needs: [build-binaries, try-packages, build-image, build-operator-image, build-chart]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 15

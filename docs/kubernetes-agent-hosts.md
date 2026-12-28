@@ -283,6 +283,8 @@ Each pod has a volume of its own, with clones, imported images and the native co
 - `persistence.enabled: false` puts all of that on the node's disk, and it goes with the pod.
 - `guest.rootDisk` and `guest.mountQuota` limit what one sandbox can write. For each slot the volume needs both, and besides them room for the images and the clones.
 - When less than `persistence.minFree` is left, the host takes no new threads, and running turns get `drain.timeout` to end. The runner looks every 10 seconds. The pod isn't ready meanwhile, and the log and `doctor` say why. It goes on by itself when there is a tenth more than `minFree`.
+- **Nothing removes the clone of a thread that rests.** It stays until the thread is deleted in botcore, and the host hears of that only while it is connected. A host with too little space isn't, so deleting threads then frees nothing: it needs a larger volume. Watch the space, and count a clone for each thread that you keep.
+- **`helm upgrade` can't change `persistence.size`** of hosts that are there: Kubernetes refuses it. If the storage class allows it, make each claim larger with `kubectl patch pvc`, then delete the StatefulSet with `--cascade=orphan`, which leaves its pods running, and upgrade with the new size.
 - **Only one pod can ever use a volume.** awman 0.15.3 leaves files behind when it is killed, with which it doesn't start again in the new container. The chart deletes them before each start, and with them goes awman's own guard against two daemons on one volume. So the chart makes the claims itself, one for each pod, and takes no claim that is there already. With the access mode `ReadWriteOncePod`, Kubernetes refuses the volume to a second pod, which then stays `Pending` with an Event that names the claim. `ReadWriteOnce` is only for storage that can't do that. With it, never delete a pod with `--force`, and never mount the claim in a pod of your own.
 - With `persistence.retain`, the volumes stay when the number of pods goes down or the chart is uninstalled. Delete the claims yourself when you don't need them any more.
 
@@ -371,6 +373,8 @@ autoscaling:
 ```
 
 `botcore runtimes` says which `runtime_id` a runtime has. A pod that goes drains like in any other stop, and `behavior` keeps several from going at once.
+
+`replicas` counts no more then. Turning autoscaling on keeps the hosts that there are. A tool that renders the chart without asking the cluster, such as Argo CD, can't do that: the number drops to one when autoscaling is turned on. Do it while no turn runs.
 
 New nodes take minutes to come. Turns wait in the queue meanwhile, and nothing is lost. If that is too long, keep `minReplicas` at what you usually need.
 

@@ -15,8 +15,14 @@ metadata:
   labels:
     {{- include "agentHosts.labels" . | nindent 4 }}
 spec:
+  {{- /* With autoscaling, the number is that of the cluster. Without any here, Kubernetes would
+  make it 1 when autoscaling is turned on for hosts that run, and stop all others. */}}
+  {{- $now := dict }}
+  {{- if $v.autoscaling.enabled }}{{ $now = lookup "apps/v1" "StatefulSet" .Release.Namespace $name }}{{ end }}
   {{- if not $v.autoscaling.enabled }}
   replicas: {{ int $v.replicas }}
+  {{- else if $now }}
+  replicas: {{ int $now.spec.replicas }}
   {{- end }}
   # There is no Service: the runner dials out, and nobody has to reach a pod.
   serviceName: {{ $name }}

@@ -145,6 +145,17 @@ func TestSoak(t *testing.T) {
 	for what, n := range why {
 		note(t, "%d turns: %s", n, what)
 	}
+	// Each round costs the turns of one host at most. If most are lost, the hosts don't work, and
+	// the errors above only hide that.
+	well := 0
+	for _, turn := range all {
+		if turn.Status == "done" {
+			well++
+		}
+	}
+	if well < turns/2 {
+		t.Errorf("only %d of %d turns are done", well, turns)
+	}
 	if len(all) != turns {
 		t.Errorf("%d turns were submitted, and not %d", len(all), turns)
 	}

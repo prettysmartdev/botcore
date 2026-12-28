@@ -132,6 +132,11 @@ func (s *session) run(ctx context.Context, t runtime.Turn) error {
 		done()
 		return s.finish(ctx, t, end, recovered, s.log.With("turn", t.ID(), "command", end.ID))
 	case over() && ctx.Err() == nil:
+		if !s.rt.cfg.Journal && end.Status == daemon.Done && end.Attempt <= 1 {
+			// The agent was done before awman was told to stop it, and its work may be
+			// pushed. A turn that says it failed would have somebody do it again.
+			return s.finish(ctx, t, end, recovered, s.log.With("turn", t.ID(), "command", end.ID))
+		}
 		return s.overdue(ctx, t, rec, recovered)
 	}
 	if rec.cut {
@@ -357,7 +362,7 @@ func (s *session) command(ctx context.Context, t runtime.Turn, late *after, rec 
 	// isn't waited for first: the agent must go now.
 	stop := func() {
 		go a.end()
-		s.stop(late.context(), own, cmd.ID)
+		end = s.stop(late.context(), own, cmd.ID)
 	}
 	// instead waits until the journal has let go of the attempt, and returns err,
 	// or why the journal has failed. That can still happen after the agent was
@@ -818,9 +823,9 @@ func carries(c daemon.Command, labels map[string]string) bool {
 }
 
 // stop cancels a command and waits until awman says that it has ended, for as
-// long as ctx lasts. What it can't stop, the next turn or the next owner
-// stops in quiet.
-func (s *session) stop(ctx context.Context, own map[string]string, id string) {
+// long as ctx lasts. It returns the command as it ended, or an empty one if awman
+// did not say. What it can't stop, the next turn or the next owner stops in quiet.
+func (s *session) stop(ctx context.Context, own map[string]string, id string) (end daemon.Command) {
 	log := s.log.With("command", id)
 	for {
 		err := s.rt.api.Cancel(ctx, id)
@@ -829,14 +834,14 @@ func (s *session) stop(ctx context.Context, own map[string]string, id string) {
 		}
 		if daemon.Code(err) != "" {
 			log.Error("could not cancel the command; its sandbox may still run", "error", err)
-			return
+			return end
 		}
 		if sleep(ctx, s.rt.o.Poll) != nil {
 			// awman is away. It still has the command, and can start it or go
 			// on with it when it is back.
 			log.Error("could not cancel the command, since awman is away; the runner goes on trying", "error", err)
 			s.rt.chase(s.id, own, id, log)
-			return
+			return end
 		}
 	}
 	end, err := s.ended(ctx, id)
@@ -847,6 +852,7 @@ func (s *session) stop(ctx context.Context, own map[string]string, id string) {
 	default:
 		s.left(end, log)
 	}
+	return end
 }
 
 // follow passes on the command's events until the last one. When the stream

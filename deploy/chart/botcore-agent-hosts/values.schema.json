@@ -114,9 +114,7 @@
           "onInterrupt": {
             "type": "string",
             "enum": [
-              "stop",
-              "continue",
-              "rerun"
+              "stop"
             ]
           },
           "journal": {
