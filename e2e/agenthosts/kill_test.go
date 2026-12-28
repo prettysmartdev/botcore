@@ -291,9 +291,18 @@ func TestTurnTimeout(t *testing.T) {
 			t.Skip("only with AGENT_HOSTS=kvm: it stops the microVM's process from the node")
 		}
 		hangs(t, func(h host) {
-			pids, err := sandboxes(t.Context(), h.node())
-			must(t, err)
-			_, err = onNode(t.Context(), h.node(), "kill -STOP "+strings.Join(pids, " "))
+			// Without a process to stop, this would try nothing, and neither would any check
+			// that no sandbox is left.
+			var pids []string
+			until(t, "the microVM's process is on "+h.node(), 30*time.Second, func() (bool, error) {
+				var err error
+				if pids, err = sandboxes(t.Context(), h.node()); err != nil || len(pids) > 0 {
+					return err == nil, err
+				}
+				all, err := onNode(t.Context(), h.node(), "ps -o pid,args")
+				return false, errors.Join(err, fmt.Errorf("the node's processes:\n%s", all))
+			})
+			_, err := onNode(t.Context(), h.node(), "kill -STOP "+strings.Join(pids, " "))
 			must(t, err)
 			note(t, "the microVM's processes %v are stopped", pids)
 		})

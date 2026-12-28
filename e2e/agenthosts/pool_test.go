@@ -372,7 +372,7 @@ func (p *pool) interrupted(turn *report.HostTurn) {
 }
 
 // sandbox finds the processes of sandboxes: a microVM of awman, or an agent of the stand-in.
-var sandbox = regexp.MustCompile(`(?m)^ *(\d+) +(/usr/local/bin/awman machine |/usr/local/bin/fakeagent).*$`)
+var sandbox = regexp.MustCompile(`(?m)^ *(\d+) +(\S*awman machine |\S*/fakeagent).*$`)
 
 // sandboxes lists the processes of those on a node, by the node's own list.
 func sandboxes(ctx context.Context, node string) ([]string, error) {
