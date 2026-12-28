@@ -448,7 +448,72 @@ func TestSnapshotIsLostWithTheDaemon(t *testing.T) {
 	x.d.HoldSnapshots(true)
 	var once sync.Once
 	taken := make(chan struct{})
-	x.watch(func(m fakeaw.Moment, _ func()) {
+	restarted := make(chan struct{})
+	// Keep the first agent at the output whose pending snapshot is lost. A
+	// surviving profile sandbox may otherwise start b before the runner sees
+	// the restart; that call correctly counts as cut off (covered below).
+	x.watch(func(m fakeaw.Moment, die func()) {
+		if m.What == fakeaw.Stored && m.Key == "a" {
+			once.Do(func() {
+				close(taken)
+				select {
+				case <-restarted:
+				case <-t.Context().Done():
+				}
+				die()
+			})
+		}
+	})
+	turn := x.Submit("one")
+	x.untilClosed("the first call", taken)
+	x.d.Restart()
+	close(restarted)
+	x.d.HoldSnapshots(false)
+	x.end(turn, runtimetest.Done)
+	x.want(t, "second")
+	if x.d.Starts("one") != 2 || x.state(turn, "a") != "done" {
+		t.Errorf("%d starts, and a is %s", x.d.Starts("one"), x.state(turn, "a"))
+	}
+	if strings.Contains(x.lastAsked(), cutOff) {
+		t.Error("a call that was stored counts as cut off")
+	}
+}
+
+// A profile sandbox can outlive the daemon. Let it cross the next tool
+// boundary before the runner observes the restart: its lost result must remain
+// unknown, while the earlier result is stored with the retaken snapshot.
+func TestDaemonRestartCanCutOffALaterCall(t *testing.T) {
+	second := make(chan struct{})
+	x := startHosted(t, setup{api: func(_ *fixture, p *process) {
+		p.command = func(ctx context.Context, _ string, next func() (daemon.Command, error)) (daemon.Command, error) {
+			c, err := next()
+			if err == nil && c.Attempt > 1 {
+				select {
+				case <-second:
+				case <-ctx.Done():
+				}
+			}
+			return c, err
+		}
+		p.events = func(e daemon.Event) {
+			if e.Attempt > 1 {
+				select {
+				case <-second:
+				case <-t.Context().Done():
+				}
+			}
+		}
+	}})
+	x.says("one", "edit:a:files", "act:b:second")
+	x.d.HoldSnapshots(true)
+	var once sync.Once
+	taken := make(chan struct{})
+	var later sync.Once
+	x.watch(func(m fakeaw.Moment, die func()) {
+		if m.What == fakeaw.Ran && m.Key == "b" {
+			die()
+			later.Do(func() { close(second) })
+		}
 		if m.What == fakeaw.Stored && m.Key == "a" {
 			once.Do(func() { close(taken) })
 		}
@@ -462,8 +527,13 @@ func TestSnapshotIsLostWithTheDaemon(t *testing.T) {
 	if x.d.Starts("one") != 2 || x.state(turn, "a") != "done" {
 		t.Errorf("%d starts, and a is %s", x.d.Starts("one"), x.state(turn, "a"))
 	}
-	if strings.Contains(x.lastAsked(), cutOff) {
-		t.Error("a call that was stored counts as cut off")
+	// a's output is durable; only the later Once call whose result was lost
+	// is unknown. Its outside effect must still have happened exactly once.
+	if got := x.lastAsked(); !strings.Contains(got, "wrote files") || strings.Count(got, cutOff) != 1 {
+		t.Errorf("the model was told %s", got)
+	}
+	if got := x.state(turn, "b"); got == "done" || got == "" {
+		t.Errorf("the interrupted call is %s", got)
 	}
 }
 

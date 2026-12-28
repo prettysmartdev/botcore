@@ -7,11 +7,21 @@ on:
   schedule:
     - cron: "23 3 * * *"
   workflow_dispatch:
+    inputs:
+      validate_ci:
+        description: Also run all branch CI jobs before opening a PR
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
+  ci:
+    name: Branch CI validation
+    if: github.event_name == 'workflow_dispatch' && inputs.validate_ci
+    uses: ./.github/workflows/ci.yml
+
   # Not on pull requests: a new report about a dependency would fail them all.
   vuln:
     runs-on: ubuntu-latest
@@ -22,6 +32,10 @@ jobs:
         with:
           go-version: stable # the oldest version that go.mod allows has old bugs
           cache-dependency-path: "**/go.sum"
+      - name: Verify source
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git show -s --format='source=%H tree=%T' HEAD
       - run: make vuln
 
   failure:
