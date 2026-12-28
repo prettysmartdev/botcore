@@ -48,6 +48,8 @@ spec:
         - port: 443
           protocol: TCP
       to:
+        # Without the private and reserved ones, among them the clouds' metadata address, and
+        # without networkPolicy.public.except.
         - ipBlock:
             cidr: 0.0.0.0/0
             except:
@@ -55,7 +57,6 @@ spec:
               - 10.0.0.0/8
               - 100.64.0.0/10
               - 127.0.0.0/8
-              # The clouds' metadata address is one of these.
               - 169.254.0.0/16
               - 172.16.0.0/12
               - 192.168.0.0/16
@@ -178,6 +179,7 @@ spec:
           [[runtime]]
           name = "claude"
           agent = "claude"
+          repos = ["https://github.com/acme/*"]
     spec:
       automountServiceAccountToken: false
       # Variables for the namespace's Services could be taken for awman's own.
@@ -243,7 +245,14 @@ spec:
         - name: kvm-check
           image: "ghcr.io/prettysmartdev/botcore-agent-host:0.0.0-dev"
           imagePullPolicy: IfNotPresent
-          command: [kvm-check, -gid, "992"]
+          # It also refuses a node whose own address the NetworkPolicy would count as a public
+          # one: the pods must not reach their node.
+          command: [kvm-check, -gid, "992", -node-ip, $(NODE_IP), -closed, "0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,169.254.0.0/16,172.16.0.0/12,192.168.0.0/16,198.18.0.0/15,240.0.0.0/4,::1/128,fc00::/7,fe80::/10"]
+          env:
+            - name: NODE_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
           resources:
             requests: {cpu: 10m, memory: 16Mi}
             limits:

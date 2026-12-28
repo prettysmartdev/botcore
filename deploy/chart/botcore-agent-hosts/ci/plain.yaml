@@ -6,6 +6,7 @@ botcore:
 runtimes:
   - name: claude
     agent: claude
+    repos: ["https://github.com/acme/*"]
 kvm:
   gid: 992
 agentImages:

@@ -168,4 +168,9 @@ has no default. Each message says what is wrong and what to change.
 {{- fail (printf "podAnnotations has %s: the chart keeps the pod's configuration in the annotations with agent-hosts.botcore.prettysmart.dev/" $name) -}}
 {{- end -}}
 {{- end -}}
+{{- range $v.runtimes -}}
+{{- if not .repos -}}
+{{- fail (printf "the runtime %s has no repos: list the repositories that its threads may name, such as https://github.com/acme/*, in which * stands for one part of the path. An agent works with what the repository brings and with the host's credentials, so name only those whose authors you trust" .name) -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}

@@ -54,7 +54,7 @@ botcore:
 runtimes:
   - name: coder
     agent: claude
-    repos: ["https://github.com/acme/*"]   # without it, any repository
+    repos: ["https://github.com/acme/*"]   # required: what threads may work on
 kvm:
   gid: 992                                 # stat -c %g /dev/kvm, on the node
 agentImages:
@@ -157,7 +157,7 @@ The namespace of the agent hosts can then have the level `baseline`.
 - Nothing else runs on these nodes. The label and the taint see to that, and the chart refuses to install without `nodeSelector` and `tolerations`.
 - One node has one agent host (`onePerNode`). That counts those of other releases and namespaces, too.
 - Tenants who don't trust each other get separate pools, each with its own token, credentials, namespace and nodes. Give each token only its tenant and its runtimes.
-- **Name the repositories in `repos`, and only those whose authors you trust.** Assume that an agent can get at everything that its host has: the credentials in `awman.env`, and the clones of other threads. So give a pool credentials that can do no more than its work.
+- **Name the repositories in `repos`, and only those whose authors you trust.** The chart refuses a runtime without that list, and `*` in it stands for one part of a path, so no single pattern means every repository. A repository brings its own configuration for awman, and awman follows it: what it asks for of the host's variables, the agent gets. So assume that an agent can get at everything that its host has: the credentials in `awman.env`, and the clones of other threads. Give a pool credentials that can do no more than its work.
 - **Keep `network.mode` at `allowlist`**, and name in `network.allow` only what the agents need.
 - Don't turn on awman's network listener. The runner needs only the socket, and the chart refuses the setting.
 - Give agent images a `USER`. Those from awman's Dockerfiles have one.
@@ -381,6 +381,7 @@ awman doesn't notice a microVM that hangs, for example after a cloud has moved t
 runtimes:
   - name: coder
     agent: claude
+    repos: ["https://github.com/acme/*"]
     turnTimeout: 4h
 ```
 
@@ -402,7 +403,7 @@ If the cluster's network enforces NetworkPolicies, nobody can connect to the pod
 "Public" is everything but `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16` with the cloud's metadata, `172.16.0.0/12`, `192.168.0.0/16`, `198.18.0.0/15`, `240.0.0.0/4`, `::1`, `fc00::/7` and `fe80::/10`.
 
 - **What a sandbox sends leaves through the pod**, so the policy covers it too. awman's `allowlist` comes first and knows names. A NetworkPolicy knows only addresses, and is the second line.
-- **List your nodes' addresses in `networkPolicy.public.except` when they are public addresses, and the API server's when it is one.** Else they count as public like any other.
+- **List your nodes' addresses in `networkPolicy.public.except` when they are public addresses, and the API server's when it is one.** Else they count as public like any other. A pod doesn't start on a node whose own address is such a one: its init container `kvm-check` says which address to add. It sees the address that Kubernetes has for the node. Other addresses of a node, and the API server's, are yours to list.
 - **It takes some seconds after a pod has started until its policy is in force**, also when the pod is ready already. In a test on k3s it was 7 seconds. Until then only awman's own rules hold.
 - Kubernetes doesn't promise that a policy holds towards the node that the pod itself is on. On k3s it did. Try it on your network. It is one more reason to keep `allowlist`.
 - If the cluster has a DNS cache on each node (NodeLocal DNSCache), put its address into `networkPolicy.dns`.

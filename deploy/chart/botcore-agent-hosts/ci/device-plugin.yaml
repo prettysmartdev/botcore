@@ -20,6 +20,7 @@ runtimes:
     onInterrupt: stop
   - name: ours
     agent: ours
+    repos: ["github.com/acme/tools"]
 slots: 4
 guest:
   vcpus: 2

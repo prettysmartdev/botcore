@@ -40,34 +40,20 @@ spec:
           protocol: TCP
         {{- end }}
       to:
+        {{- $closed := include "agentHosts.closed" . | fromJson }}
+        # Without the private and reserved ones, among them the clouds' metadata address, and
+        # without networkPolicy.public.except.
         - ipBlock:
             cidr: 0.0.0.0/0
             except:
-              - 0.0.0.0/8
-              - 10.0.0.0/8
-              - 100.64.0.0/10
-              - 127.0.0.0/8
-              # The clouds' metadata address is one of these.
-              - 169.254.0.0/16
-              - 172.16.0.0/12
-              - 192.168.0.0/16
-              - 198.18.0.0/15
-              - 240.0.0.0/4
-              {{- range $p.public.except }}
-              {{- if not (contains ":" .) }}
+              {{- range $closed.v4 }}
               - {{ . }}
-              {{- end }}
               {{- end }}
         - ipBlock:
             cidr: ::/0
             except:
-              - ::1/128
-              - fc00::/7
-              - fe80::/10
-              {{- range $p.public.except }}
-              {{- if contains ":" . }}
+              {{- range $closed.v6 }}
               - {{ . }}
-              {{- end }}
               {{- end }}
     {{- end }}
     {{- with $p.extraEgress }}

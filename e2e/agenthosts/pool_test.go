@@ -52,7 +52,7 @@ func hostValues(runtime string) object {
 		"image":         object{"repository": hostImage, "tag": mode, "pullPolicy": "Never"},
 		"replicas":      1,
 		"botcore":       object{"url": "http://botcore." + botcoreNS + ".svc:8080", "tokenSecret": object{"name": "runner-token"}},
-		"runtimes":      []object{{"name": runtime, "agent": "scripted", "onInterrupt": "stop"}},
+		"runtimes":      []object{{"name": runtime, "agent": "scripted", "onInterrupt": "stop", "repos": repos}},
 		"slots":         2,
 		"guest":         object{"memory": 512, "rootDisk": "2GiB", "mountQuota": "1GiB"},
 		"kvm":           object{"gid": kvmGroup},
@@ -370,6 +370,10 @@ func (p *pool) interrupted(turn *report.HostTurn) {
 	}
 	p.works(turn)
 }
+
+// repos are the repositories that the chart lets the threads name: those of the suite's Git
+// server.
+var repos = []string{"http://" + gitHost + "/*"}
 
 // sandbox finds the processes of sandboxes: a microVM of awman, or an agent of the stand-in.
 // The node's ps puts a process's own name in braces before a command line that begins with

@@ -124,7 +124,19 @@ spec:
         - name: kvm-check
           image: {{ $image }}
           imagePullPolicy: {{ $v.image.pullPolicy }}
+          {{- if and $v.networkPolicy.enabled $v.networkPolicy.public.enabled }}
+          {{- $closed := include "agentHosts.closed" . | fromJson }}
+          # It also refuses a node whose own address the NetworkPolicy would count as a public
+          # one: the pods must not reach their node.
+          command: [kvm-check, -gid, {{ int64 $v.kvm.gid | quote }}, -node-ip, $(NODE_IP), -closed, {{ concat $closed.v4 $closed.v6 | join "," | quote }}]
+          env:
+            - name: NODE_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+          {{- else }}
           command: [kvm-check, -gid, {{ int64 $v.kvm.gid | quote }}]
+          {{- end }}
           resources:
             requests: {cpu: 10m, memory: 16Mi}
             limits:
