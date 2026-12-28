@@ -84,7 +84,7 @@ Give the images a `USER` that isn't root.
 | `kvm.mode` | awman's container | The namespace needs the level |
 |---|---|---|
 | `privileged` | is privileged, and mounts `/dev/kvm` from the node | `privileged` |
-| `device-plugin` (experimental, better for production) | has no rights, and asks for `kvm.resourceName`. You install the plugin | `baseline` |
+| `device-plugin` (better for production) | has no rights, and asks for `kvm.resourceName`. You install the plugin | `baseline` |
 
 In both, awman runs as user 1000. An init container, `owners`, runs as root without the rights of a
 privileged one, gives the new volumes to that user, and ends before awman starts. The runner's

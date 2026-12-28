@@ -106,7 +106,7 @@ awman starts before the runner and stops after it. The two talk over a socket in
 | `kvm.mode` | The container `awman` | |
 |---|---|---|
 | `privileged`, the default | Is privileged, and has `/dev/kvm` from the node. It can reach everything on the node | It needs nothing else in the cluster |
-| `device-plugin` | Is unprivileged, without any capability. Of the node's devices it sees `/dev/kvm` alone | **Recommended for production.** It needs a device plugin in the cluster. Experimental until the tests in CI run both modes |
+| `device-plugin` | Is unprivileged, without any capability. Of the node's devices it sees `/dev/kvm` alone | **Recommended for production.** It needs a device plugin in the cluster. The tests in CI run both modes |
 
 awman needs nothing from "privileged" but the device, so the second mode gives up nothing.
 
@@ -497,11 +497,12 @@ Only what somebody ran is in this table. A cluster that isn't in it is untested,
 | k3s, three nodes without KVM | 2026-12-28 | k3s v1.33.13, awman 0.15.3 | The chart with the real awman and the real runner. A node without `/dev/kvm`, a wrong `kvm.gid`, a second pod for a volume with `ReadWriteOncePod`, and the NetworkPolicy from inside a pod: the DNS, botcore and a public HTTPS address were open. The API's Service, another pod, the metadata address, and the kubelet's and the API's port on the nodes were closed | Passed. No microVM and no turn |
 | k3s, one server and three workers in Docker containers, without KVM | 2026-12-28 | k3s v1.33.13+k3s2, a stand-in for awman | The suite `make e2e-agent-hosts`, with the chart, the runner and botcore: two pools, killed containers and pods, a stop in the middle of turns, a time limit on a turn, a node that is drained and one that is cut off, too little disk, no KVM and a wrong group, the NetworkPolicy without the way to a public address, and upgrades of the hosts and of botcore under load. Then 300 turns while pods, containers and nodes went away at random | Passed. Of the 300 turns, 293 were done, and 7 failed because they lost their host, as they do without a journal. No real awman and no microVM: the tests that need KVM were skipped |
 | None: Docker on one machine | 2026-12-28 | awman 0.15.3 with its Docker runtime | The real runner beside the real awman, both as plain processes: turns that push files, a time limit on a turn, a stop with and without enough time, and awman killed in the middle | Passed. Not in a pod, and not with microVMs |
+| k3s, one server and three workers in Docker containers on a GitHub runner with KVM | 2026-12-28 | k3s v1.33.13+k3s2, awman 0.15.3, generic-device-plugin | The CI job `agent-hosts` of `make e2e-agent-hosts`: turns from botcore in microVMs in pods of the chart, in both KVM modes, with the files of each turn on its thread's branch. A killed pod, awman and runner, a pod that is told to stop, the time limit on a turn with a microVM that hangs, and what a guest reaches. The agent is a script, and the runtime has no journal | Passed |
 | GKE Standard | | | | **Untested** |
 | EKS | | | | **Untested** |
 | AKS Standard | | | | **Untested** |
 
-So a turn from botcore in a microVM, in a pod of the chart, isn't in the table yet, nor is a real agent with a model. arm64 can't work yet: awman's microVM runtime doesn't have it on Linux.
+So a real agent with a model isn't in the table yet, nor is a cloud, nor a drained or lost node with microVMs: those two ran with the stand-in, and run with microVMs at night. arm64 can't work yet: awman's microVM runtime doesn't have it on Linux.
 
 ## What is left
 
