@@ -13,6 +13,7 @@ runtimes:
     manifest: aw
     snapshot: call
     effects: {read_file: pure, "write file": once}
+    repos: ["http://git.git.svc.cluster.local/*"]
 slots: 1
 kvm:
   gid: 108

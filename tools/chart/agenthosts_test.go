@@ -353,6 +353,7 @@ func TestHostsRefused(t *testing.T) {
 		{"no address of botcore", "botcore.url=", "botcore.url is missing"},
 		{"no token", "botcore.tokenSecret.name=", "botcore.tokenSecret.name is missing: make a Secret with a runner token of botcore in the namespace agent-hosts"},
 		{"no runtime", "runtimes=null", "runtimes is empty"},
+		{"a runtime for any repository", "runtimes[1].name=other,runtimes[1].agent=claude", "the runtime other has no repos"},
 		{"no group of the device", "kvm.gid=null", "stat -c %g /dev/kvm"},
 		{"no registry", "agentImages.registry=", "agentImages.registry is missing"},
 		{"no nodes of their own", "nodeSelector=null", "nodeSelector is empty"},
@@ -512,4 +513,27 @@ func doctor(t *testing.T, config string) string {
 	cmd.Env = append(os.Environ(), "GOWORK=", "BOTCORE_TOKEN=x")
 	out, _ := cmd.CombinedOutput()
 	return string(out)
+}
+
+// The check for KVM is also told the node's address and what the NetworkPolicy closes, with
+// the ranges of the values among them, and only if the policy opens public addresses.
+func TestHostsNodeAddress(t *testing.T) {
+	command := func(args ...string) string {
+		out := hostsRender(t, helm4, newest, append([]string{"-f", hosts + "/ci/plain.yaml"}, args...)...)
+		at := strings.Index(out, "command: [kvm-check")
+		if at < 0 {
+			t.Fatalf("no kvm-check with %v", args)
+		}
+		line, _, _ := strings.Cut(out[at:], "\n")
+		return line
+	}
+	with := command("--set", "networkPolicy.public.except={203.0.113.7/32,2001:db8::/32}")
+	if !strings.Contains(with, "-node-ip, $(NODE_IP)") || !strings.Contains(with, "10.0.0.0/8,") || !strings.Contains(with, ",203.0.113.7/32,") || !strings.Contains(with, ",2001:db8::/32\"") {
+		t.Errorf("with a policy: %s", with)
+	}
+	for _, off := range []string{"networkPolicy.enabled=false", "networkPolicy.public.enabled=false"} {
+		if line := command("--set", off); strings.Contains(line, "node-ip") {
+			t.Errorf("with %s: %s", off, line)
+		}
+	}
 }

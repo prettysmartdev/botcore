@@ -38,7 +38,7 @@ botcore:
   url: http://botcore.botcore.svc:8080
   tokenSecret: {name: runner-token}
 runtimes:
-  - {name: claude, agent: claude}
+  - {name: claude, agent: claude, repos: ["https://github.com/acme/*"]}
 kvm:
   gid: 992              # on a node: stat -c %g /dev/kvm
 agentImages:
@@ -84,7 +84,7 @@ Give the images a `USER` that isn't root.
 | `kvm.mode` | awman's container | The namespace needs the level |
 |---|---|---|
 | `privileged` | is privileged, and mounts `/dev/kvm` from the node | `privileged` |
-| `device-plugin` (experimental, better for production) | has no rights, and asks for `kvm.resourceName`. You install the plugin | `baseline` |
+| `device-plugin` (better for production) | has no rights, and asks for `kvm.resourceName`. You install the plugin | `baseline` |
 
 In both, awman runs as user 1000. An init container, `owners`, runs as root without the rights of a
 privileged one, gives the new volumes to that user, and ends before awman starts. The runner's
@@ -148,13 +148,16 @@ turn on awman's network listener.
 - The cluster's network has to enforce NetworkPolicies. Some don't, and say nothing.
 - **Nodes and an API server with public addresses are public to the policy.** Put them into
   `networkPolicy.public.except`. Kubernetes leaves it open whether a policy holds for the node that
-  the pod itself is on. On k3s 1.33 it did. Try it on yours.
+  the pod itself is on. On k3s 1.33 it did. Try it on yours. A pod doesn't start on a node whose
+  own address is a public one that isn't in that list: the init container `kvm-check` stops it
+  and names the address to add. It knows the address that Kubernetes has for the node, and no
+  other that the node may have.
 - With a DNS cache on each node, or DNS pods with other labels, change `networkPolicy.dns`.
 - Git over SSH doesn't work: the image has no SSH client.
 
 ## All values
 
-Required are `botcore.url`, `botcore.tokenSecret.name`, `runtimes`, `kvm.gid`,
+Required are `botcore.url`, `botcore.tokenSecret.name`, `runtimes` with `repos` in each, `kvm.gid`,
 `agentImages.registry`, `nodeSelector` and `tolerations`; `networkPolicy.botcore` unless
 `networkPolicy.enabled` is false; `agentImages.repositories` if the registry has a path; and
 `autoscaling.metrics` with `autoscaling.enabled`.
@@ -236,7 +239,7 @@ An entry of `runtimes` has the keys of a `[[runtime]]` in the runner's file, wri
 | `name` | **Required.** What threads and bots call it |
 | `agent` | **Required.** awman's name for the agent. The first entry's is awman's default |
 | `model` | Empty leaves it to the agent |
-| `repos` | The repositories that threads may name, with `*` for a part of a path. None is all |
+| `repos` | The repositories that threads may name, with `*` for a part of a path. Required, and only those whose authors you trust |
 | `turnTimeout` | Such as `2h`. Stops a turn that runs longer, whether it hangs or works |
 | `onInterrupt` | What becomes of a turn that was cut off: `stop` |
 | `journal`, `manifest`, `effects`, `snapshot`, `allowOlderFiles` | For a journal, which doesn't work in a pod with awman 0.15.3 |

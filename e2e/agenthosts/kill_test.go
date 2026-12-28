@@ -271,7 +271,7 @@ func watchEnd(t *testing.T, p *pool, h host) func(*testing.T) {
 func TestTurnTimeout(t *testing.T) {
 	limit := "20s"
 	p := install(t, "limit", 1, func(p *pool) {
-		p.values = p.values.with("runtimes", []object{{"name": p.name, "agent": "scripted", "onInterrupt": "stop", "turnTimeout": limit}}).with("slots", 1)
+		p.values = p.values.with("runtimes", []object{{"name": p.name, "agent": "scripted", "onInterrupt": "stop", "turnTimeout": limit, "repos": repos}}).with("slots", 1)
 	})
 	hangs := func(t *testing.T, do func(host)) {
 		p.t = t

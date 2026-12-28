@@ -54,7 +54,7 @@ botcore:
 runtimes:
   - name: coder
     agent: claude
-    repos: ["https://github.com/acme/*"]   # without it, any repository
+    repos: ["https://github.com/acme/*"]   # required: what threads may work on
 kvm:
   gid: 992                                 # stat -c %g /dev/kvm, on the node
 agentImages:
@@ -106,7 +106,7 @@ awman starts before the runner and stops after it. The two talk over a socket in
 | `kvm.mode` | The container `awman` | |
 |---|---|---|
 | `privileged`, the default | Is privileged, and has `/dev/kvm` from the node. It can reach everything on the node | It needs nothing else in the cluster |
-| `device-plugin` | Is unprivileged, without any capability. Of the node's devices it sees `/dev/kvm` alone | **Recommended for production.** It needs a device plugin in the cluster. Experimental until the tests in CI run both modes |
+| `device-plugin` | Is unprivileged, without any capability. Of the node's devices it sees `/dev/kvm` alone | **Recommended for production.** It needs a device plugin in the cluster. The tests in CI run both modes |
 
 awman needs nothing from "privileged" but the device, so the second mode gives up nothing.
 
@@ -157,7 +157,7 @@ The namespace of the agent hosts can then have the level `baseline`.
 - Nothing else runs on these nodes. The label and the taint see to that, and the chart refuses to install without `nodeSelector` and `tolerations`.
 - One node has one agent host (`onePerNode`). That counts those of other releases and namespaces, too.
 - Tenants who don't trust each other get separate pools, each with its own token, credentials, namespace and nodes. Give each token only its tenant and its runtimes.
-- **Name the repositories in `repos`, and only those whose authors you trust.** Assume that an agent can get at everything that its host has: the credentials in `awman.env`, and the clones of other threads. So give a pool credentials that can do no more than its work.
+- **Name the repositories in `repos`, and only those whose authors you trust.** The chart refuses a runtime without that list, and `*` in it stands for one part of a path, so no single pattern means every repository. A repository brings its own configuration for awman, and awman follows it: what it asks for of the host's variables, the agent gets. So assume that an agent can get at everything that its host has: the credentials in `awman.env`, and the clones of other threads. Give a pool credentials that can do no more than its work.
 - **Keep `network.mode` at `allowlist`**, and name in `network.allow` only what the agents need.
 - Don't turn on awman's network listener. The runner needs only the socket, and the chart refuses the setting.
 - Give agent images a `USER`. Those from awman's Dockerfiles have one.
@@ -382,6 +382,7 @@ awman doesn't notice a microVM that hangs, for example after a cloud has moved t
 runtimes:
   - name: coder
     agent: claude
+    repos: ["https://github.com/acme/*"]
     turnTimeout: 4h
 ```
 
@@ -403,7 +404,7 @@ If the cluster's network enforces NetworkPolicies, nobody can connect to the pod
 "Public" is everything but `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16` with the cloud's metadata, `172.16.0.0/12`, `192.168.0.0/16`, `198.18.0.0/15`, `240.0.0.0/4`, `::1`, `fc00::/7` and `fe80::/10`.
 
 - **What a sandbox sends leaves through the pod**, so the policy covers it too. awman's `allowlist` comes first and knows names. A NetworkPolicy knows only addresses, and is the second line.
-- **List your nodes' addresses in `networkPolicy.public.except` when they are public addresses, and the API server's when it is one.** Else they count as public like any other.
+- **List your nodes' addresses in `networkPolicy.public.except` when they are public addresses, and the API server's when it is one.** Else they count as public like any other. A pod doesn't start on a node whose own address is such a one: its init container `kvm-check` says which address to add. It sees the address that Kubernetes has for the node. Other addresses of a node, and the API server's, are yours to list.
 - **It takes some seconds after a pod has started until its policy is in force**, also when the pod is ready already. In a test on k3s it was 7 seconds. Until then only awman's own rules hold.
 - Kubernetes doesn't promise that a policy holds towards the node that the pod itself is on. On k3s it did. Try it on your network. It is one more reason to keep `allowlist`.
 - If the cluster has a DNS cache on each node (NodeLocal DNSCache), put its address into `networkPolicy.dns`.
@@ -498,13 +499,14 @@ Only what somebody ran is in this table. A cluster that isn't in it is untested,
 | k3s, three nodes without KVM | 2026-12-28 | k3s v1.33.13, awman 0.15.3 | The chart with the real awman and the real runner. A node without `/dev/kvm`, a wrong `kvm.gid`, a second pod for a volume with `ReadWriteOncePod`, and the NetworkPolicy from inside a pod: the DNS, botcore and a public HTTPS address were open. The API's Service, another pod, the metadata address, and the kubelet's and the API's port on the nodes were closed | Passed. No microVM and no turn |
 | k3s, one server and three workers in Docker containers, without KVM | 2026-12-28 | k3s v1.33.13+k3s2, a stand-in for awman | The suite `make e2e-agent-hosts`, with the chart, the runner and botcore: two pools, killed containers and pods, a stop in the middle of turns, a time limit on a turn, a node that is drained and one that is cut off, too little disk, no KVM and a wrong group, the NetworkPolicy without the way to a public address, and upgrades of the hosts and of botcore under load. Then 300 turns while pods, containers and nodes went away at random | Passed. Of the 300 turns, 293 were done, and 7 failed because they lost their host, as they do without a journal. No real awman and no microVM: the tests that need KVM were skipped |
 | None: Docker on one machine | 2026-12-28 | awman 0.15.3 with its Docker runtime | The real runner beside the real awman, both as plain processes: turns that push files, a time limit on a turn, a stop with and without enough time, and awman killed in the middle | Passed. Not in a pod, and not with microVMs |
+| k3s, one server and three workers in Docker containers on a GitHub runner with KVM | 2026-12-28 | k3s v1.33.13+k3s2, awman 0.15.3, generic-device-plugin | The CI job `agent-hosts` of `make e2e-agent-hosts`: turns from botcore in microVMs in pods of the chart, in both KVM modes, with the files of each turn on its thread's branch. A killed pod, awman and runner, a pod that is told to stop, the time limit on a turn with a microVM that hangs, and what a guest reaches. The agent is a script, and the runtime has no journal | Passed |
 | k3s, one server and three workers in Docker containers, on a virtual machine with KVM | 2026-12-28 | k3s v1.33.13+k3s2, awman 0.15.3, generic-device-plugin at cbb5433 | The suite `make e2e-agent-hosts AGENT_HOSTS=kvm`, all of it: the same as two rows up with the real awman and a microVM for each turn, a script in place of the agent, and a Git server and a registry in the cluster. Besides, a look around from inside a microVM, a microVM that is stopped until its turn's time limit, the device plugin, and awman killed between an agent's end and the push. Then 1,000 turns while pods, containers and nodes went away at random | Passed, once the runner failed a turn that awman had ended without a push. Of the 1,000 turns, 925 were done, and 75 failed because they lost their host or their awman. Each ended once, no agent began twice, no microVM was left, and the file of each turn that was done was on its thread's branch |
 | k3s, one node, on that machine | 2026-12-28 | k3s v1.33.13+k3s2, awman 0.15.3, Helm 3.19.4 | [The page for k3s](agent-hosts/k3s.md) by hand, from the install of k3s to its removal, with a scripted agent in place of Claude Code and a Git server in the cluster in place of GitHub. `awman init` and the two builds of Claude Code's image were run as the page has them | Passed. The turn ran in a microVM, and its file was on the thread's branch. No real agent, no model, no GitHub |
 | GKE Standard | | | | **Untested** |
 | EKS | | | | **Untested** |
 | AKS Standard | | | | **Untested** |
 
-So a real agent with a model isn't in the table yet, nor is a push to GitHub with a token. arm64 can't work yet: awman's microVM runtime doesn't have it on Linux.
+So a real agent with a model isn't in the table yet, nor is a cloud, nor a push to GitHub with a token. A drained and a lost node with microVMs are in the row of the virtual machine alone: in CI those two ran with the stand-in, and run with microVMs at night. arm64 can't work yet: awman's microVM runtime doesn't have it on Linux.
 
 ### Measured
 

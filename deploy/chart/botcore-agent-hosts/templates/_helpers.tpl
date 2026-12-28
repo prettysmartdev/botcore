@@ -285,3 +285,22 @@ capabilities:
 seccompProfile:
   type: RuntimeDefault
 {{- end -}}
+
+{{/*
+The ranges that the NetworkPolicy leaves out of the public addresses, as a JSON object with
+the lists v4 and v6: private and reserved ones, and networkPolicy.public.except. The clouds'
+metadata address is in 169.254.0.0/16. kvm-check gets the same lists, to see whether the
+node's own address is in one of them.
+*/}}
+{{- define "agentHosts.closed" -}}
+{{- $v4 := list "0.0.0.0/8" "10.0.0.0/8" "100.64.0.0/10" "127.0.0.0/8" "169.254.0.0/16" "172.16.0.0/12" "192.168.0.0/16" "198.18.0.0/15" "240.0.0.0/4" -}}
+{{- $v6 := list "::1/128" "fc00::/7" "fe80::/10" -}}
+{{- range .Values.networkPolicy.public.except -}}
+{{- if contains ":" . -}}
+{{- $v6 = append $v6 . -}}
+{{- else -}}
+{{- $v4 = append $v4 . -}}
+{{- end -}}
+{{- end -}}
+{{- dict "v4" $v4 "v6" $v6 | toJson -}}
+{{- end -}}

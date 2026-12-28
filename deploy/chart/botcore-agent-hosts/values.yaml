@@ -33,7 +33,7 @@ botcore:
 #   - name: claude             # what threads and bots refer to it by
 #     agent: claude            # awman's name for the agent
 #     model: ""                # empty leaves it to the agent
-#     repos: []                # which repositories a thread may name, with * for a part of a path
+#     repos: [https://github.com/acme/*]   # required: the repositories that a thread may name, with * for a part of a path
 #     turnTimeout: 2h          # stops a turn that runs for longer. Without it there is no limit
 #     onInterrupt: stop        # what becomes of a turn that was cut off
 # README.md has those for a journal, which the awman in this image can't do yet.
@@ -57,7 +57,6 @@ kvm:
   #   privileged     the container is privileged and mounts it from the node
   #   device-plugin  the container isn't, and asks for resourceName. It needs a device plugin
   #                  on the nodes, which this chart doesn't install. Better for production.
-  #                  Experimental
   mode: privileged
   # Required. The number of the group that owns /dev/kvm on the nodes, which differs between
   # distributions. On a node: stat -c %g /dev/kvm
@@ -193,7 +192,8 @@ networkPolicy:
     enabled: true
     ports: [443]
     # More that is left out, such as 203.0.113.0/24. Put the nodes' own addresses and that of the
-    # cluster's API here if they are public.
+    # cluster's API here if they are public. A pod doesn't start on a node whose own address
+    # is left open, and says which to add.
     except: []
   # More that the pods may reach, as in spec.egress. A registry in the cluster, for example.
   extraEgress: []

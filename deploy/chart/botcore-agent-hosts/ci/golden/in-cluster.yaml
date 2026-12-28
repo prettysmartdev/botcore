@@ -141,6 +141,7 @@ spec:
           [[runtime]]
           name = "journaled"
           agent = "aw"
+          repos = ["http://git.git.svc.cluster.local/*"]
           journal = true
           manifest = "aw"
           snapshot = "call"

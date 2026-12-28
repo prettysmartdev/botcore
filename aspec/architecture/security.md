@@ -109,7 +109,7 @@ The operator:
 
 What the chart for [agent hosts](../../docs/kubernetes-agent-hosts.md) gives and takes. It is experimental:
 
-- **A pool of agent hosts is one trust domain**: its nodes, its credentials, its repositories and its agents. Tenants who don't trust each other get separate pools, each with its own token, credentials, namespace and nodes. The chart insists on a node selector and a toleration, so that nothing else has to share these nodes.
+- **A pool of agent hosts is one trust domain**: its nodes, its credentials, its repositories and its agents. Tenants who don't trust each other get separate pools, each with its own token, credentials, namespace and nodes. The chart insists on a node selector and a toleration, so that nothing else has to share these nodes. It also insists on `repos` for each runtime, because an agent works with what a repository brings and with the pool's credentials, and it starts no pod on a node whose own address its NetworkPolicy would leave open.
 - What keeps an agent in is the microVM. The rest here limits what somebody gets who comes out of it, or who takes over one of the containers.
 - With `kvm.mode: privileged`, the container `awman` can reach everything on its node. awman itself runs as an ordinary user there. With `device-plugin`, the container has no privileges and no capabilities, and of the node's devices only `/dev/kvm`. awman needs no more than that, so it is what production should use. The plugin's own pods are privileged then.
 - The container `runner` has no root, no capabilities, no way to more privileges and a read-only file system. It meets the profile `restricted` by itself, although its namespace has to allow more for awman.

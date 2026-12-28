@@ -49,7 +49,7 @@ Automation: the user's own
 - Agent images are always built elsewhere and pulled, because awman builds only with Docker beside it and a pod has none. awman takes only a host for a registry. So for a path or a digest, the chart writes the whole name of each image into awman's configuration, from the list `agentImages.repositories`.
 
 **Decisions:**
-1. **`kvm.mode` is `privileged` by default**, because that needs nothing else in the cluster. `device-plugin` passed everything in the trial with an unprivileged container, so the guide recommends it for production. It is called experimental until CI runs both. The name of the plugin's resource is a value, because it has changed before.
+1. **`kvm.mode` is `privileged` by default**, because that needs nothing else in the cluster. `device-plugin` passed everything in the trial with an unprivileged container, so the guide recommends it for production. CI runs both, so it has no label of its own. The name of the plugin's resource is a value, because it has changed before.
 2. **The chart deletes the files that a killed awman left behind before it starts awman.** In a new container awman 0.15.3 is process 1 again, finds that number in them, takes itself for another daemon and doesn't start. They were also the guard against two daemons on one data folder, so something else has to be:
    - **Only one pod can ever use a volume.** The chart makes a claim for each pod itself, with `ReadWriteOncePod`, and has no value for a claim that is there already, which two replicas would share. `ReadWriteOnce` can be chosen for storage without that mode. Then only the StatefulSet keeps to one pod, and nobody may delete a pod by force.
 3. **The release waits for awman**, as above.
