@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/awman/internal/daemon/daemontest"
+	shared "github.com/prettysmartdev/botcore/awman/killtest/internal/script"
 	"github.com/prettysmartdev/botcore/sdk/core"
 )
 
@@ -164,13 +165,15 @@ func (l *ledger) arrived(id string) bool {
 
 // check looks for what may never be, whatever was killed.
 func (l *ledger) check() error {
-	seen := map[string]arrival{}
-	for _, a := range l.arrivals() {
-		if first, twice := seen[a.id]; twice {
-			return fmt.Errorf("the action %q arrived twice: from command %s attempt %s at %s, and from command %s attempt %s at %s",
-				a.id, first.command, first.attempt, first.at.Format(time.StampMilli), a.command, a.attempt, a.at.Format(time.StampMilli))
-		}
-		seen[a.id] = a
+	acts := l.arrivals()
+	ids := make([]string, len(acts))
+	for i, a := range acts {
+		ids[i] = a.id
+	}
+	if id, i, j, twice := shared.Twice(ids); twice {
+		first, a := acts[i], acts[j]
+		return fmt.Errorf("the action %q arrived twice: from command %s attempt %s at %s, and from command %s attempt %s at %s",
+			id, first.command, first.attempt, first.at.Format(time.StampMilli), a.command, a.attempt, a.at.Format(time.StampMilli))
 	}
 	prompts := map[string]agent{}
 	for _, a := range l.started("") {

@@ -4,6 +4,9 @@ These tests run botcore, a runner and an awman daemon as processes, kill them wi
 SIGKILL while an agent works, start them again, and check what the outside world
 saw. The in-process counterpart is in `awman/internal/runner`.
 
+`make chaos-demo` is the short version to watch: one job beside a plain retry loop, with the
+stand-ins here or with the real awman. [docs/chaos-demo.md](../../docs/chaos-demo.md) has it.
+
 ## What is real
 
 | Part | Here |

@@ -70,6 +70,9 @@ network:
   mode: allowlist
   # Such as api.anthropic.com, or *.example.com for a domain and all below it.
   allow: []
+  # TCP ports on the pod's own loopback that an agent may reach, at host.builtin.internal. Something
+  # in the pod has to listen there. A runtime with a journal gets the journal's port by itself.
+  hostPorts: []
 
 # Where awman gets the images of the agents. Nothing in the pod can build them.
 agentImages:

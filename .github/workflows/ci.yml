@@ -151,6 +151,8 @@ jobs:
         working-directory: ts
       - run: make test
       - run: make test-failure-sqlite
+      # The chaos demo of docs/chaos-demo.md, with the stand-ins for awman and the sandbox.
+      - run: make chaos-demo MODE=standin
 
   failure:
     runs-on: ubuntu-latest
