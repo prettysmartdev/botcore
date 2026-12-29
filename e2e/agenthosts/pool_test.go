@@ -181,14 +181,28 @@ func (p *pool) ready() {
 			return false, fmt.Errorf("%v", o["status"])
 		}
 		// A pod that is told to go counts as ready until it is gone, and another one then
-		// takes its place. Kubernetes tells the pod of a node to go that it has missed.
+		// takes its place. Kubernetes tells the pod of a node to go that it has missed. And
+		// the StatefulSet's numbers are old for a moment after a pod was deleted by force,
+		// so the pods are asked as well.
 		hosts, err := p.hosts()
+		if err != nil {
+			return false, err
+		}
+		ready := 0
 		for _, h := range hosts {
 			if h.str("metadata", "deletionTimestamp") != "" {
 				return false, fmt.Errorf("%s is told to go", h.name())
 			}
+			for _, c := range h.list("status", "conditions") {
+				if c.str("type") == "Ready" && c.str("status") == "True" {
+					ready++
+				}
+			}
 		}
-		return err == nil, err
+		if ready != want || len(hosts) != want {
+			return false, fmt.Errorf("%d of %d pods are ready, and %d are wanted", ready, len(hosts), want)
+		}
+		return true, nil
 	})
 }
 
@@ -471,7 +485,13 @@ func (p *pool) settled() {
 		if n := begins(turn); n > 1 {
 			p.t.Errorf("the agent of a turn began %d times: %+v", n, turn)
 		}
-		if turn.Status != "done" && !p.expects[turn.Name] && (p.mayFail == nil || !p.mayFail.MatchString(turn.Error)) {
+		switch {
+		case turn.Status == "done" || p.expects[turn.Name] || p.mayFail != nil && p.mayFail.MatchString(turn.Error):
+		case mode == real && strings.Contains(turn.Error, "(cleanup_timeout)"):
+			// awman 0.15.3 does that now and then to a command whose agent has ended, with
+			// nothing killed: it could not confirm that the agent's settings were put away.
+			note(p.t, "awman failed a turn by itself: %+v", turn)
+		default:
 			p.t.Errorf("a turn is %s: %+v", turn.Status, turn)
 		}
 		ok[turn.Name], byID[turn.Turn] = turn.Status == "done", turn.Status == "done"

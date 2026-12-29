@@ -69,11 +69,12 @@ func TestUpgradeBotcore(t *testing.T) {
 	}
 }
 
-// lost are the errors of a turn that lost its host, or whose awman was away just then. No
+// lost are the errors of a turn that lost its host, or whose awman was away just then, or whose
+// node was cut off when awman pushed. No
 // other may come up in a soak.
 var lost = regexp.MustCompile(`lost its runner|execution_lost|could not follow the agent's command|did not answer|^asking awman|` +
 	`cancelled in awman|^stopping a command|^waiting for a command|started the agent's command again|closed the clone|could not set up|` +
-	`without pushing its work|cleanup_timeout`)
+	`without pushing its work|cleanup_timeout|push_failed`)
 
 // TestSoak has many turns while pods and nodes go away at random, one after the other.
 // SOAK_TURNS is how many, and SOAK_SEED repeats the order of an earlier run.
