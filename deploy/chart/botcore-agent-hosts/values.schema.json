@@ -225,6 +225,16 @@
             "maxLength": 255
           },
           "maxItems": 256
+        },
+        "hostPorts": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "uniqueItems": true,
+          "maxItems": 16
         }
       }
     },

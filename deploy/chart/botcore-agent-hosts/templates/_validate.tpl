@@ -42,6 +42,12 @@ has no default. Each message says what is wrong and what to change.
 {{- if and $v.network.allow (ne $v.network.mode "allowlist") -}}
 {{- fail (printf "network.allow has a meaning only with network.mode allowlist, and that is %s" $v.network.mode) -}}
 {{- end -}}
+{{- if and $v.network.hostPorts (eq $v.network.mode "none") -}}
+{{- fail "network.hostPorts has a meaning only with a network: with network.mode none, an agent reaches nothing" -}}
+{{- end -}}
+{{- range $v.network.hostPorts -}}
+{{- if eq (int .) 53 }}{{ fail "network.hostPorts has 53, which awman keeps for the names that an agent asks for" }}{{ end -}}
+{{- end -}}
 {{- if and (include "agentHosts.journal" .) (eq $v.network.mode "none") -}}
 {{- fail "a runtime with a journal needs a network: with network.mode none, the agent can't reach the journal" -}}
 {{- end -}}
@@ -122,7 +128,7 @@ has no default. Each message says what is wrong and what to change.
   "runtime.builtin.builder" "nothing in a pod can build images"
   "runtime.builtin.network.mode" "set network.mode"
   "runtime.builtin.network.allow" "set network.allow"
-  "runtime.builtin.network.hostPorts" "only the journal has one"
+  "runtime.builtin.network.hostPorts" "set network.hostPorts"
   "daemon.maxConcurrentJobs" "set slots"
   "daemon.network" "awman has no network listener here, only its socket"
   "daemon.features" "only the runner gives this awman work"

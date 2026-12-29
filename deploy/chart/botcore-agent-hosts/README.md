@@ -186,6 +186,7 @@ Required are `botcore.url`, `botcore.tokenSecret.name`, `runtimes` with `repos` 
 | `kvm.resourceName` | `"devic.es/kvm"` | What the device plugin calls it |
 | `network.mode` | `"allowlist"` | What agents reach: `allowlist`, `public` or `none`. Keep it at `allowlist` |
 | `network.allow` | `[]` | The names for `allowlist`: `api.example.com`, or `*.example.com`. No addresses |
+| `network.hostPorts` | `[]` | TCP ports on the pod's own loopback that an agent reaches at `host.builtin.internal`. Something in the pod has to listen there |
 | `agentImages.registry` | `""` | **Required.** The registry of the agents' images, with a path if it has one |
 | `agentImages.insecure` | `false` | It speaks plain HTTP |
 | `agentImages.credentialsSecret` | `""` | A Secret of the type `kubernetes.io/dockerconfigjson` with the login |

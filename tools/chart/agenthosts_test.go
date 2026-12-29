@@ -286,6 +286,16 @@ func TestHostsConfig(t *testing.T) {
 	if s := theSet(t, "in-cluster.yaml"); fmt.Sprint(digIn(t, s.config("awman-config"), "runtime.builtin.network.hostPorts")) != "[7071]" {
 		t.Error("the journal's port isn't open for the agent")
 	}
+	// network.hostPorts adds to the journal's, and each port is there once.
+	for file, want := range map[string]string{"plain.yaml": "[9000 9001]", "in-cluster.yaml": "[7071 9000 9001]"} {
+		s := theSet(t, file, "--set", "network.hostPorts={9000,9001,7071}")
+		if file == "plain.yaml" {
+			s = theSet(t, file, "--set", "network.hostPorts={9000,9001}")
+		}
+		if got := fmt.Sprint(digIn(t, s.config("awman-config"), "runtime.builtin.network.hostPorts")); got != want {
+			t.Errorf("with %s, the agent reaches the ports %s of the pod and not %s", file, got, want)
+		}
+	}
 }
 
 // digIn is dig in a JSON text.
@@ -359,6 +369,10 @@ func TestHostsRefused(t *testing.T) {
 		{"no nodes of their own", "nodeSelector=null", "nodeSelector is empty"},
 		{"no taint", "tolerations=null", "tolerations is empty"},
 		{"a policy without botcore", "networkPolicy.botcore=null", "networkPolicy.botcore is missing"},
+		{"a port of the pod without a network", "network.mode=none,network.hostPorts={9000}", "network.hostPorts has a meaning only with a network"},
+		{"the port of the names", "network.hostPorts={53}", "network.hostPorts has 53"},
+		{"a port that is none", "network.hostPorts={70000}", "network"},
+		{"a port in awman's own configuration", "awman.config.runtime.builtin.network.hostPorts={9000}", "set network.hostPorts"},
 		{"too little memory", "awman.resources.limits.memory=4225Mi", "4225Mi (awman.resources.limits.memory), and 2 slots with microVMs of 2048 MiB need at least 4226Mi"},
 		{"too little memory from the values", "memory.base=0,memory.cachePerSlot=0", "what the values under memory make"},
 		{"too short a grace period", "drain.terminationGracePeriodSeconds=569", "is 569, but a pod may take 570 seconds to stop"},

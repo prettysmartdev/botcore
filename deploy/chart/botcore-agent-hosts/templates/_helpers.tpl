@@ -157,7 +157,10 @@ registry, so with a path, or with a digest, an image has its whole name here.
 {{- $network := dict "mode" $v.network.mode -}}
 {{- if eq $v.network.mode "allowlist" }}{{ $_ := set $network "allow" $v.network.allow }}{{ end -}}
 {{- /* The runner serves the journal on the pod's own loopback, at its default port. */ -}}
-{{- if include "agentHosts.journal" . }}{{ $_ := set $network "hostPorts" (list 7071) }}{{ end -}}
+{{- $hostPorts := list -}}
+{{- if include "agentHosts.journal" . }}{{ $hostPorts = append $hostPorts 7071 }}{{ end -}}
+{{- range $v.network.hostPorts }}{{ $hostPorts = append $hostPorts (int .) }}{{ end -}}
+{{- with $hostPorts | uniq }}{{ $_ := set $network "hostPorts" . }}{{ end -}}
 {{- $builtin := dict
   "stateDir" (printf "%s/builtin" (include "agentHosts.state" .))
   "vcpus" (int $v.guest.vcpus)
