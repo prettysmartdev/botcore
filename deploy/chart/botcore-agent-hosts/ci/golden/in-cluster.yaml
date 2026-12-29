@@ -161,7 +161,7 @@ spec:
           [runtime.effects]
           "read_file" = "pure"
           "write file" = "once"
-        agent-hosts.botcore.prettysmart.dev/aw-manifest-0: "[aw]\nmanifest = 1\n\n[[hook]]\nname = \"journal\"\nsource = \"aw:journal@0.3.0\"\nconfig = { url = \"http://host.awman.internal:7071\", plain_http_host = \"host.awman.internal:7071\", token = { env = \"AW_JOURNAL_TOKEN\" }, history = true }\npermissions = { http = [\"host.awman.internal:7071\"], schemes = [\"http\"] }\n\n[[hook]]\nname = \"model\"\nsource = \"aw:model-anthropic@0.3.0\"\nconfig = { model = \"some-model\", api_key = { env = \"MODEL_KEY\" } }\npermissions = { http = [\"api.example.com:443\"] }\n"
+        agent-hosts.botcore.prettysmart.dev/aw-manifest-0: "[aw]\nmanifest = 1\n\n[[hook]]\nname = \"journal\"\nsource = \"aw:journal@0.3.0\"\nsha256 = \"d035142c681b419abbc561beff58258a9938daa0c756d3a0f0271fecc6d5a695\"\nconfig = { url = \"http://host.awman.internal:7071\", plain_http_host = \"host.awman.internal:7071\", token = { env = \"AW_JOURNAL_TOKEN\" }, history = true }\npermissions = { http = [\"host.awman.internal:7071\"], schemes = [\"http\"] }\n\n[[hook]]\nname = \"model\"\nsource = \"aw:model-anthropic@0.3.0\"\nsha256 = \"6f17385c65435579355c923afd22050fcddcb2ad77dbef4fa57d2c7c1f7d7e39\"\nconfig = { model = \"some-model\", api_key = { env = \"MODEL_KEY\" } }\npermissions = { http = [\"api.example.com:443\"] }\n"
     spec:
       automountServiceAccountToken: false
       # Variables for the namespace's Services could be taken for awman's own.

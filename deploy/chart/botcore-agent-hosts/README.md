@@ -147,23 +147,27 @@ awman:
       [[hook]]
       name = "journal"
       source = "aw:journal@0.3.0"
+      sha256 = "d035142c681b419abbc561beff58258a9938daa0c756d3a0f0271fecc6d5a695"
       config = { url = "http://host.awman.internal:7071", plain_http_host = "host.awman.internal:7071", token = { env = "AW_JOURNAL_TOKEN" }, history = true }
       permissions = { http = ["host.awman.internal:7071"], schemes = ["http"] }
 
       [[hook]]
       name = "model"
       source = "aw:model-anthropic@0.3.0"
+      sha256 = "6f17385c65435579355c923afd22050fcddcb2ad77dbef4fa57d2c7c1f7d7e39"
       config = { model = "MODEL", api_key = { env = "ANTHROPIC_API_KEY" } }
       permissions = { http = ["api.anthropic.com:443"] }
 
       [[hook]]
       name = "fs"
       source = "aw:tools-fs@0.3.0"
-      permissions = { fs = [{ host = "{cwd}", mode = "rw" }] }
+      sha256 = "c5d308c7878d814af7fe91f6d9ef07ad6289df70376ec51bf34d5b7f8a239ee6"
+      permissions = { fs = [{ host = "{cwd}", mode = "rw" }, { host = "{add-dir}", mode = "rw" }] }
 
       [[hook]]
       name = "shell"
       source = "aw:tools-shell@0.3.0"
+      sha256 = "97c1edc4cd73ef8d756ec257539216d4bcaf4e225ad827b5c6b63fcd85ca0ec8"
       permissions = { process = ["sh"], env = ["PATH", "HOME"], fs = [{ host = "{cwd}", mode = "rw" }] }
 ```
 
@@ -173,8 +177,12 @@ awman:
   a `timeout_ms`, it has to be above 20 seconds.
 - The chart looks whether the manifest has these settings in it, and not whether it is right. The
   runner can't read it. It fails a turn whose agent doesn't ask the journal.
-- Components in other versions than those in the agent's image are downloaded in each microVM. Then
-  `network.allow` needs their registry.
+- One hook has to have `{add-dir}` in its `fs`, as the file tools have here: awman names
+  directories of its own to aw with `--add-dir`, and aw ends at once if no hook takes them.
+- Give each hook the `sha256` of its component, as here: these are the ones of aw 0.3.0, which the
+  agent's image has. Without it aw asks the registry at each start, and a turn fails where
+  `network.allow` doesn't have ghcr.io. A component in another version is downloaded in each
+  microVM, and needs the registry too.
 - `runtimes` can have others beside it, without a journal.
 
 **Each tool call stores the files of the thread** in its Git repository, as a commit under

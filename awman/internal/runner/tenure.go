@@ -441,7 +441,10 @@ func (t *tenure) keep(api daemon.API, l daemon.Lease, times lease.Times, sent ti
 			t.lose(&leaseEnded{c})
 			return
 		default:
-			// awman is away. Its lease runs on, and ends when it does.
+			// awman is away, or slow. Its lease runs on, and ends when it does.
+			if t.renewing.Err() == nil {
+				log.Warn("awman did not answer when the runner renewed its lease", "session", t.session, "after", time.Since(at), "error", err)
+			}
 		}
 	}
 }

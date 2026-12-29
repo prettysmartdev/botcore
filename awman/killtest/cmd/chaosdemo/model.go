@@ -150,7 +150,7 @@ permissions = { http = ["%[1]s:%[2]d"], schemes = ["http"] }
 name = "shell"
 source = "aw:tools-shell@0.3.0"
 sha256 = "97c1edc4cd73ef8d756ec257539216d4bcaf4e225ad827b5c6b63fcd85ca0ec8"
-permissions = { process = ["sh"], env = ["PATH", "HOME"], fs = [{ host = "{cwd}", mode = "rw" }] }
+permissions = { process = ["sh"], env = ["PATH", "HOME"], fs = [{ host = "{cwd}", mode = "rw" }, { host = "{add-dir}", mode = "rw" }] }
 limits = { call_timeout_ms = 310000 }
 `, host, ledger, journal, modelName)
 }
