@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -35,8 +36,6 @@ type clusterOptions struct {
 	botcoreImage, hostImage, registryImage, guest string
 	kvmGID                                        int
 	keep                                          bool
-	// node, if it is set, is the node that the last kill starts again.
-	node string
 }
 
 // cluster is the world of a namespace in a cluster: botcore and the agent
@@ -64,6 +63,9 @@ func (c *cluster) bound() time.Duration   { return 8 * time.Minute }
 func (c *cluster) client() *client.Client { return c.c }
 func (c *cluster) ledger() string         { return "http://" + c.ledgerAt }
 func (c *cluster) logs() string {
+	if !c.made {
+		return c.dir
+	}
 	return fmt.Sprintf("%s, and the pods are kept: %s --context %s -n %s get pods; `%s --context %s delete namespace %s` removes them",
 		c.dir, c.o.kubectl, c.o.context, c.o.namespace, c.o.kubectl, c.o.context, c.o.namespace)
 }
@@ -85,7 +87,11 @@ func (c *cluster) prompt(name string, acts []string) string {
 // run runs a program and returns what it printed. If it fails, the error has
 // what it said.
 func (c *cluster) run(ctx context.Context, in []byte, name string, args ...string) (string, error) {
+	// No call of kubectl, Helm or Docker here takes longer, and one that hangs must not hold the demo.
+	ctx, done := context.WithTimeout(ctx, 12*time.Minute)
+	defer done()
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = 5 * time.Second
 	cmd.Stdin = bytes.NewReader(in)
 	var out, said bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &said
@@ -196,7 +202,7 @@ func (c *cluster) start(ctx context.Context) error {
 	// An agent host with the node's /dev/kvm is privileged, as the chart's guide says.
 	_, err = c.run(ctx, mustJSON(object{"apiVersion": "v1", "kind": "Namespace", "metadata": object{"name": c.o.namespace,
 		"labels": object{ours: "true", "pod-security.kubernetes.io/enforce": "privileged"}}}),
-		c.o.kubectl, "--context", c.o.context, "apply", "--server-side", "--force-conflicts", "-f", "-")
+		c.o.kubectl, "--context", c.o.context, "create", "-f", "-")
 	if err != nil {
 		return err
 	}
@@ -212,7 +218,7 @@ func (c *cluster) start(ctx context.Context) error {
 	}
 	repository, tag := splitImage(c.o.botcoreImage)
 	err = c.helmInstall(ctx, "botcore", "botcore", object{
-		"image": object{"repository": repository, "tag": tag}, "replicas": 1, "operator": object{"enabled": false},
+		"image": object{"repository": repository, "tag": tag}, "replicas": 1, "autoscaling": object{"enabled": false}, "operator": object{"enabled": false},
 		"settings": object{"BOTCORE_LEASE_TTL": "20s"}, "resources": object{"requests": object{"cpu": "100m"}},
 	}, "-f", filepath.Join(c.o.charts, "botcore", "examples", "values-in-cluster.yaml"))
 	if err != nil {
@@ -366,9 +372,23 @@ func (c *cluster) pushGuest(ctx context.Context, registryAt string) error {
 }
 
 func (c *cluster) botcoreReady(ctx context.Context) error {
-	_, err := c.kubectl(ctx, nil, "rollout", "status", "deployment/botcore", "--timeout=300s")
-	return err
+	if _, err := c.kubectl(ctx, nil, "rollout", "status", "deployment/botcore", "--timeout=300s"); err != nil {
+		return err
+	}
+	// The Deployment's count can be older than a delete, so the pods say it themselves.
+	return waitFor(ctx, 5*time.Minute, "a ready pod of botcore", func() bool {
+		out, err := c.kubectl(ctx, nil, "get", "pods", "-l", botcorePods,
+			"-o", `jsonpath={range .items[*]}{.metadata.deletionTimestamp}/{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}`)
+		pods := strings.Fields(out)
+		if err != nil || len(pods) == 0 || slices.ContainsFunc(pods, func(p string) bool { return p != "/True" }) {
+			time.Sleep(500 * time.Millisecond)
+			return false
+		}
+		return true
+	})
 }
+
+const botcorePods = "app.kubernetes.io/name=botcore,app.kubernetes.io/component=server"
 
 // hostReady waits until the pod of the agent host is ready and the ledger's
 // port answers in it.
@@ -447,6 +467,8 @@ func (c *cluster) machines(ctx context.Context, kill bool) ([]string, error) {
 	if kill {
 		arg = "kill"
 	}
+	ctx, done := context.WithTimeout(ctx, time.Minute)
+	defer done()
 	out, err := c.kubectl(ctx, nil, "exec", c.hostPod, "-c", "awman", "--", "sh", "-c", machinesScript, "sh", arg)
 	return strings.Fields(out), err
 }
@@ -461,14 +483,9 @@ func (c *cluster) sandboxes(ctx context.Context) ([]string, error) {
 }
 
 func (c *cluster) skip(_ context.Context, victim string) string {
-	switch victim {
-	case awman:
+	if victim == awman {
 		return "The API of Kubernetes can't kill one container of a pod, so awman died with the runner's pod in the step before. " +
 			"What awman " + c.awmanVersion + " does when it alone dies is not shown here."
-	case machine:
-		if c.o.node == "" {
-			return "No node was named with -kill-node."
-		}
 	}
 	return ""
 }
@@ -485,34 +502,13 @@ func (c *cluster) kill(ctx context.Context, victim string, _ *turn) (string, err
 		}
 		return fmt.Sprintf("the sandbox dies (SIGKILL to the microVM's process %s in the pod %s)", pids[0], c.hostPod), nil
 	case runner:
-		_, err := c.kubectl(ctx, nil, "delete", "pod", c.hostPod, "--grace-period=0", "--force", "--wait=false")
-		return fmt.Sprintf("the runner's pod %s is deleted without a grace period: the runner dies, and awman and the microVM with it", c.hostPod), err
+		_, err := c.kubectl(ctx, nil, "delete", "pod", c.hostPod, "--grace-period=1", "--wait=true", "--timeout=120s")
+		return fmt.Sprintf("the runner's pod %s is deleted and gone: the runner is dead, and awman and the microVM with it", c.hostPod), err
 	case botcore:
-		_, err := c.kubectl(ctx, nil, "delete", "pod", "-l", "app.kubernetes.io/name=botcore,app.kubernetes.io/component=server", "--grace-period=0", "--force", "--wait=false")
-		return "botcore's pod is deleted without a grace period", err
-	case machine:
-		return c.killNode(ctx)
+		_, err := c.kubectl(ctx, nil, "delete", "pod", "-l", botcorePods, "--grace-period=1", "--wait=true", "--timeout=120s")
+		return "botcore's pod is deleted and gone", err
 	}
 	return "", errors.New("no such victim")
-}
-
-// killNode starts a node again without telling anything on it, as a machine
-// does that loses its power: a privileged pod on the node asks the kernel for
-// it. Everything on the node dies, also what is not the demo's.
-func (c *cluster) killNode(ctx context.Context) (string, error) {
-	where, err := c.kubectl(ctx, nil, "get", "pod", c.hostPod, "-o", "jsonpath={.spec.nodeName}")
-	if err != nil {
-		return "", err
-	}
-	if where != c.o.node {
-		return "", fmt.Errorf("the agent host runs on the node %s, and -kill-node names %s", where, c.o.node)
-	}
-	err = c.apply(ctx, object{"apiVersion": "v1", "kind": "Pod", "metadata": object{"name": "kill-node"}, "spec": object{
-		"nodeName": c.o.node, "restartPolicy": "Never", "hostPID": true, "automountServiceAccountToken": false, "terminationGracePeriodSeconds": 0,
-		"tolerations": []object{{"operator": "Exists"}},
-		"containers": []object{{"name": "kill", "image": c.o.hostImage, "imagePullPolicy": "IfNotPresent", "securityContext": object{"privileged": true, "runAsUser": 0},
-			"command": []string{"sh", "-c", "echo 1 > /proc/sys/kernel/sysrq; echo b > /proc/sysrq-trigger"}}}}})
-	return fmt.Sprintf("the node %s starts again without a warning, as a machine that loses its power, with everything on it", c.o.node), err
 }
 
 func (c *cluster) restore(ctx context.Context, victim string) (string, error) {
@@ -524,15 +520,6 @@ func (c *cluster) restore(ctx context.Context, victim string) (string, error) {
 		return "Kubernetes has made the runner's pod again, with awman", c.hostBack(ctx)
 	case botcore:
 		return "Kubernetes has made botcore's pod again", c.botcoreReady(ctx)
-	case machine:
-		_, _ = c.kubectl(ctx, nil, "delete", "pod", "kill-node", "--ignore-not-found", "--grace-period=0", "--force")
-		if _, err := c.run(ctx, nil, c.o.kubectl, "--context", c.o.context, "wait", "--for=condition=Ready", "--timeout=600s", "node/"+c.o.node); err != nil {
-			return "", err
-		}
-		if err := c.botcoreReady(ctx); err != nil {
-			return "", err
-		}
-		return "the node is back, with botcore and the agent host", c.hostBack(ctx)
 	}
 	return "", errors.New("no such victim")
 }

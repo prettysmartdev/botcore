@@ -18,7 +18,7 @@
 // Usage:
 //
 //	chaosdemo [-mode standin|kvm] [-bin DIR] [-kill-awman auto|yes|no] [-kill-machine]
-//	chaosdemo -context NAME -namespace NAME -botcore-image IMAGE -host-image IMAGE -kvm-gid NUMBER [-kill-node NODE]
+//	chaosdemo -context NAME -namespace NAME -botcore-image IMAGE -host-image IMAGE -kvm-gid NUMBER
 //
 // The ledger and the retry loop are this program, too: chaosdemo ledger and
 // chaosdemo retry.
@@ -32,6 +32,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -90,8 +91,6 @@ func command(args []string, out io.Writer, o options) error {
 	flags.StringVar(&co.registryImage, "registry-image", "registry:2", "the image of the registry that holds the guests' image in the namespace")
 	flags.IntVar(&co.kvmGID, "kvm-gid", 0, "the number of the group that owns /dev/kvm on the cluster's nodes")
 	flags.BoolVar(&co.keep, "keep", false, "leave the namespace in the cluster at the end")
-	flags.StringVar(&co.node, "kill-node", "", "in a cluster: this node, which has to be that of the agent host, is started again without a warning, as the last kill. "+
-		"Everything on it dies, also what is not the demo's")
 	killMachine := flags.Bool("kill-machine", false, "also kill everything at once at the end, as a machine does that loses its power")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -117,10 +116,13 @@ func command(args []string, out io.Writer, o options) error {
 	var w world
 	if co.context != "" || co.namespace != "" {
 		if *mode != "" || *killMachine {
-			return errors.New("-mode and -kill-machine are for one machine, and -context names a cluster: there the last kill is -kill-node")
+			return errors.New("-mode and -kill-machine are for one machine, and -context names a cluster")
+		}
+		if *killAwman == "yes" {
+			return errors.New("-kill-awman yes is for one machine: the API of Kubernetes can't kill one container of a pod")
 		}
 		co.guest = *guest
-		o.machine = co.node != ""
+		o.machine = false
 		w, err = newCluster(co)
 	} else {
 		w, err = choose(*mode, *bin, self, *awmanPath, *guest)
@@ -166,5 +168,8 @@ func noKVM() string {
 		return "this machine has no /dev/kvm that the demo can open"
 	}
 	_ = f.Close()
+	if _, err := exec.LookPath("docker"); err != nil {
+		return "the image of the microVMs comes from Docker, and this machine has no docker"
+	}
 	return ""
 }

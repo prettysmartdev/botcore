@@ -42,7 +42,7 @@ var kinds = []string{"act", "start", "mark", "clone", "asked"}
 
 // longestHold is how long the ledger keeps an answer back at most. Nobody is
 // left waiting if the demo is gone.
-const longestHold = 2 * time.Minute
+const longestHold = 10 * time.Minute
 
 // ledger is the world outside of the sandboxes. It writes down each request
 // before it answers, and never changes or forgets one: there is no request that

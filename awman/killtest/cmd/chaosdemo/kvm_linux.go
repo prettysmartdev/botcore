@@ -217,7 +217,7 @@ func (k *kvm) sandboxes(context.Context) ([]string, error) {
 
 func (k *kvm) skip(_ context.Context, victim string) string {
 	if (victim == awman || victim == machine) && !slices.Contains(k.has, leases) {
-		return fmt.Sprintf("awman %s can run a command again that its own end interrupted, and a call would then be made twice. "+
+		return fmt.Sprintf("awman %s does not take a turn back when it starts again, so the turn would only fail, and that shows no recovery. "+
 			"The demo kills awman once botcore is built for an awman with restart recovery and leases (awman #208), which says so with %q. "+
 			"`-kill-awman yes` kills this one all the same.", k.version, leases)
 	}
@@ -257,7 +257,8 @@ func (k *kvm) killSandbox(ctx context.Context) (string, error) {
 		return "", errors.New("the turn has no microVM")
 	}
 	for _, pid := range pids {
-		if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		// One that ended by itself meanwhile is gone as well.
+		if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
 			return "", err
 		}
 	}

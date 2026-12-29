@@ -25,7 +25,7 @@ const (
 	runner  = "runner"
 	awman   = "awman"
 	botcore = "botcore"
-	// machine is everything at once: the whole machine, or the node in a cluster.
+	// machine is everything at once: the whole machine.
 	machine = "machine"
 )
 
@@ -506,11 +506,15 @@ func (d *demo) end(ctx context.Context, stop func(), followed <-chan struct{}) e
 	var left []string
 	// A sandbox whose runner died goes on until the next runner on its machine
 	// stops it, which has happened by now, or it ends by itself.
+	// A look that fails is no look: the demo then can't say that none is left.
+	var looked error
 	_ = d.until(ctx, "no sandbox runs", func() (bool, error) {
-		var err error
-		left, err = d.w.sandboxes(ctx)
-		return err == nil && len(left) == 0, err
+		left, looked = d.w.sandboxes(ctx)
+		return looked == nil && len(left) == 0, nil
 	})
+	if looked != nil {
+		return fmt.Errorf("looking for sandboxes that are left: %w", looked)
+	}
 	if d.o.atTheEnd != nil {
 		if err := d.o.atTheEnd(d); err != nil {
 			return err

@@ -549,7 +549,7 @@ CHAOS_DEMO_GUEST         ?= botcore-chaos-demo-guest:latest
 CHAOS_DEMO_BOTCORE_IMAGE ?= botcore-chaos-demo:dev
 CHAOS_DEMO_HOST_IMAGE    ?= botcore-chaos-demo-host:dev
 AWMAN_SHA256     := $(if $(wildcard Dockerfile.agent-host),$(shell sed -n 's/^ARG AWMAN_SHA256=//p' Dockerfile.agent-host))
-CHAOS_DEMO_HAS_KVM := $(shell [ "$$(uname -sm)" = "Linux x86_64" ] && [ -r /dev/kvm ] && [ -w /dev/kvm ] && echo yes)
+CHAOS_DEMO_HAS_KVM := $(shell [ "$$(uname -sm)" = "Linux x86_64" ] && [ -r /dev/kvm ] && [ -w /dev/kvm ] && command -v docker >/dev/null && echo yes)
 CHAOS_DEMO_REAL     = $(if $(KUBE_CONTEXT),,$(if $(filter standin,$(MODE)),,$(if $(MODE),yes,$(CHAOS_DEMO_HAS_KVM))))
 CHAOS_DEMO_WHERE    = $(if $(KUBE_CONTEXT),-context '$(KUBE_CONTEXT)' -namespace '$(NAMESPACE)' -kvm-gid '$(or $(KVM_GID),0)' -helm '$(HELM)' -kubectl '$(KUBECTL)' \
 	-botcore-image '$(CHAOS_DEMO_BOTCORE_IMAGE)' -host-image '$(CHAOS_DEMO_HOST_IMAGE)',$(if $(MODE),-mode $(MODE)))
