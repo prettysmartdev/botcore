@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/prettysmartdev/botcore/awman/internal/daemon"
 	"github.com/prettysmartdev/botcore/awman/internal/daemon/daemontest"
@@ -216,6 +217,37 @@ func TestBranchIsOnTheRemoteAlready(t *testing.T) {
 	}
 }
 
+// Released awman can refuse the first import while another session prepares the
+// same image. Nothing started in that failed session; the turn must keep its
+// single command after the image becomes available.
+func TestConcurrentImagePreparationBeforeTheCommand(t *testing.T) {
+	f := start(t, setup{})
+	var mu sync.Mutex
+	attempts := 0
+	f.d.Setup(func(context.Context, daemontest.Session) error {
+		mu.Lock()
+		defer mu.Unlock()
+		attempts++
+		if attempts <= 3 {
+			return &daemontest.Failure{Stage: daemon.StageReady, Message: "Agent image: the builtin runtime is unavailable: builtin runtime is busy: another awman process held image-" + strings.Repeat("a", 64) + ".lock for 0s; retry shortly"}
+		}
+		return nil
+	})
+	turn := f.must("one")
+	sessions := f.wantSessions(4)
+	for i, s := range sessions {
+		want := "closed"
+		if i == 3 {
+			want = "active"
+		}
+		if s.Status != want {
+			t.Errorf("session %d is %s, want %s", i, s.Status, want)
+		}
+	}
+	f.wantStarts("one", 1)
+	f.wantNoLeak(turn, f.end(turn, runtimetest.Done))
+}
+
 // Without the agent's image a second clone would fail like the first, so there is
 // none. The thread learns the rule that the image's name follows, and the operator
 // the name.
@@ -286,4 +318,77 @@ func TestImageName(t *testing.T) {
 			t.Errorf("the image of %s is %q, want %q", repo, got, want)
 		}
 	}
+}
+
+func TestImagePreparationBusyKeepsTheDaemonWaitBound(t *testing.T) {
+	f := start(t, setup{o: Options{DaemonWait: 20 * time.Millisecond}})
+	f.d.Setup(func(context.Context, daemontest.Session) error {
+		return &daemontest.Failure{Stage: daemon.StageReady, Message: "Agent image: the builtin runtime is unavailable: builtin runtime is busy: another awman process held image-" + strings.Repeat("a", 64) + ".lock for 0s; retry shortly"}
+	})
+	f.fails("one", "awman could not get the agent's image")
+	sessions := f.d.Sessions()
+	if len(sessions) < 2 {
+		t.Fatal("a temporary import was treated as a permanent refusal")
+	}
+	for _, s := range sessions {
+		if s.Status != "closed" {
+			t.Errorf("failed session is %s", s.Status)
+		}
+	}
+	f.wantStarts("one", 0)
+}
+
+func TestOnlyThePreCommandImageLockIsTemporary(t *testing.T) {
+	message := "Agent image: the builtin runtime is unavailable: builtin runtime is busy: another awman process held image-" + strings.Repeat("a", 64) + ".lock for 0s; retry shortly"
+	for name, f := range map[string]*setupFailed{
+		"ready":               {stage: daemon.StageReady, why: message},
+		"command stage":       {stage: daemon.StageSetup, why: message},
+		"deadline":            {stage: daemon.StageReadyTimeout, why: message},
+		"typed image failure": {stage: daemon.StageReady, code: "image_preparation_failed", why: message},
+		"missing":             {stage: daemon.StageReady, why: "Agent image: image was not found"},
+		"denied":              {stage: daemon.StageReady, why: "Image source: registry denied access"},
+		"other lock":          {stage: daemon.StageReady, why: strings.Replace(message, "held image-", "held profile-", 1)},
+		"invalid digest":      {stage: daemon.StageReady, why: strings.Replace(message, strings.Repeat("a", 64), "private/path", 1)},
+		"invalid duration":    {stage: daemon.StageReady, why: strings.Replace(message, "0s", "later", 1)},
+	} {
+		if got := errors.Is(f, errImageBusy); got != (name == "ready") {
+			t.Errorf("%s: temporary=%v", name, got)
+		}
+	}
+}
+
+func TestCancelWhileTheImageIsBeingPrepared(t *testing.T) {
+	f := start(t, setup{})
+	busy := make(chan struct{}, 1)
+	f.d.Setup(func(context.Context, daemontest.Session) error {
+		select {
+		case busy <- struct{}{}:
+		default:
+		}
+		return &daemontest.Failure{Stage: daemon.StageReady, Message: "Agent image: the builtin runtime is unavailable: builtin runtime is busy: another awman process held image-" + strings.Repeat("a", 64) + ".lock for 0s; retry shortly"}
+	})
+	turn := f.Submit("one")
+	f.until("the competing image import", func() bool { return len(busy) > 0 })
+	f.Cancel(turn)
+	f.end(turn, runtimetest.Cancelled)
+	f.wantStarts("one", 0)
+	f.d.Setup(nil)
+	f.must("two")
+	f.wantStarts("two", 1)
+}
+
+type refusedSetupClose struct{ daemon.API }
+
+func (refusedSetupClose) CloseSession(context.Context, string) error {
+	return &daemon.Error{Code: "denied", Message: "close refused"}
+}
+
+func TestBusyImageDoesNotCreateAgainBeforeConfirmedClose(t *testing.T) {
+	f := start(t, setup{api: func(_ *fixture, p *process) { p.API = refusedSetupClose{p.API} }})
+	f.d.Setup(func(context.Context, daemontest.Session) error {
+		return &daemontest.Failure{Stage: daemon.StageReady, Message: "Agent image: the builtin runtime is unavailable: builtin runtime is busy: another awman process held image-" + strings.Repeat("a", 64) + ".lock for 0s; retry shortly"}
+	})
+	f.fails("one", "closing a session waiting for its image")
+	f.wantSessions(1)
+	f.wantStarts("one", 0)
 }

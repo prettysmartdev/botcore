@@ -1,8 +1,10 @@
 package runner
 
 import (
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/prettysmartdev/botcore/awman/internal/daemon"
 )
@@ -71,4 +73,31 @@ func imageFailed(end daemon.Command) bool {
 	// Some of these failures have no code of their own. In this stage a prompt has
 	// no others.
 	return strings.HasPrefix(c, "image_") || end.Result.FailureStage == daemon.StageSetup && c == "internal"
+}
+
+// The old daemon reports a concurrent first image import as a failed setup,
+// without a structured code. Only that exact pre-command lock refusal is
+// temporary; missing images, registry denial and exhausted setup deadlines are
+// still final. No command is retried by this classification.
+var errImageBusy = errors.New("awman is preparing the agent's image")
+
+func (f *setupFailed) Is(target error) bool {
+	if target != errImageBusy || f.stage != daemon.StageReady || f.code != "" {
+		return false
+	}
+	const prefix = "Agent image: the builtin runtime is unavailable: builtin runtime is busy: another awman process held image-"
+	rest, ok := strings.CutPrefix(f.why, prefix)
+	if !ok {
+		return false
+	}
+	hash, rest, ok := strings.Cut(rest, ".lock for ")
+	if !ok || len(hash) != 64 || strings.Trim(hash, "0123456789abcdef") != "" {
+		return false
+	}
+	waited, ok := strings.CutSuffix(rest, "; retry shortly")
+	if !ok {
+		return false
+	}
+	duration, err := time.ParseDuration(waited)
+	return err == nil && duration >= 0
 }

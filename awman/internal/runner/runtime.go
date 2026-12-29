@@ -100,8 +100,8 @@ type Options struct {
 	// ReleaseWait is for how long the runner goes on asking awman to remove a
 	// thread's older snapshots, in the background. The default is 5 minutes.
 	ReleaseWait time.Duration
-	// DaemonWait is for how long the awman daemon may be away during a turn
-	// before the turn fails. The default is 30 seconds.
+	// DaemonWait bounds a daemon outage or a competing first image import
+	// before any command starts. The default is 30 seconds.
 	DaemonWait time.Duration
 	// Journal serves the runtimes with journal = true. They are refused without
 	// it.
@@ -427,6 +427,14 @@ func (r *Runtime) create(ctx context.Context, th runtime.Thread, req daemon.NewS
 			}
 			return "", unusable(failed.code)
 		}
+		if errors.Is(last, errImageBusy) {
+			// The session failed before a command could start. Confirm its
+			// close before patient tries another clone, within DaemonWait.
+			if err := r.api.CloseSession(ctx, s.ID); err != nil {
+				return "", fmt.Errorf("closing a session waiting for its image: %w", clean(err))
+			}
+			return "", last
+		}
 		if failed != nil && failed.notReady() != "" {
 			// awman needs something that isn't there, such as the agent's image. A
 			// second clone would only be refused later.
@@ -573,15 +581,14 @@ var errAway = errors.New("the awman daemon did not answer")
 // the agent's conversation.
 const lookBack = 20
 
-// patient calls fn again while it fails because the awman daemon doesn't
-// answer, for DaemonWait at most. awman restarts in a few seconds, and a turn
-// that waits for its thread to open should not fail for that.
+// patient calls fn again for a daemon outage or a competing image import
+// before commands start, for the same DaemonWait bound.
 func (r *Runtime) patient(ctx context.Context, fn func() error) error {
 	var away time.Time
 	for {
 		err := fn()
 		switch {
-		case !errors.Is(err, errAway) || ctx.Err() != nil:
+		case (!errors.Is(err, errAway) && !errors.Is(err, errImageBusy)) || ctx.Err() != nil:
 			return err
 		case away.IsZero():
 			away = time.Now()
