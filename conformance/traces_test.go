@@ -488,9 +488,16 @@ func TestConformanceLeaksAreFound(t *testing.T) {
 	if id == nil {
 		t.Fatal("no identifier of a runtime is in /metrics")
 	}
+	places := []string{"page of botcore", "traces of botcore", "traces of " + w.runtime("a"), "metrics of " + w.runtime("a")}
+	// The span of the submit is sent by then, and those that name the runtime may follow.
+	w.until("every place to have the runtime's identifier", func() bool {
+		page = d.telemetry.all()
+		found := strings.Join(named(t, page, []string{id[1]}), "\n")
+		return !slices.ContainsFunc(places, func(where string) bool { return !strings.Contains(found, where) })
+	})
 	for _, text := range []string{id[1], id[1][1:10]} { // as a whole and in part
 		found := strings.Join(named(t, page, []string{text}), "\n")
-		for _, where := range []string{"page of botcore", "traces of botcore", "traces of " + w.runtime("a"), "metrics of " + w.runtime("a")} {
+		for _, where := range places {
 			if !strings.Contains(found, where) {
 				t.Errorf("%s was not found in the %s, but only in\n%s", text, where, found)
 			}

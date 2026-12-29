@@ -1,0 +1,17 @@
+{{- if .Values.podDisruptionBudget.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "agentHosts.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agentHosts.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: {{ .Values.podDisruptionBudget.maxUnavailable }}
+  # A pod that isn't ready takes no new turns, so it mustn't hold up the drain of a node. Turns
+  # that still run in it get drain.timeout, as with any other stop.
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      {{- include "agentHosts.selector" . | nindent 6 }}
+{{- end }}

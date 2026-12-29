@@ -78,11 +78,13 @@ Guidance:
 | `ax/` | The Google AX runtime and its in-sandbox server (planned) |
 | `awman/` | Go module: `botcore-awman`, the runner beside an awman daemon (in progress, #27) |
 | `conformance/` | The suite that drives each SDK as a separate process, on Postgres and on SQLite |
-| `e2e/` | Go module: the suite that runs botcore in a cluster of Kubernetes, with its load generator and test runners |
+| `e2e/` | Go module: the suites that run botcore, and the agent hosts, in a cluster of Kubernetes, with their load generators and test runners |
 | `example/` | A custom agent, a program that embeds botcore, and the failure tests |
 | `npm/cli/` | npm package `@botcore/cli`, which fetches and starts the binary |
 | `deploy/observability/` | A Grafana dashboard and Prometheus alerts for the server's metrics |
 | `deploy/chart/botcore/` | The Helm chart |
+| `deploy/chart/botcore-agent-hosts/` | The Helm chart for agent hosts (experimental, not released) |
+| `deploy/agent-hosts/trial/` | The trial of awman's microVMs in a pod, with its results |
 | `operator/` | Go module: the operator for Kubernetes and its resources |
 | `docs/` | The quickstarts and guides, for people outside this repository |
 | `tools/release/` | What packs and checks a release |

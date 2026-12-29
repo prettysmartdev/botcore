@@ -1,0 +1,206 @@
+# The settings of the chart, with their defaults. README.md in this directory explains each,
+# and values.schema.json refuses names and types that aren't here. The chart is experimental,
+# because awman's microVMs are. What you have to set is marked with "Required".
+
+# In place of the chart's name, and of <release>-<name>, in the names of the resources.
+nameOverride: ""
+fullnameOverride: ""
+
+# One image for both containers: the runner and awman.
+image:
+  repository: ghcr.io/prettysmartdev/botcore-agent-host
+  # Empty is the version that the chart was released with.
+  tag: ""
+  # sha256:… If it is given, it decides which image runs, and the tag is only for readers.
+  digest: ""
+  pullPolicy: IfNotPresent
+  # Names of Secrets in the release's namespace.
+  pullSecrets: []
+
+# How many agent hosts, while autoscaling is off.
+replicas: 1
+
+botcore:
+  # Required. Where botcore is, such as http://botcore.botcore.svc:8080
+  url: ""
+  # Required. A Secret in the release's namespace with a runner token of botcore.
+  tokenSecret:
+    name: ""
+    key: token
+
+# Required. What the runner offers to botcore: the [[runtime]] entries of its file, with
+# these keys:
+#   - name: claude             # what threads and bots refer to it by
+#     agent: claude            # awman's name for the agent
+#     model: ""                # empty leaves it to the agent
+#     repos: [https://github.com/acme/*]   # required: the repositories that a thread may name, with * for a part of a path
+#     turnTimeout: 2h          # stops a turn that runs for longer. Without it there is no limit
+#     onInterrupt: stop        # what becomes of a turn that was cut off
+# README.md has those for a journal, which the awman in this image can't do yet.
+runtimes: []
+
+# How many threads an agent host holds at once, each in a microVM of its own. It is
+# max_threads of the runner and maxConcurrentJobs of awman.
+slots: 2
+
+# The size of each microVM. A repository's own configuration of awman can't change it.
+guest:
+  vcpus: 1
+  # In MiB. The node needs this much for each slot.
+  memory: 2048
+  # The microVM's own disk, and how much an agent may add to its clone.
+  rootDisk: 8GiB
+  mountQuota: 4GiB
+
+kvm:
+  # How awman's container gets /dev/kvm:
+  #   privileged     the container is privileged and mounts it from the node
+  #   device-plugin  the container isn't, and asks for resourceName. It needs a device plugin
+  #                  on the nodes, which this chart doesn't install. Better for production.
+  mode: privileged
+  # Required. The number of the group that owns /dev/kvm on the nodes, which differs between
+  # distributions. On a node: stat -c %g /dev/kvm
+  gid: null
+  # What the device plugin calls /dev/kvm. For the mode device-plugin.
+  resourceName: devic.es/kvm
+
+# What an agent in its microVM can reach.
+network:
+  # allowlist (only the names in allow), public or none. Keep it at allowlist.
+  mode: allowlist
+  # Such as api.anthropic.com, or *.example.com for a domain and all below it.
+  allow: []
+  # TCP ports on the pod's own loopback that an agent may reach, at host.builtin.internal. Something
+  # in the pod has to listen there. A runtime with a journal gets the journal's port by itself.
+  hostPorts: []
+
+# Where awman gets the images of the agents. Nothing in the pod can build them.
+agentImages:
+  # Required. The registry with the images awman-REPOSITORY-AGENT, such as
+  # registry.example.com:5000 or ghcr.io/acme.
+  registry: ""
+  # Plain HTTP, for a registry in the cluster.
+  insecure: false
+  # A Secret of the type kubernetes.io/dockerconfigjson with the login, as
+  # "kubectl create secret docker-registry" makes it.
+  credentialsSecret: ""
+  # The folder names of the repositories that threads work on. Required if registry has a path.
+  # The chart refuses two that would get the same image. In place of a name, an entry can have
+  # digests, and then awman takes that very image:
+  #   - name: shop
+  #     digests: {claude: "sha256:…"}
+  repositories: []
+
+awman:
+  # More of awman's config.json. The chart refuses what it sets itself.
+  config: {}
+  # More variables for awman's container, as in a pod: the login for the model and for Git,
+  # from Secrets.
+  env: []
+  # Definitions of your own agents: name -> TOML, as in awman's agents/NAME.toml. The runner needs
+  # one with an [automation] table.
+  agents: {}
+  resources:
+    requests:
+      # null is slots times guest.vcpus.
+      cpu: null
+    limits:
+      # null is what the values under memory make. The request is always the same. A limit that
+      # is too low is refused: it would kill every microVM of the pod at once, again and again.
+      memory: null
+
+# How the memory of awman's container is worked out, in MiB:
+#   slots * (guest.memory + overheadPerSlot + cachePerSlot) + base
+memory:
+  # What a microVM takes on top of guest.memory. About 15 were measured.
+  overheadPerSlot: 64
+  # awman itself. About 100 were measured.
+  base: 256
+  # Room for the kernel to keep parts of the microVMs' disks.
+  cachePerSlot: 128
+
+runner:
+  resources:
+    requests:
+      cpu: 100m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+  # More variables for the runner's container, as in a pod.
+  env: []
+
+# A volume for each agent host: clones, images and the agents' own conversations. What has to
+# be right is in botcore and Git, so a lost volume costs time and those conversations.
+persistence:
+  # false keeps all of it on the node, for as long as the pod is there.
+  enabled: true
+  # Empty is the cluster's default class.
+  storageClass: ""
+  size: 50Gi
+  # ReadWriteOncePod lets Kubernetes itself refuse a second pod. ReadWriteOnce is only for storage
+  # that can't do that. See "One pod for each volume" in README.md.
+  accessMode: ReadWriteOncePod
+  # Whether the volumes stay when there are fewer agent hosts, or none.
+  retain: true
+  # With less free space than this, the runner takes no new threads. Empty doesn't look.
+  minFree: 5Gi
+
+drain:
+  # How many seconds running turns get to finish when a pod is told to stop. The runner stops
+  # the ones that are left.
+  # With 480, a pod is gone within the 600 seconds that most node autoscalers wait for.
+  timeout: 480
+  # null is the timeout and the 90 that the runner needs after it at most. Less is refused.
+  terminationGracePeriodSeconds: null
+
+# Required, both. Agent hosts belong on nodes of their own: with kvm.mode privileged, a pod can
+# reach everything on its node.
+nodeSelector: {}
+tolerations: []
+# No two agent hosts on a node, also of other releases of this chart.
+onePerNode: true
+
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: 1
+
+autoscaling:
+  enabled: false
+  minReplicas: 1
+  maxReplicas: 4
+  # Required with it. As in spec.metrics of a HorizontalPodAutoscaler (autoscaling/v2), such as
+  # the turns that wait in botcore. That takes an adapter for the metrics.
+  metrics: []
+  # spec.behavior of the HorizontalPodAutoscaler.
+  behavior: {}
+
+# Nobody can reach the pods. This is what they can reach, and with them the agents, whose
+# connections leave through the pod.
+networkPolicy:
+  enabled: true
+  # Required with it. Where botcore is, as in spec.egress[].to, and the ports of its pods.
+  botcore: []
+  botcorePorts: [8080]
+  # Where the cluster's DNS is, as in spec.egress[].to. Empty is any address, at port 53.
+  dns:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+  # Git, the registry and the model: public addresses. Private ones and the clouds' metadata
+  # address are always left out.
+  public:
+    enabled: true
+    ports: [443]
+    # More that is left out, such as 203.0.113.0/24. Put the nodes' own addresses and that of the
+    # cluster's API here if they are public. A pod doesn't start on a node whose own address
+    # is left open, and says which to add.
+    except: []
+  # More that the pods may reach, as in spec.egress. A registry in the cluster, for example.
+  extraEgress: []
+
+podAnnotations: {}
+podLabels: {}
+priorityClassName: ""

@@ -1,0 +1,40 @@
+{{- $v := .Values }}
+{{- $name := include "agentHosts.fullname" . }}
+{{- $ns := .Release.Namespace }}
+{{- $level := ternary "privileged" "baseline" (eq $v.kvm.mode "privileged") }}
+EXPERIMENTAL: these agent hosts run agents in awman's microVMs, which awman calls experimental.{{ if eq $v.kvm.mode "device-plugin" }}
+So is kvm.mode device-plugin.{{ end }}
+
+Agent hosts: {{ if $v.autoscaling.enabled }}{{ int $v.autoscaling.minReplicas }} to {{ int $v.autoscaling.maxReplicas }}{{ else }}{{ int $v.replicas }}{{ end }}. Threads at once in each: {{ int $v.slots }}. Memory limit of awman's container: {{ include "agentHosts.memory" . }}Mi.
+A pod that is told to stop has {{ include "agentHosts.gracePeriod" . }} seconds, {{ int $v.drain.timeout }} of them for running turns.
+
+The namespace needs the Pod Security level "{{ $level }}", and should hold nothing but agent hosts:
+
+  kubectl label namespace {{ $ns }} pod-security.kubernetes.io/enforce={{ $level }}
+
+To see whether they are ready, and why not:
+
+  kubectl -n {{ $ns }} get pods -l app.kubernetes.io/instance={{ $name }}
+  kubectl -n {{ $ns }} describe pod {{ $name }}-0
+  kubectl -n {{ $ns }} exec {{ $name }}-0 -c runner -- botcore-awman doctor -config /etc/botcore-awman/botcore-awman.toml
+{{- if and (eq $v.network.mode "allowlist") (not $v.network.allow) }}
+
+WARNING: network.allow is empty, so the agents can't reach anything, not even their model.
+{{- end }}
+{{- if eq $v.network.mode "public" }}
+
+WARNING: with network.mode public, an agent can reach much more than it needs. Use allowlist.
+{{- end }}
+{{- if not $v.networkPolicy.enabled }}
+
+WARNING: networkPolicy.enabled is false, so only awman's own rules keep the agents from the cluster.
+{{- end }}
+{{- if and $v.persistence.enabled (ne $v.persistence.accessMode "ReadWriteOncePod") }}
+
+WARNING: with persistence.accessMode {{ $v.persistence.accessMode }}, never delete a pod of this release by force. Two
+pods could then have one volume, which can destroy awman's data.
+{{- end }}
+{{- if not $v.persistence.enabled }}
+
+There is no volume: clones and the agents' own conversations go with the pod.
+{{- end }}

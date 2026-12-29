@@ -1,0 +1,54 @@
+# check=skip=FromPlatformFlagConstDisallowed
+# An agent host on Kubernetes: the runner botcore-awman and one release of awman, which
+# starts its agents in microVMs. The chart in deploy/chart/botcore-agent-hosts runs both
+# containers of a pod from this image, so the pair that was tested is the pair that runs.
+# `make agent-host-image` builds it with the version and the commit.
+#
+# Only for linux/amd64: awman's microVMs don't run on another Linux yet.
+
+# The awman in the image. This is the one place that names it: the Makefile reads the
+# version from these lines. The checksum is that of awman-linux-amd64 in the release's
+# SHA256SUMS. They change together.
+ARG AWMAN_VERSION=v0.15.3
+ARG AWMAN_SHA256=b02bf8dd44d32d9393a1b95aa9a9bcc56d58511ee011400ff870118b7ad48111
+
+# As in Dockerfile: the digest has a build of an old commit get the same Go again.
+FROM --platform=$BUILDPLATFORM golang:1.26.12@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3 AS build
+WORKDIR /src
+COPY proto/go.mod proto/go.sum proto/
+COPY sdk/go.mod sdk/go.sum sdk/
+COPY awman/go.mod awman/go.sum awman/
+RUN go work init ./proto ./sdk ./awman && cd awman && go mod download
+COPY . .
+ARG VERSION COMMIT AWMAN_VERSION
+RUN make agent-host-binaries VERSION="$VERSION" COMMIT="$COMMIT" AWMAN_VERSION="$AWMAN_VERSION" OUT=/out
+
+# awman needs glibc 2.35 or newer, and this has 2.39.
+FROM --platform=linux/amd64 ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+# Git is for awman, which clones and pushes. The user takes the place of the one that
+# Ubuntu brings with the same number. No program gives its caller another user's rights:
+# with kvm.mode privileged, that would be root on the node.
+RUN apt-get update \
+	&& DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates git \
+	&& rm -rf /var/lib/apt/lists/* /var/cache/apt/* /var/log/apt /var/log/dpkg.log \
+	&& userdel --remove ubuntu \
+	&& groupadd --gid 1000 agenthost \
+	&& useradd --uid 1000 --gid 1000 --create-home --shell /usr/sbin/nologin agenthost \
+	&& find / -xdev -type f -perm /6000 -exec chmod a-s {} +
+ARG AWMAN_VERSION AWMAN_SHA256
+# BuildKit refuses the download if it has another checksum.
+ADD --checksum=sha256:$AWMAN_SHA256 --chmod=0755 \
+	https://github.com/prettysmartdev/awman/releases/download/$AWMAN_VERSION/awman-linux-amd64 /usr/local/bin/awman
+COPY --from=build /out/ /usr/local/bin/
+COPY LICENSE /usr/share/doc/botcore/
+USER 1000:1000
+WORKDIR /home/agenthost
+CMD ["botcore-awman", "help"]
+ARG VERSION COMMIT
+LABEL org.opencontainers.image.title="botcore-agent-host" \
+	org.opencontainers.image.description="Runs coding agents for botcore in awman's microVMs, on Kubernetes" \
+	org.opencontainers.image.source="https://github.com/prettysmartdev/botcore" \
+	org.opencontainers.image.licenses="Apache-2.0" \
+	org.opencontainers.image.version="$VERSION" \
+	org.opencontainers.image.revision="$COMMIT" \
+	dev.prettysmart.awman.version="$AWMAN_VERSION"

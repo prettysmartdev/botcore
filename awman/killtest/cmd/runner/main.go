@@ -21,6 +21,7 @@ import (
 	"github.com/prettysmartdev/botcore/awman/internal/daemon"
 	"github.com/prettysmartdev/botcore/awman/internal/runner"
 	"github.com/prettysmartdev/botcore/awman/internal/single"
+	"github.com/prettysmartdev/botcore/awman/internal/space"
 	"github.com/prettysmartdev/botcore/awman/killtest/internal/lifeline"
 	"github.com/prettysmartdev/botcore/sdk/runtime"
 )
@@ -92,8 +93,18 @@ func serve(ctx context.Context, file string) error {
 		return fmt.Errorf("stopping what an earlier runner left behind: %w", err)
 	}
 
-	return runtime.Run(ctx, runtime.Config{
-		URL: cfg.Botcore, Token: token, Runtimes: runtimes, MaxThreads: cfg.MaxThreads, Logger: log,
+	guard := space.Guard{Path: cfg.DiskPath, Min: cfg.DiskMinFree, Logger: log}
+	return guard.Run(ctx, func(ctx context.Context) error {
+		err := runtime.Run(ctx, runtime.Config{
+			URL: cfg.Botcore, Token: token, Runtimes: runtimes, MaxThreads: cfg.MaxThreads,
+			FinishTimeout: cfg.FinishTimeout, PauseTimeout: 30 * time.Second, Logger: log,
+		})
+		leaving, done := context.WithTimeout(context.WithoutCancel(ctx), runner.ExitWait)
+		defer done()
+		if err := runner.Finish(leaving, api, o); err != nil {
+			log.Error("the runner could not stop everything before its end", "error", err)
+		}
+		return err
 	})
 }
 

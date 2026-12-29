@@ -1,0 +1,44 @@
+# squat/generic-device-plugin, set up to offer /dev/kvm as "devic.es/kvm".
+# Only for kvm.mode "device-plugin" (question 8). The plugin itself is
+# privileged, as upstream ships it; the agent host's pod then isn't.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: generic-device-plugin
+  namespace: agent-hosts-trial
+spec:
+  selector:
+    matchLabels: {app: generic-device-plugin}
+  template:
+    metadata:
+      labels: {app: generic-device-plugin}
+    spec:
+      automountServiceAccountToken: false
+      priorityClassName: system-node-critical
+      tolerations:
+        - operator: Exists
+      containers:
+        - name: generic-device-plugin
+          image: ghcr.io/squat/generic-device-plugin@sha256:80bb979734d44e73c1a1905c93c9d84a41dcfd1713b71de16650c66188ae6d55
+          args:
+            - --device
+            - |
+              name: kvm
+              groups:
+                - count: 8
+                  paths:
+                    - path: /dev/kvm
+          ports: [{containerPort: 8080, name: http}]
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 64Mi}
+          securityContext:
+            privileged: true
+          volumeMounts:
+            - {name: device-plugin, mountPath: /var/lib/kubelet/device-plugins}
+            - {name: dev, mountPath: /dev}
+      volumes:
+        - name: device-plugin
+          hostPath: {path: /var/lib/kubelet/device-plugins}
+        - name: dev
+          hostPath: {path: /dev}

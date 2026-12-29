@@ -1,0 +1,21 @@
+apiVersion: v2
+name: botcore-agent-hosts
+description: Agent hosts for botcore, which run coding agents in microVMs (experimental)
+type: application
+# A release stamps both from its tag, the same as those of the chart botcore. In the
+# repository they stand for a build that nobody has published.
+version: 0.0.0-dev
+appVersion: 0.0.0-dev
+# The oldest one where native sidecars are stable. awman runs in one.
+kubeVersion: ">=1.33.0-0"
+home: https://github.com/prettysmartdev/botcore
+sources:
+  - https://github.com/prettysmartdev/botcore
+  - https://github.com/prettysmartdev/awman
+keywords:
+  - agents
+  - microvm
+  - kvm
+annotations:
+  org.opencontainers.image.source: https://github.com/prettysmartdev/botcore
+  org.opencontainers.image.licenses: Apache-2.0

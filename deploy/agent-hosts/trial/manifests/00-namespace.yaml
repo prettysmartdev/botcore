@@ -1,0 +1,9 @@
+# The trial's own namespace. The awman container is privileged, so the
+# namespace needs the "privileged" Pod Security level.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: agent-hosts-trial
+  labels:
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/warn: privileged

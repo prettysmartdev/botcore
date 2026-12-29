@@ -54,6 +54,10 @@ type env struct {
 	machines []*machine
 	// journaled has each machine's runtime keep a journal, on a port of its own.
 	journaled bool
+	// settings go to the top of the configuration of each runner that is added, and
+	// stopTakes is how long its awman needs to stop a sandbox.
+	settings  string
+	stopTakes time.Duration
 
 	mu    sync.Mutex
 	turns []*turn
@@ -89,7 +93,7 @@ func newEnv(t *testing.T, lease time.Duration) *env {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	e := &env{t: t, ctx: ctx, dir: dir, lease: lease, ledger: newLedger(t)}
+	e := &env{t: t, ctx: ctx, dir: dir, lease: lease, ledger: newLedger(t), stopTakes: stopTakes}
 	t.Cleanup(func() {
 		cancel()
 		e.close()
@@ -176,7 +180,7 @@ func (e *env) addMachine(url string) *machine {
 	m := e.newMachine(url, "api.sock")
 	socket := filepath.Join(m.dir, "api.sock")
 	m.daemon = &proc{name: "awman", path: filepath.Join(bin, "fakeawman"), args: []string{m.dir, filepath.Join(bin, "fakeagent")},
-		log: filepath.Join(e.dir, fmt.Sprintf("awman-%d.log", n)), env: []string{"KILLTEST_LEDGER=" + e.ledger.srv.URL, "KILLTEST_STOP_TAKES=" + stopTakes.String()}}
+		log: filepath.Join(e.dir, fmt.Sprintf("awman-%d.log", n)), env: []string{"KILLTEST_LEDGER=" + e.ledger.srv.URL, "KILLTEST_STOP_TAKES=" + e.stopTakes.String()}}
 	e.start(m.daemon)
 	api, err := daemon.Dial(socket)
 	if err != nil {
@@ -199,6 +203,7 @@ func (e *env) newMachine(url, socket string) *machine {
 	}
 	text := fmt.Sprintf("botcore = %q\nawman_socket = %q\nmax_threads = 4\n[[runtime]]\nname = \"coder\"\nagent = \"claude\"\n",
 		url, filepath.Join(m.dir, socket))
+	text = e.settings + text
 	if e.journaled {
 		addr := freeAddr(e.t)
 		m.journal = "http://" + addr

@@ -172,6 +172,8 @@ jobs:
         working-directory: ts
       - run: make test
       - run: make test-failure-sqlite
+      # The chaos demo of docs/chaos-demo.md, with the stand-ins for awman and the sandbox.
+      - run: make chaos-demo MODE=standin
 
   failure:
     runs-on: ubuntu-latest
@@ -319,6 +321,48 @@ jobs:
       - run: make kind
       - run: make e2e E2E='TestInstall|TestRollingUpgrade/operator|TestTables/operator|TestRunnerScaling|TestNodeDrain'
 
+  # The agent hosts on Kubernetes with the real awman and its microVMs, in a cluster of k3s. What
+  # says nothing about microVMs is in the job after this one, and the rest runs at night.
+  agent-hosts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - *source
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: "**/go.sum"
+      # The machine has the device, but not for this user. Without it this fails here: a job that
+      # is green has run microVMs.
+      - name: Make /dev/kvm usable
+        run: |
+          if [ ! -c /dev/kvm ]; then
+            echo "::error::This machine has no /dev/kvm, so no microVM can run on it."
+            exit 1
+          fi
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle
+          ls -l /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+      - run: make e2e-agent-hosts AGENT_HOSTS=kvm E2E='TestInstall|TestKill|TestDrain$$|TestTurnTimeout|TestSandbox|TestDevicePlugin' E2E_AGENT_HOSTS_TIMEOUT=45m
+
+  # The same cluster with a stand-in for awman: what nodes, the network and upgrades do to the
+  # chart and the runner.
+  agent-hosts-standin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - *source
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: "**/go.sum"
+      - run: make e2e-agent-hosts AGENT_HOSTS=standin E2E='TestNoKVM|TestDisk|TestNetworkPolicy|TestDrainNode|TestLostNode|TestUpgrade|TestSoak' SOAK_TURNS=40 E2E_AGENT_HOSTS_TIMEOUT=45m
+
   # What a release builds, for every system, with nothing published.
   release:
     runs-on: ubuntu-latest
@@ -347,3 +391,4 @@ jobs:
       - run: make image-builder
       - run: make image-archive image-load test-image VERSION=v0.0.0-ci.1
       - run: make operator-image-archive operator-image-load test-operator-image VERSION=v0.0.0-ci.1
+      - run: make agent-host-image-archive agent-host-image-load test-agent-host-image VERSION=v0.0.0-ci.1

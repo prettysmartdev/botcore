@@ -1,0 +1,45 @@
+# awman's configuration for the trial, copied into AWMAN_HOME by the pod's
+# "prepare" init container. No credentials: the agent is a shell that runs
+# the prompt as a script.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: awman-config
+  namespace: agent-hosts-trial
+data:
+  config.json: |
+    {
+      "agents": {"default": "scripted", "auth": {"mode": "none", "refresh": {"enabled": false}}},
+      "runtime": {
+        "kind": "builtin",
+        "builtin": {
+          "stateDir": "/state/builtin",
+          "vcpus": 1,
+          "memory": "512MiB",
+          "rootDisk": "2GiB",
+          "mountQuota": "1GiB",
+          "imageSource": {"type": "registry", "registry": "registry.agent-hosts-trial.svc.cluster.local:5000"},
+          "registries": {"registry.agent-hosts-trial.svc.cluster.local:5000": {"insecure": true}},
+          "network": {"mode": "allowlist", "allow": ["example.com"], "hostPorts": [8765]}
+        }
+      },
+      "daemon": {
+        "maxConcurrentJobs": 2,
+        "features": {
+          "worker": {
+            "enabled": true,
+            "maxConcurrentJobs": 2,
+            "push": {"workDirs": {"allow": ["/state/work/trial", "/state/work/trial2"]}}
+          }
+        }
+      }
+    }
+  scripted.toml: |
+    schema = 1
+    display_name = "Scripted"
+    [run]
+    command = ["/bin/sh"]
+    non_interactive = "-s"
+    model = "unsupported"
+    [image]
+    install = ["true"]

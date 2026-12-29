@@ -1,0 +1,122 @@
+# The same agent host with kvm.mode "device-plugin" (question 8): the awman
+# container is NOT privileged and gets /dev/kvm from generic-device-plugin
+# (manifests/40-device-plugin.yaml). Everything else is as in 30-pod.yaml.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: agent-host-state
+  namespace: agent-hosts-trial
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests: {storage: 5Gi}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: agent-host
+  namespace: agent-hosts-trial
+  labels: {app: agent-host}
+spec:
+  automountServiceAccountToken: false
+  restartPolicy: Always
+  terminationGracePeriodSeconds: 30
+  securityContext:
+    runAsUser: 1000
+    runAsGroup: 1000
+    # The group that owns /dev/kvm ON THE NODE. 992 on this machine: see
+    # `stat -c %g /dev/kvm`. scripts/01-deploy.sh fills it in.
+    supplementalGroups: [KVM_GID]
+  initContainers:
+    # A new volume belongs to root and is open to everyone, and awman refuses
+    # such a directory for its state and for its socket.
+    - name: perms
+      image: botcore-agent-host-trial:dev
+      imagePullPolicy: Never
+      command: ["sh", "-c", "chown 1000:1000 /state /state/awman /state/awman/data /state/awman/data/daemon && chmod 0700 /state /state/awman/data/daemon"]
+      securityContext:
+        runAsUser: 0
+        runAsNonRoot: false
+        allowPrivilegeEscalation: false
+        capabilities: {drop: [ALL], add: [CHOWN, FOWNER, DAC_OVERRIDE]}
+      volumeMounts:
+        - {name: state, mountPath: /state}
+        - {name: sock, mountPath: /state/awman/data/daemon}
+    - name: prepare
+      image: botcore-agent-host-trial:dev
+      imagePullPolicy: Never
+      command:
+        - sh
+        - -ec
+        - |
+          mkdir -p /state/awman/agents /state/home
+          cp /config/config.json /state/awman/config.json
+          cp /config/scripted.toml /state/awman/agents/scripted.toml
+          for r in trial trial2; do
+            [ -d /state/work/$r/.git ] && continue
+            mkdir -p /state/work/$r && cd /state/work/$r && git init -q .
+            git -c user.name=trial -c user.email=trial@example.invalid commit -q --allow-empty -m init
+          done
+      env:
+        - {name: HOME, value: /state/home}
+      securityContext:
+        runAsNonRoot: true
+        allowPrivilegeEscalation: false
+        capabilities: {drop: [ALL]}
+      volumeMounts:
+        - {name: state, mountPath: /state}
+        - {name: config, mountPath: /config}
+    - name: awman
+      image: botcore-agent-host-trial:dev
+      imagePullPolicy: Never
+      restartPolicy: Always          # this makes it a native sidecar
+      # awman 0.15.3 leaves its pid file behind when it is killed. In a new
+      # container it is PID 1 again, reads "1" from the file, finds itself
+      # and refuses to start ("already running (PID 1)"), in a loop. Nothing
+      # of the old container can be alive, so the file is removed first.
+      command: ["sh", "-c", "rm -f /state/awman/data/daemon/awman.pid; exec awman daemon start"]
+      env:
+        - {name: AWMAN_HOME, value: /state/awman}
+        - {name: HOME, value: /state/home}
+      securityContext:
+        privileged: false
+        runAsNonRoot: true
+        allowPrivilegeEscalation: false
+        capabilities: {drop: [ALL]}
+        seccompProfile: {type: RuntimeDefault}
+      startupProbe:
+        exec: {command: ["test", "-S", "/state/awman/data/daemon/api.sock"]}
+        periodSeconds: 1
+        failureThreshold: 60
+      resources:
+        requests: {memory: 512Mi, cpu: 250m}
+        limits: {memory: AWMAN_MEMORY_LIMIT, devic.es/kvm: 1}
+      volumeMounts:
+        - {name: state, mountPath: /state}
+        - {name: sock, mountPath: /state/awman/data/daemon}
+  containers:
+    - name: runner
+      image: botcore-agent-host-trial:dev
+      imagePullPolicy: Never
+      command: ["python3", "/opt/trial/listeners.py"]
+      env:
+        - {name: AWMAN_SOCKET, value: /run/awman/api.sock}
+      securityContext:
+        runAsNonRoot: true
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: [ALL]}
+        seccompProfile: {type: RuntimeDefault}
+      resources:
+        requests: {memory: 32Mi, cpu: 10m}
+        limits: {memory: 128Mi}
+      volumeMounts:
+        - {name: sock, mountPath: /run/awman}
+  volumes:
+    - name: state
+      persistentVolumeClaim: {claimName: agent-host-state}
+    - name: sock
+      emptyDir: {sizeLimit: 16Mi}
+    - name: config
+      configMap: {name: awman-config}

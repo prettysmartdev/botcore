@@ -221,6 +221,13 @@ var rules = []rule{
 		shows: []string{core, "sdk/client", "sdk/bff/..."},
 	},
 
+	// The chaos demo is the kill tests as a program to watch, so it is a client
+	// outside of tests as well. Nothing that is released imports it.
+	{
+		layer: "awman chaos demo",
+		pkgs:  []string{"awman/killtest/cmd/chaosdemo"},
+		may:   []string{core, "sdk/client", "awman/internal/daemon/...", "awman/killtest/internal/script"},
+	},
 	// Its kill tests are a client too: they submit turns and read the log.
 	{
 		layer: "awman kill tests",

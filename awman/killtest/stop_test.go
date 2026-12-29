@@ -133,3 +133,86 @@ func TestCutNetwork(t *testing.T) {
 		})
 	}
 }
+
+// A runner that is told to stop leaves no agent behind when its process is gone,
+// also if awman takes longer to stop one than the runner waits for at the end of a
+// turn. What ends together with the runner, as in a pod, would otherwise be started
+// again by awman, with nobody who follows it.
+func TestRunnerStopsWhatRuns(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, lease)
+	e.stopTakes = 3 * time.Second // the runner waits for half a second at the end of a turn
+	m := e.addMachine("http://" + e.addr)
+	th, s := e.newThread(), parallel("one")
+	e.ledger.hold(nil, s.together...) // the agent never ends by itself
+	turn := e.submit(th, s)
+	e.until("the parallel calls", func() bool { return e.ledger.arrived(s.together[4]) })
+	began := time.Now()
+	m.runner.quit()
+	e.until("the runner to exit", func() bool { return !m.runner.running() })
+	if left := e.aliveOf(s.prompt); len(left) != 0 {
+		t.Errorf("the runner is gone, and an agent is alive: %+v", left)
+	}
+	if took := time.Since(began); took < e.stopTakes/2 {
+		t.Errorf("the runner was gone after %v, so it can't have waited for awman, which takes %v", took, e.stopTakes)
+	}
+	if !m.runner.said("stopping a command before the runner exits") {
+		t.Error("the turn stopped the command by itself, so this shows nothing")
+	}
+	e.start(m.runner)
+	e.wantEnd(turn, "failed", lost)
+	e.finish(th)
+}
+
+// With finish_timeout, a running turn may end by itself after the runner was told to
+// stop. The runner takes no other turn meanwhile.
+func TestRunnerLetsATurnEnd(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, lease)
+	e.settings = "finish_timeout = \"1m\"\n"
+	m := e.addMachine("http://" + e.addr)
+	th, s := e.newThread(), parallel("one")
+	release := make(chan struct{})
+	e.ledger.hold(release, s.together...)
+	turn := e.submit(th, s)
+	e.until("the parallel calls", func() bool { return e.ledger.arrived(s.together[4]) })
+	m.runner.quit()
+	next := e.submit(th, after("two"))
+	time.Sleep(2 * lease) // it goes on for longer than its lease, which the runner still renews
+	if !m.runner.running() {
+		t.Fatal("the runner didn't wait for the turn")
+	}
+	close(release)
+	e.wantEnd(turn, "done", "")
+	e.until("the runner to exit", func() bool { return !m.runner.running() })
+	if len(e.ledger.started(next.prompt)) != 0 {
+		t.Error("the runner took another turn after it was told to stop")
+	}
+	e.start(m.runner)
+	e.wantEnd(next, "done", "")
+	e.finish(th)
+}
+
+// After finish_timeout the runner stops the turn, and is gone soon after.
+func TestRunnerStopsAfterFinishTimeout(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, lease)
+	e.settings = "finish_timeout = \"2s\"\n"
+	m := e.addMachine("http://" + e.addr)
+	th, s := e.newThread(), parallel("one")
+	e.ledger.hold(nil, s.together...)
+	turn := e.submit(th, s)
+	e.until("the parallel calls", func() bool { return e.ledger.arrived(s.together[4]) })
+	began := time.Now()
+	m.runner.quit()
+	e.until("the runner to exit", func() bool { return !m.runner.running() })
+	if took := time.Since(began); took < 2*time.Second {
+		t.Errorf("the runner was gone after %v, and the turn had 2s", took)
+	}
+	if left := e.aliveOf(s.prompt); len(left) != 0 {
+		t.Errorf("the runner is gone, and an agent is alive: %+v", left)
+	}
+	e.start(m.runner)
+	e.wantEnd(turn, "failed", lost)
+	e.finish(th)
+}

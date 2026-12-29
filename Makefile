@@ -307,6 +307,7 @@ postgres-stop:
 ## Releases, the npm packages and the local run
 
 .PHONY: binary operator-binary dist image operator-image image-builder image-archive operator-image-archive image-load operator-image-load npm-packages chart-package test-release test-image test-operator-image test-localrun
+.PHONY: agent-host-binaries agent-host-image agent-host-image-archive agent-host-image-load test-agent-host-image
 
 # What a release is built with. VERSION is a tag such as v0.1.0. Without it the
 # binary says what Go knows about the build. This is the one place that names the
@@ -320,6 +321,11 @@ IMAGE           ?= ghcr.io/prettysmartdev/botcore
 IMAGE_TAG        = $(IMAGE):$(or $(VERSION:v%=%),dev)
 OPERATOR_IMAGE     ?= $(IMAGE)-operator
 OPERATOR_IMAGE_TAG  = $(OPERATOR_IMAGE):$(or $(VERSION:v%=%),dev)
+AGENT_HOST_IMAGE     ?= $(IMAGE)-agent-host
+AGENT_HOST_IMAGE_TAG  = $(AGENT_HOST_IMAGE):$(or $(VERSION:v%=%),dev)
+# The awman in the image of the agent hosts, which Dockerfile.agent-host names. Inside its build
+# that file isn't there, and the build says it instead.
+AWMAN_VERSION := $(if $(wildcard Dockerfile.agent-host),$(shell sed -n 's/^ARG AWMAN_VERSION=//p' Dockerfile.agent-host))
 
 # One binary as a release has it, static and for any system: GOOS=... GOARCH=... OUT=...
 OUT ?= $(CURDIR)/bin/botcore
@@ -330,6 +336,13 @@ binary:
 operator-binary: OUT = $(CURDIR)/bin/botcore-operator
 operator-binary:
 	@cd operator && CGO_ENABLED=0 GOOS='$(GOOS)' GOARCH='$(GOARCH)' go build -trimpath -buildvcs=false -ldflags '$(strip $(RELEASE_LDFLAGS))' -o '$(OUT)' ./cmd/botcore-operator
+
+# The programs of ours in the image of the agent hosts, in the directory OUT. awman's microVMs
+# run on no other system.
+agent-host-binaries: OUT = $(CURDIR)/bin/agent-host
+agent-host-binaries:
+	@mkdir -p '$(OUT)' && cd awman && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false \
+		-ldflags '$(strip $(RELEASE_LDFLAGS) -X main.awmanVersion=$(AWMAN_VERSION))' -o '$(OUT)/' ./cmd/botcore-awman ./cmd/kvm-check
 
 # All of them, as archives with checksums.txt in dist/release.
 dist:
@@ -347,6 +360,11 @@ image:
 # The image of the operator.
 operator-image:
 	docker buildx build --load --file Dockerfile.operator --tag '$(OPERATOR_IMAGE_TAG)' --build-arg 'VERSION=$(VERSION)' --build-arg 'COMMIT=$(COMMIT)' .
+
+# The image of the agent hosts, which there is for one processor only.
+agent-host-image:
+	docker buildx build --load --platform linux/amd64 --file Dockerfile.agent-host --tag '$(AGENT_HOST_IMAGE_TAG)' \
+		--build-arg 'VERSION=$(VERSION)' --build-arg 'COMMIT=$(COMMIT)' .
 
 # What a release pushes: the image for both processors in one file. That needs a
 # builder of its own, which image-builder makes and selects. image-load takes
@@ -371,6 +389,14 @@ operator-image-load:
 	@rm -f dist/operator-image-here.tar
 	skopeo copy oci-archive:dist/operator-image.tar 'docker-archive:dist/operator-image-here.tar:$(OPERATOR_IMAGE_TAG)'
 	docker load --input dist/operator-image-here.tar
+agent-host-image-archive:
+	@mkdir -p dist
+	docker buildx build --platform linux/amd64 --provenance=false --output type=oci,dest=dist/agent-host-image.tar \
+		--file Dockerfile.agent-host --build-arg 'VERSION=$(VERSION)' --build-arg 'COMMIT=$(COMMIT)' .
+agent-host-image-load:
+	@rm -f dist/agent-host-image-here.tar
+	skopeo copy --override-arch amd64 oci-archive:dist/agent-host-image.tar 'docker-archive:dist/agent-host-image-here.tar:$(AGENT_HOST_IMAGE_TAG)'
+	docker load --input dist/agent-host-image-here.tar
 
 # What a release publishes on npm, as .tgz files in dist/npm: the SDK, and
 # @botcore/cli with the checksums that `make dist` made.
@@ -378,7 +404,7 @@ npm-packages: $(NPM_INSTALLED)
 	cd ts && npm run --silent build
 	node tools/release/npm.mjs '$(VERSION)' dist/release/checksums.txt dist/npm
 
-# The Helm chart that a release publishes, in dist/chart, and whether Helm can use it.
+# The Helm charts that a release publishes, in dist/chart, and whether Helm can use them.
 chart-package: export GOWORK = off
 chart-package:
 	node tools/release/chart.mjs '$(VERSION)' '$(COMMIT)' dist/chart
@@ -386,6 +412,8 @@ chart-package:
 		go tool helm.sh/helm/v4/cmd/helm template botcore '../../dist/chart/botcore-$(VERSION:v%=%).tgz' --kube-version 1.30.0 \
 			-f ../../deploy/chart/botcore/ci/$$values.yaml | grep 'image: "ghcr.io/prettysmartdev/botcore:$(VERSION:v%=%)"' || exit 1; \
 	done
+	@cd tools/chart && go tool helm.sh/helm/v4/cmd/helm template hosts '../../dist/chart/botcore-agent-hosts-$(VERSION:v%=%).tgz' --kube-version 1.33.0 \
+		-f ../../deploy/chart/botcore-agent-hosts/ci/plain.yaml | grep 'image: "ghcr.io/prettysmartdev/botcore-agent-host:$(VERSION:v%=%)"'
 
 # The launcher of @botcore/cli and the scripts of a release.
 test-release:
@@ -399,6 +427,21 @@ test-image:
 # What it does in a cluster is tried by e2e.
 test-operator-image:
 	node tools/release/tryoperator.mjs '$(OPERATOR_IMAGE_TAG)' $(if $(VERSION),'$(VERSION)' '$(COMMIT)')
+
+# Whether the image of the agent hosts has what the chart needs of it. No microVM is started.
+test-agent-host-image:
+	deploy/agent-hosts/try-image.sh '$(AGENT_HOST_IMAGE_TAG)' '$(AWMAN_VERSION)' '$(VERSION)' '$(COMMIT)'
+
+# Whether awman's own release workflow built the binary that Dockerfile.agent-host names. It
+# downloads the binary, compares the checksum, and asks GitHub, for which gh needs a token.
+.PHONY: verify-awman
+verify-awman:
+	@mkdir -p dist/awman
+	curl --fail --silent --show-error --location --proto '=https' --retry 5 --output dist/awman/awman-linux-amd64 \
+		'https://github.com/prettysmartdev/awman/releases/download/$(AWMAN_VERSION)/awman-linux-amd64'
+	echo "$$(node tools/release/awman.mjs sha256)  dist/awman/awman-linux-amd64" | sha256sum --check
+	gh attestation verify dist/awman/awman-linux-amd64 --repo prettysmartdev/awman \
+		--signer-workflow prettysmartdev/awman/.github/workflows/release.yml
 
 # Everything together in a cluster that kind makes: the chart, the operator, runners and turns, and
 # what happens to an installation. See e2e/doc.go. It needs Docker, kind, kubectl and helm, whose
@@ -435,6 +478,40 @@ e2e-images: $(NPM_INSTALLED)
 	echo 'FROM $(POSTGRES_IMAGE)' | docker build --tag botcore-postgres-e2e:v1 -
 e2e-run:
 	cd e2e && BOTCORE_TEST_KIND=1 KIND='$(KIND)' go test -count=1 -v -timeout $(E2E_TIMEOUT) -run '$(E2E)' .
+
+# The suite for the agent hosts on Kubernetes: a cluster of k3s in containers, botcore's chart
+# and that of the agent hosts, and what happens to their pods and nodes. See
+# e2e/agenthosts/doc.go. It needs Docker, and Helm, for which it takes that of tools/chart
+# without HELM. AGENT_HOSTS chooses what the hosts run: "kvm" is awman with microVMs, which
+# needs a /dev/kvm, and "standin" plays awman anywhere. Without it the machine decides. E2E and
+# KEEP=1 are as above, and SOAK_TURNS is how many turns TestSoak submits.
+.PHONY: e2e-agent-hosts e2e-agent-hosts-images e2e-agent-hosts-run
+AGENT_HOSTS             ?=
+SOAK_TURNS              ?= 40
+E2E_AGENT_HOSTS_TIMEOUT ?= 90m
+E2E_HOSTS                = bin/e2e-hosts
+E2E_REGISTRY_IMAGE       = registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+e2e-agent-hosts: e2e-agent-hosts-images e2e-agent-hosts-run
+e2e-agent-hosts-images:
+	$(MAKE) image VERSION=v0.0.0-e2e.1 IMAGE_TAG=botcore-e2e:v1
+	$(MAKE) image VERSION=v0.0.0-e2e.2 IMAGE_TAG=botcore-e2e:v2
+	$(MAKE) agent-host-image VERSION=v0.0.0-e2e.1 AGENT_HOST_IMAGE_TAG=botcore-agent-host-e2e:real
+	@rm -rf $(E2E_HOSTS) && mkdir -p $(E2E_HOSTS)
+	cd e2e && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o ../$(E2E_HOSTS)/hostkit ./cmd/hostkit
+	cd awman && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o ../$(E2E_HOSTS)/ ./killtest/cmd/fakeawman ./killtest/cmd/fakeagent
+	cp e2e/agenthosts/guest/scripted $(E2E_HOSTS)/
+	@# The image of a release with one program more, which asks awman and tries addresses.
+	printf 'FROM botcore-agent-host-e2e:real\nCOPY hostkit /usr/local/bin/\n' | docker build --platform linux/amd64 --tag botcore-agent-host-e2e:kvm --file - $(E2E_HOSTS)
+	@# That one with the stand-in in place of awman and of the check for KVM.
+	printf 'FROM botcore-agent-host-e2e:kvm\nCOPY hostkit /usr/local/bin/awman\nCOPY fakeawman fakeagent /usr/local/bin/\nCOPY --chmod=755 yes /usr/local/bin/kvm-check\nENV KILLTEST_LEDGER=http://control.e2e-kit.svc.cluster.local:9000 KILLTEST_STOP_TAKES=150ms\n' > $(E2E_HOSTS)/standin
+	printf '#!/bin/sh\nexit 0\n' > $(E2E_HOSTS)/yes
+	docker build --platform linux/amd64 --tag botcore-agent-host-e2e:standin --file $(E2E_HOSTS)/standin $(E2E_HOSTS)
+	docker build --platform linux/amd64 --tag botcore-guest-e2e:v1 --file e2e/agenthosts/guest/Dockerfile $(E2E_HOSTS)
+	echo 'FROM $(POSTGRES_IMAGE)' | docker build --tag botcore-postgres-e2e:v1 -
+	docker pull --quiet --platform linux/amd64 $(E2E_REGISTRY_IMAGE)
+	docker tag $(E2E_REGISTRY_IMAGE) botcore-registry-e2e:v1
+e2e-agent-hosts-run:
+	cd e2e && BOTCORE_TEST_AGENT_HOSTS=1 AGENT_HOSTS='$(AGENT_HOSTS)' SOAK_TURNS='$(SOAK_TURNS)' go test -count=1 -v -timeout $(E2E_AGENT_HOSTS_TIMEOUT) -run '$(E2E)' ./agenthosts
 kind: $(PINNED_KIND)
 $(PINNED_KIND):
 	@sum='$(KIND_SHA256_$(ENVTEST_PLATFORM))'; \
@@ -443,6 +520,69 @@ $(PINNED_KIND):
 	curl --fail --silent --show-error --location --proto '=https' --retry 5 --output '$@.new' \
 		"https://github.com/kubernetes-sigs/kind/releases/download/$(KIND_VERSION)/kind-$(subst _,-,$(ENVTEST_PLATFORM))" && \
 	echo "$$sum  $@.new" | shasum -a 256 -c - && chmod +x '$@.new' && mv '$@.new' '$@'
+
+# The chaos demo: one job with a list of outside actions, while the sandbox, the runner, awman
+# and botcore are killed one after the other, beside a plain retry loop that dies at the same
+# points. It ends with an error if an action of the job arrived twice, a turn ended twice or a
+# sandbox is left. docs/chaos-demo.md says what it shows.
+#
+# On one machine, MODE is standin or kvm: kvm is the awman that Dockerfile.agent-host names, with
+# real microVMs, and needs Linux on x86-64, a /dev/kvm and Docker; standin plays awman and the
+# sandbox anywhere. Without MODE the machine decides.
+#
+# In a cluster, KUBE_CONTEXT names it, NAMESPACE is one that doesn't exist yet, which the demo
+# makes and removes, and KVM_GID is the group of /dev/kvm on the nodes. The nodes have to get the
+# two images of `make chaos-demo-images` under the names CHAOS_DEMO_BOTCORE_IMAGE and
+# CHAOS_DEMO_HOST_IMAGE. It needs kubectl, Helm and Docker.
+#
+# CHAOS_DEMO_ARGS are more flags of awman/killtest/cmd/chaosdemo.
+.PHONY: chaos-demo chaos-demo-programs chaos-demo-awman chaos-demo-guest chaos-demo-images
+CHAOS_DEMO        = bin/chaos-demo
+MODE             ?=
+KUBE_CONTEXT     ?=
+NAMESPACE        ?= chaos-demo
+KVM_GID          ?=
+HELM             ?= helm
+KUBECTL          ?= kubectl
+CHAOS_DEMO_ARGS  ?=
+CHAOS_DEMO_GUEST         ?= botcore-chaos-demo-guest:latest
+CHAOS_DEMO_BOTCORE_IMAGE ?= botcore-chaos-demo:dev
+CHAOS_DEMO_HOST_IMAGE    ?= botcore-chaos-demo-host:dev
+AWMAN_SHA256     := $(if $(wildcard Dockerfile.agent-host),$(shell sed -n 's/^ARG AWMAN_SHA256=//p' Dockerfile.agent-host))
+CHAOS_DEMO_HAS_KVM := $(shell [ "$$(uname -sm)" = "Linux x86_64" ] && [ -r /dev/kvm ] && [ -w /dev/kvm ] && command -v docker >/dev/null && echo yes)
+CHAOS_DEMO_REAL     = $(if $(KUBE_CONTEXT),,$(if $(filter standin,$(MODE)),,$(if $(MODE),yes,$(CHAOS_DEMO_HAS_KVM))))
+CHAOS_DEMO_WHERE    = $(if $(KUBE_CONTEXT),-context '$(KUBE_CONTEXT)' -namespace '$(NAMESPACE)' -kvm-gid '$(or $(KVM_GID),0)' -helm '$(HELM)' -kubectl '$(KUBECTL)' \
+	-botcore-image '$(CHAOS_DEMO_BOTCORE_IMAGE)' -host-image '$(CHAOS_DEMO_HOST_IMAGE)',$(if $(MODE),-mode $(MODE)))
+chaos-demo: chaos-demo-programs $(if $(CHAOS_DEMO_REAL),chaos-demo-awman chaos-demo-guest) $(if $(KUBE_CONTEXT),chaos-demo-guest)
+	$(CHAOS_DEMO)/chaosdemo -bin $(CHAOS_DEMO) -guest '$(CHAOS_DEMO_GUEST)' $(CHAOS_DEMO_WHERE) $(CHAOS_DEMO_ARGS)
+chaos-demo-programs:
+	@mkdir -p $(CHAOS_DEMO)
+	cd server && go build -o ../$(CHAOS_DEMO)/botcore ./cmd/botcore
+	cd awman && go build -o ../$(CHAOS_DEMO)/ ./killtest/cmd/chaosdemo ./killtest/cmd/runner ./killtest/cmd/fakeawman ./killtest/cmd/fakeagent ./cmd/botcore-awman
+# awman from its release, with the checksum that the image of the agent hosts has.
+chaos-demo-awman:
+	@mkdir -p $(CHAOS_DEMO)
+	@if ! echo '$(AWMAN_SHA256)  $(CHAOS_DEMO)/awman' | shasum -a 256 -c - >/dev/null 2>&1; then \
+		curl --fail --silent --show-error --location --proto '=https' --retry 5 --output $(CHAOS_DEMO)/awman.new \
+			'https://github.com/prettysmartdev/awman/releases/download/$(AWMAN_VERSION)/awman-linux-amd64' && \
+		echo '$(AWMAN_SHA256)  $(CHAOS_DEMO)/awman.new' | shasum -a 256 -c - && \
+		chmod +x $(CHAOS_DEMO)/awman.new && mv $(CHAOS_DEMO)/awman.new $(CHAOS_DEMO)/awman; \
+	fi
+# The image of the guests of e2e/agenthosts, whose agent is a shell script.
+chaos-demo-guest:
+	@mkdir -p $(CHAOS_DEMO)/guest
+	cd e2e && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o ../$(CHAOS_DEMO)/guest/hostkit ./cmd/hostkit
+	cp e2e/agenthosts/guest/scripted $(CHAOS_DEMO)/guest/
+	docker build --quiet --platform linux/amd64 --tag '$(CHAOS_DEMO_GUEST)' --file e2e/agenthosts/guest/Dockerfile $(CHAOS_DEMO)/guest
+# The images for a cluster: botcore, and the agent hosts with the demo's program beside the
+# runner. Nothing is pushed: the nodes get them by `k3s ctr images import`, or from a registry
+# of yours under other names.
+chaos-demo-images: chaos-demo-guest
+	$(MAKE) image VERSION=v0.0.0-chaos-demo IMAGE_TAG='$(CHAOS_DEMO_BOTCORE_IMAGE)'
+	$(MAKE) agent-host-image VERSION=v0.0.0-chaos-demo AGENT_HOST_IMAGE_TAG=botcore-chaos-demo-host-base:dev
+	@mkdir -p $(CHAOS_DEMO)/image
+	cd awman && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o ../$(CHAOS_DEMO)/image/chaosdemo ./killtest/cmd/chaosdemo
+	printf 'FROM botcore-chaos-demo-host-base:dev\nCOPY chaosdemo /usr/local/bin/\n' | docker build --quiet --platform linux/amd64 --tag '$(CHAOS_DEMO_HOST_IMAGE)' --file - $(CHAOS_DEMO)/image
 
 # From an empty directory to a first reply, as a developer has it, with what this
 # copy builds in place of what a release publishes.

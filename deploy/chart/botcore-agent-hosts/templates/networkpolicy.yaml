@@ -1,0 +1,62 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $p := .Values.networkPolicy }}
+# Of the whole pod, and so of the agents: awman makes their connections for them.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "agentHosts.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agentHosts.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "agentHosts.selector" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  # Nobody. The runner has no port for metrics yet.
+  ingress: []
+  egress:
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+      {{- with $p.dns }}
+      to:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    - ports:
+        {{- range $p.botcorePorts }}
+        - port: {{ int . }}
+          protocol: TCP
+        {{- end }}
+      to:
+        {{- toYaml $p.botcore | nindent 8 }}
+    {{- if $p.public.enabled }}
+    # Public addresses: Git, the registry, the model.
+    - ports:
+        {{- range $p.public.ports }}
+        - port: {{ int . }}
+          protocol: TCP
+        {{- end }}
+      to:
+        {{- $closed := include "agentHosts.closed" . | fromJson }}
+        # Without the private and reserved ones, among them the clouds' metadata address, and
+        # without networkPolicy.public.except.
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              {{- range $closed.v4 }}
+              - {{ . }}
+              {{- end }}
+        - ipBlock:
+            cidr: ::/0
+            except:
+              {{- range $closed.v6 }}
+              - {{ . }}
+              {{- end }}
+    {{- end }}
+    {{- with $p.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}

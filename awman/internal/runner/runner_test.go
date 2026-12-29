@@ -127,6 +127,7 @@ type process struct {
 	command    func(ctx context.Context, id string, next func() (daemon.Command, error)) (daemon.Command, error)
 	unfinished func(next func() ([]daemon.Command, error)) ([]daemon.Command, error)
 	events     func(daemon.Event)                     // sees each one before the runner does
+	stream     func()                                 // runs before a request for the events reaches awman
 	again      func(daemon.Event) bool                // makes one of a second attempt
 	release    func(ctx context.Context, keep string) // runs before a release reaches awman
 	take       func()                                 // runs before a request for a snapshot reaches awman
@@ -226,6 +227,9 @@ func (p *process) Events(ctx context.Context, id, after string) iter.Seq2[daemon
 		if err := p.over(ctx); err != nil {
 			yield(daemon.Event{}, err)
 			return
+		}
+		if p.stream != nil {
+			p.stream()
 		}
 		for ev, err := range p.API.Events(ctx, id, after) {
 			if dead := p.over(ctx); dead != nil {

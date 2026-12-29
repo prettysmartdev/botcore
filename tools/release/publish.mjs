@@ -8,8 +8,12 @@
 //        node publish.mjs image <OCI archive>    the image
 //        node publish.mjs operator-image <OCI archive>    the image of the Kubernetes operator
 //        node publish.mjs chart <directory>      the Helm chart
+//        node publish.mjs agent-host-image <OCI archive>    the image of the agent hosts
+//        node publish.mjs agent-hosts-chart <directory>     the Helm chart of the agent hosts
 //        node publish.mjs npm <directory>        the npm packages
 //        node publish.mjs digest <path>          prints what DIGEST has to be for these files
+//
+// The two for the agent hosts refuse as long as their awman is too old, see awman.mjs.
 //
 // The steps with files take DIGEST from the environment too, which the job that made the files hands
 // over beside them. Every job of a run can replace the files that another one left for the next.
@@ -26,6 +30,7 @@ import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 
 import { archives, unpack } from "../../npm/cli/lib/binary.js";
+import { here, tooOld } from "./awman.mjs";
 import { complete, parseSums, publishable } from "./npm.mjs";
 import { isLatest, versionOf } from "./tag.mjs";
 
@@ -38,8 +43,8 @@ function start(command, ...args) {
 
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
-/** The steps for one version. `run` and `wait` stand for start and sleep in tests. */
-export function publisher({ version, commit, repository, token, run = start, wait = sleep, say = console.log }) {
+/** The steps for one version. `run`, `wait` and `awman` stand for start, sleep and the pinned version in tests. */
+export function publisher({ version, commit, repository, token, run = start, wait = sleep, say = console.log, awman = here().version }) {
   const number = versionOf(version);
   const must = (...command) => {
     const { ok, stdout, stderr } = run(...command);
@@ -148,6 +153,30 @@ export function publisher({ version, commit, repository, token, run = start, wai
     }
   };
 
+  /** Pushes a chart under this version, unless it is there. */
+  const pushChart = (chart, dir) => {
+    checkReleased("chart");
+    const charts = `ghcr.io/${repository.toLowerCase().split("/")[0]}/charts`;
+    const there = run("skopeo", "inspect", "--raw", `docker://${charts}/${chart}:${number}`);
+    if (there.ok) {
+      const revision = JSON.parse(there.stdout).annotations?.["org.opencontainers.image.revision"];
+      if (revision !== commit) throw new Error(`the chart ${chart} ${number} is there already, from the commit ${revision}`);
+      say(`The chart ${chart} ${number} is there already.`);
+    } else if (missing(there.stderr)) {
+      must("helm", "push", join(dir, `${chart}-${number}.tgz`), `oci://${charts}`);
+      say(`The chart ${chart} ${number} is public.`);
+    } else {
+      throw new Error(`can't ask for the chart ${chart} ${number}: ${there.stderr.trim()}`);
+    }
+    // Helm takes the highest version by itself, so there is no `latest`.
+  };
+
+  /** Fails for the agent hosts while their awman is too old. The workflow leaves these steps out then. */
+  const checkAwman = () => {
+    const why = tooOld(awman);
+    if (why) throw new Error(why);
+  };
+
   return {
     before() {
       const found = ["sdk", "cli"].map((name) => {
@@ -203,21 +232,18 @@ export function publisher({ version, commit, repository, token, run = start, wai
       push(`docker://ghcr.io/${repository.toLowerCase()}-operator`, archive);
     },
 
+    "agent-host-image"(archive) {
+      checkAwman();
+      push(`docker://ghcr.io/${repository.toLowerCase()}-agent-host`, archive);
+    },
+
     chart(dir) {
-      checkReleased("chart");
-      const charts = `ghcr.io/${repository.toLowerCase().split("/")[0]}/charts`;
-      const there = run("skopeo", "inspect", "--raw", `docker://${charts}/botcore:${number}`);
-      if (there.ok) {
-        const revision = JSON.parse(there.stdout).annotations?.["org.opencontainers.image.revision"];
-        if (revision !== commit) throw new Error(`the chart ${number} is there already, from the commit ${revision}`);
-        say(`The chart ${number} is there already.`);
-      } else if (missing(there.stderr)) {
-        must("helm", "push", join(dir, `botcore-${number}.tgz`), `oci://${charts}`);
-        say(`The chart ${number} is public.`);
-      } else {
-        throw new Error(`can't ask for the chart ${number}: ${there.stderr.trim()}`);
-      }
-      // Helm takes the highest version by itself, so there is no `latest`.
+      pushChart("botcore", dir);
+    },
+
+    "agent-hosts-chart"(dir) {
+      checkAwman();
+      pushChart("botcore-agent-hosts", dir);
     },
 
     npm(dir) {
@@ -301,7 +327,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       console.log(digestOf(from));
       process.exit();
     }
-    if (!["before", "github", "image", "operator-image", "chart", "npm"].includes(step)) throw new Error(`there is no step ${step}`);
+    if (!["before", "github", "image", "operator-image", "chart", "agent-host-image", "agent-hosts-chart", "npm"].includes(step)) throw new Error(`there is no step ${step}`);
     if (!/^[0-9a-f]{40}$/.test(commit ?? "") || !repository) throw new Error("it needs COMMIT and GITHUB_REPOSITORY");
     if (step !== "before") checkDigest(from, digest);
     publisher({ version, commit, repository, token })[step](from);
