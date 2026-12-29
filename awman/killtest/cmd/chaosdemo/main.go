@@ -18,7 +18,7 @@
 // Usage:
 //
 //	chaosdemo [-mode standin|kvm] [-bin DIR] [-kill-awman auto|yes|no] [-kill-machine]
-//	chaosdemo -context NAME -namespace NAME [-kill-node NODE]
+//	chaosdemo -context NAME -namespace NAME -botcore-image IMAGE -host-image IMAGE -kvm-gid NUMBER [-kill-node NODE]
 //
 // The ledger and the retry loop are this program, too: chaosdemo ledger and
 // chaosdemo retry.
@@ -26,14 +26,17 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"runtime"
 	"syscall"
+	"time"
 )
 
 func main() { os.Exit(exitCode(os.Args[1:], options{})) }
@@ -57,6 +60,17 @@ func command(args []string, out io.Writer, o options) error {
 			return retryLoop(args[1:])
 		case "git":
 			return serveGit(args[1:])
+		case "forward":
+			return forward(args[1:])
+		case "probe":
+			if len(args) != 2 {
+				return errors.New("probe takes one address")
+			}
+			conn, err := net.DialTimeout("tcp", args[1], 3*time.Second)
+			if err == nil {
+				conn.Close()
+			}
+			return err
 		}
 	}
 	flags := flag.NewFlagSet("chaosdemo", flag.ContinueOnError)
@@ -65,6 +79,19 @@ func command(args []string, out io.Writer, o options) error {
 	killAwman := flags.String("kill-awman", "auto", "auto, yes or no: whether awman is killed. auto does it where that shows something")
 	awmanPath := flags.String("awman", "", "the awman to run with -mode kvm; by default the one named awman in -bin")
 	guest := flags.String("guest", "botcore-chaos-demo-guest:latest", "the image of the guests in Docker, for -mode kvm")
+	var co clusterOptions
+	flags.StringVar(&co.context, "context", "", "a kube context: the demo then runs in that cluster, in -namespace")
+	flags.StringVar(&co.namespace, "namespace", "", "the namespace for the demo in a cluster, which it makes and removes. It touches no other")
+	flags.StringVar(&co.kubectl, "kubectl", "kubectl", "the kubectl to use")
+	flags.StringVar(&co.helm, "helm", "helm", "the helm to use")
+	flags.StringVar(&co.charts, "charts", "deploy/chart", "the directory with the charts botcore and botcore-agent-hosts")
+	flags.StringVar(&co.botcoreImage, "botcore-image", "", "botcore's image, as the cluster's nodes get it")
+	flags.StringVar(&co.hostImage, "host-image", "", "the image of the agent hosts with this program in it, as the cluster's nodes get it")
+	flags.StringVar(&co.registryImage, "registry-image", "registry:2", "the image of the registry that holds the guests' image in the namespace")
+	flags.IntVar(&co.kvmGID, "kvm-gid", 0, "the number of the group that owns /dev/kvm on the cluster's nodes")
+	flags.BoolVar(&co.keep, "keep", false, "leave the namespace in the cluster at the end")
+	flags.StringVar(&co.node, "kill-node", "", "in a cluster: this node, which has to be that of the agent host, is started again without a warning, as the last kill. "+
+		"Everything on it dies, also what is not the demo's")
 	killMachine := flags.Bool("kill-machine", false, "also kill everything at once at the end, as a machine does that loses its power")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -87,7 +114,17 @@ func command(args []string, out io.Writer, o options) error {
 		return err
 	}
 	o.out, o.killAwman, o.machine, o.self = out, *killAwman, *killMachine, self
-	w, err := choose(*mode, *bin, self, *awmanPath, *guest)
+	var w world
+	if co.context != "" || co.namespace != "" {
+		if *mode != "" || *killMachine {
+			return errors.New("-mode and -kill-machine are for one machine, and -context names a cluster: there the last kill is -kill-node")
+		}
+		co.guest = *guest
+		o.machine = co.node != ""
+		w, err = newCluster(co)
+	} else {
+		w, err = choose(*mode, *bin, self, *awmanPath, *guest)
+	}
 	if err != nil {
 		return err
 	}

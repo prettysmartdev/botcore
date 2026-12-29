@@ -524,37 +524,65 @@ $(PINNED_KIND):
 # The chaos demo: one job with a list of outside actions, while the sandbox, the runner, awman
 # and botcore are killed one after the other, beside a plain retry loop that dies at the same
 # points. It ends with an error if an action of the job arrived twice, a turn ended twice or a
-# sandbox is left. docs/chaos-demo.md says what it shows. MODE is standin or kvm: kvm is the
-# awman that Dockerfile.agent-host names, with real microVMs, and needs Linux on x86-64, a
-# /dev/kvm and Docker; standin plays awman and the sandbox anywhere. Without MODE the machine
-# decides. CHAOS_DEMO_ARGS are more flags of awman/killtest/cmd/chaosdemo.
-.PHONY: chaos-demo chaos-demo-programs chaos-demo-kvm
+# sandbox is left. docs/chaos-demo.md says what it shows.
+#
+# On one machine, MODE is standin or kvm: kvm is the awman that Dockerfile.agent-host names, with
+# real microVMs, and needs Linux on x86-64, a /dev/kvm and Docker; standin plays awman and the
+# sandbox anywhere. Without MODE the machine decides.
+#
+# In a cluster, KUBE_CONTEXT names it, NAMESPACE is one that doesn't exist yet, which the demo
+# makes and removes, and KVM_GID is the group of /dev/kvm on the nodes. The nodes have to get the
+# two images of `make chaos-demo-images` under the names CHAOS_DEMO_BOTCORE_IMAGE and
+# CHAOS_DEMO_HOST_IMAGE. It needs kubectl, Helm and Docker.
+#
+# CHAOS_DEMO_ARGS are more flags of awman/killtest/cmd/chaosdemo.
+.PHONY: chaos-demo chaos-demo-programs chaos-demo-awman chaos-demo-guest chaos-demo-images
 CHAOS_DEMO        = bin/chaos-demo
 MODE             ?=
+KUBE_CONTEXT     ?=
+NAMESPACE        ?= chaos-demo
+KVM_GID          ?=
+HELM             ?= helm
+KUBECTL          ?= kubectl
 CHAOS_DEMO_ARGS  ?=
-CHAOS_DEMO_GUEST ?= botcore-chaos-demo-guest:latest
+CHAOS_DEMO_GUEST         ?= botcore-chaos-demo-guest:latest
+CHAOS_DEMO_BOTCORE_IMAGE ?= botcore-chaos-demo:dev
+CHAOS_DEMO_HOST_IMAGE    ?= botcore-chaos-demo-host:dev
 AWMAN_SHA256     := $(if $(wildcard Dockerfile.agent-host),$(shell sed -n 's/^ARG AWMAN_SHA256=//p' Dockerfile.agent-host))
 CHAOS_DEMO_HAS_KVM := $(shell [ "$$(uname -sm)" = "Linux x86_64" ] && [ -r /dev/kvm ] && [ -w /dev/kvm ] && echo yes)
-CHAOS_DEMO_REAL     = $(if $(filter standin,$(MODE)),,$(if $(MODE),yes,$(CHAOS_DEMO_HAS_KVM)))
-chaos-demo: chaos-demo-programs $(if $(CHAOS_DEMO_REAL),chaos-demo-kvm)
-	$(CHAOS_DEMO)/chaosdemo -bin $(CHAOS_DEMO) -guest '$(CHAOS_DEMO_GUEST)' $(if $(MODE),-mode $(MODE)) $(CHAOS_DEMO_ARGS)
+CHAOS_DEMO_REAL     = $(if $(KUBE_CONTEXT),,$(if $(filter standin,$(MODE)),,$(if $(MODE),yes,$(CHAOS_DEMO_HAS_KVM))))
+CHAOS_DEMO_WHERE    = $(if $(KUBE_CONTEXT),-context '$(KUBE_CONTEXT)' -namespace '$(NAMESPACE)' -kvm-gid '$(or $(KVM_GID),0)' -helm '$(HELM)' -kubectl '$(KUBECTL)' \
+	-botcore-image '$(CHAOS_DEMO_BOTCORE_IMAGE)' -host-image '$(CHAOS_DEMO_HOST_IMAGE)',$(if $(MODE),-mode $(MODE)))
+chaos-demo: chaos-demo-programs $(if $(CHAOS_DEMO_REAL),chaos-demo-awman chaos-demo-guest) $(if $(KUBE_CONTEXT),chaos-demo-guest)
+	$(CHAOS_DEMO)/chaosdemo -bin $(CHAOS_DEMO) -guest '$(CHAOS_DEMO_GUEST)' $(CHAOS_DEMO_WHERE) $(CHAOS_DEMO_ARGS)
 chaos-demo-programs:
 	@mkdir -p $(CHAOS_DEMO)
 	cd server && go build -o ../$(CHAOS_DEMO)/botcore ./cmd/botcore
 	cd awman && go build -o ../$(CHAOS_DEMO)/ ./killtest/cmd/chaosdemo ./killtest/cmd/runner ./killtest/cmd/fakeawman ./killtest/cmd/fakeagent ./cmd/botcore-awman
-# awman from its release, with the checksum that the image of the agent hosts has, and the image
-# of the guests of e2e/agenthosts, whose agent is a shell script.
-chaos-demo-kvm:
-	@mkdir -p $(CHAOS_DEMO)/guest
+# awman from its release, with the checksum that the image of the agent hosts has.
+chaos-demo-awman:
+	@mkdir -p $(CHAOS_DEMO)
 	@if ! echo '$(AWMAN_SHA256)  $(CHAOS_DEMO)/awman' | shasum -a 256 -c - >/dev/null 2>&1; then \
 		curl --fail --silent --show-error --location --proto '=https' --retry 5 --output $(CHAOS_DEMO)/awman.new \
 			'https://github.com/prettysmartdev/awman/releases/download/$(AWMAN_VERSION)/awman-linux-amd64' && \
 		echo '$(AWMAN_SHA256)  $(CHAOS_DEMO)/awman.new' | shasum -a 256 -c - && \
 		chmod +x $(CHAOS_DEMO)/awman.new && mv $(CHAOS_DEMO)/awman.new $(CHAOS_DEMO)/awman; \
 	fi
+# The image of the guests of e2e/agenthosts, whose agent is a shell script.
+chaos-demo-guest:
+	@mkdir -p $(CHAOS_DEMO)/guest
 	cd e2e && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o ../$(CHAOS_DEMO)/guest/hostkit ./cmd/hostkit
 	cp e2e/agenthosts/guest/scripted $(CHAOS_DEMO)/guest/
 	docker build --quiet --platform linux/amd64 --tag '$(CHAOS_DEMO_GUEST)' --file e2e/agenthosts/guest/Dockerfile $(CHAOS_DEMO)/guest
+# The images for a cluster: botcore, and the agent hosts with the demo's program beside the
+# runner. Nothing is pushed: the nodes get them by `k3s ctr images import`, or from a registry
+# of yours under other names.
+chaos-demo-images: chaos-demo-guest
+	$(MAKE) image VERSION=v0.0.0-chaos-demo IMAGE_TAG='$(CHAOS_DEMO_BOTCORE_IMAGE)'
+	$(MAKE) agent-host-image VERSION=v0.0.0-chaos-demo AGENT_HOST_IMAGE_TAG=botcore-chaos-demo-host-base:dev
+	@mkdir -p $(CHAOS_DEMO)/image
+	cd awman && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o ../$(CHAOS_DEMO)/image/chaosdemo ./killtest/cmd/chaosdemo
+	printf 'FROM botcore-chaos-demo-host-base:dev\nCOPY chaosdemo /usr/local/bin/\n' | docker build --quiet --platform linux/amd64 --tag '$(CHAOS_DEMO_HOST_IMAGE)' --file - $(CHAOS_DEMO)/image
 
 # From an empty directory to a first reply, as a developer has it, with what this
 # copy builds in place of what a release publishes.

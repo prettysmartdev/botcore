@@ -25,24 +25,6 @@ import (
 // does not run again by itself: awman #208, restart recovery and leases.
 const leases = "session_leases"
 
-// scripted is the agent of the guests: guest/scripted of e2e/agenthosts, which
-// runs its prompt as a shell script and reports as Claude Code does. The image
-// of the guests has the program.
-const scripted = `schema = 1
-display_name = "Scripted"
-
-[run]
-command = ["scripted"]
-non_interactive = "-p"
-output_format = "claude_stream_json"
-
-[automation]
-adapter = "claude"
-
-[image]
-install = ["true"]
-`
-
 // kvm is the world of a machine with KVM: the real awman from its release, the
 // real runner botcore-awman, and a microVM for each turn. The agent in it is a
 // shell script, so no model is called. awman clones from a Git server on the
@@ -82,19 +64,10 @@ func (k *kvm) bot() client.NewBot {
 	return client.NewBot{Name: "shop", Runtime: "coder", Refs: map[string]string{"repo": "http://" + k.gitAt + "/shop.git", "base": "main"}}
 }
 
-// prompt is a shell script for the guest. A line "tool X" of its output is a
-// tool call in the thread's log. Each action is one request to the ledger,
-// which the guest reaches at a port of the host that awman lets it reach, and
-// it is never tried again.
 func (k *kvm) prompt(name string, acts []string) string {
 	_, port, _ := strings.Cut(k.ledgerAt, ":")
-	var b strings.Builder
-	for _, act := range acts {
-		fmt.Fprintf(&b, "echo 'tool act %s'; wget -q -T 300 -O /dev/null --post-data 'id=%s' http://host.builtin.internal:%s/act || exit 1; echo done > %s.txt\n",
-			act, act, port, strings.ReplaceAll(act, "/", "-"))
-	}
-	fmt.Fprintf(&b, "echo 'did %s'\n", name)
-	return b.String()
+	n, _ := strconv.Atoi(port)
+	return guestScript(name, acts, n)
 }
 
 func (k *kvm) start(ctx context.Context) error {

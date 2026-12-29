@@ -86,6 +86,8 @@ For Postgres, use a URL such as `postgres://localhost/botcore`.
 
 To upgrade, first run `botcore migrate --check` with the new version. If the tables are right for it, replace the instances one after the other, without a downtime. If not, stop all instances, run `botcore migrate` and start the new ones. That is a full downtime: nothing is lost, but nothing is answered or run until they are back. On Kubernetes, the [Helm chart and its operator](docs/kubernetes.md) do these steps. Coding agents in microVMs have [a chart of their own](docs/kubernetes-agent-hosts.md), which is experimental and not released yet. [Operations](aspec/devops/operations.md) has the details.
 
+To watch the main promise hold while processes are killed, run `make chaos-demo` in a clone: [the chaos demo](docs/chaos-demo.md).
+
 ### A runner
 
 This is a whole runner, with an agent that repeats what it is told. It is [`example/cmd/minimal`](example/cmd/minimal/main.go):
