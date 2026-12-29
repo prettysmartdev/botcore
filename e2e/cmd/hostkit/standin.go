@@ -20,8 +20,8 @@ import (
 )
 
 // awman is the stand-in for the program awman in an agent host's pod. The work is done by
-// fakeawman and fakeagent of awman/killtest, which have awman's rules for leases and
-// snapshots and know nothing of a pod. This adds what they lack of awman 0.16 there:
+// fakeawman and fakeagent of awman/killtest, which have awman's rules for leases
+// and know nothing of a pod. This adds what they lack of awman 0.16 there:
 //
 //   - It starts as the chart starts awman, with "awman daemon start" and AWMAN_HOME.
 //   - It refuses to start where a file awman.pid says that its own process number is awman,
@@ -30,7 +30,10 @@ import (
 //   - It names no address of its host for the agents. awman does that only with a port in
 //     network.hostPorts, and the suite's values have none.
 //
-// Unlike awman it forgets its sessions, their leases and its commands when it ends.
+// Unlike awman it forgets its sessions, their leases and its commands when it ends. So it
+// also has no snapshots, which awman 0.16 has: a stored one is in the thread's Git
+// repository and outlives the pod. One of the stand-in would be lost with its container, and
+// the runner would rely on files that it was told are safe. AGENT_HOSTS=kvm tries those.
 func awman(ctx context.Context, args []string) error {
 	switch strings.Join(args, " ") {
 	case "--version":
@@ -70,6 +73,7 @@ func daemon(ctx context.Context) error {
 	}
 	socket := filepath.Join(inner, "api.sock")
 	work := exec.Command("fakeawman", inner, "/usr/local/bin/fakeagent")
+	work.Env = append(os.Environ(), "KILLTEST_SNAPSHOTS=off")
 	work.Stdout, work.Stderr = os.Stdout, os.Stderr
 	if _, err := work.StdinPipe(); err != nil { // it ends when this does
 		return err

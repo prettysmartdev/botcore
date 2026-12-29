@@ -269,7 +269,7 @@ spec:
             timeoutSeconds: 15
             failureThreshold: 2
           resources:
-            {{- toYaml $v.runner.resources | nindent 12 }}
+            {{- include "agentHosts.runnerResources" . | nindent 12 }}
           securityContext:
             {{- include "agentHosts.restricted" . | nindent 12 }}
           terminationMessagePolicy: FallbackToLogsOnError

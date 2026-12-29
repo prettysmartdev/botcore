@@ -12,8 +12,9 @@
 // Usage: fakeawman DIR AGENT, with KILLTEST_LEDGER, KILLTEST_STOP_TAKES for how long
 // a cancelled sandbox goes on, and optionally KILLTEST_KILL_TAKES for how long one does
 // whose lease has ended, and KILLTEST_JOURNAL for where an agent with a token finds the
-// journal. DIR gets the socket api.sock and the clones, and AGENT is the path of
-// fakeagent.
+// journal. With KILLTEST_SNAPSHOTS=off it is an awman without snapshots, for a place where
+// it can be killed for real: it would call a snapshot stored that goes with it. DIR gets the
+// socket api.sock and the clones, and AGENT is the path of fakeagent.
 package main
 
 import (
@@ -51,6 +52,7 @@ func main() {
 		d.SlowCancel(slow)
 		d.SlowKill(kill)
 		d.ShortestLease(times.Rule.ShortestAwman)
+		d.SnapshotsOff(os.Getenv("KILLTEST_SNAPSHOTS") == "off")
 		// The test hears of each clone, and can hold it up.
 		c := clones.New(d, dir, agent, ledger)
 		if c.Journal = os.Getenv("KILLTEST_JOURNAL"); c.Journal != "" {

@@ -344,7 +344,7 @@ spec:
             failureThreshold: 2
           resources:
             limits:
-              memory: 256Mi
+              memory: 512Mi
             requests:
               cpu: 100m
               memory: 64Mi

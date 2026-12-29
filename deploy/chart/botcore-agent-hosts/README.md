@@ -285,7 +285,7 @@ Required are `botcore.url`, `botcore.tokenSecret.name`, `runtimes` with `repos` 
 | `memory.cachePerSlot` | `128` | MiB for the file cache of a microVM's disks |
 | `runner.resources.requests.cpu` | `"100m"` | For the runner's container |
 | `runner.resources.requests.memory` | `"64Mi"` | |
-| `runner.resources.limits.memory` | `"256Mi"` | |
+| `runner.resources.limits.memory` | `null` | `null` is 256Mi, and 512Mi if a runtime has a journal |
 | `runner.env` | `[]` | Variables for the runner, as in a pod |
 | `persistence.enabled` | `true` | A volume for each agent host. Otherwise its data goes with the pod |
 | `persistence.storageClass` | `""` | Empty is the cluster's default |

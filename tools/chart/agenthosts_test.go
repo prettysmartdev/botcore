@@ -222,6 +222,26 @@ func TestHostsPod(t *testing.T) {
 	}
 }
 
+// The runner with a journal holds what the agents send it, and gets the room for it,
+// unless the values say how much it has.
+func TestHostsRunnerMemory(t *testing.T) {
+	for _, c := range []struct{ file, set, want string }{
+		{"plain.yaml", "", "256Mi"},
+		{"in-cluster.yaml", "", "512Mi"},
+		{"in-cluster.yaml", "runner.resources.limits.memory=300Mi", "300Mi"},
+		{"plain.yaml", "runner.resources.limits.memory=1Gi", "1Gi"},
+	} {
+		var args []string
+		if c.set != "" {
+			args = []string{"--set", c.set}
+		}
+		r := theSet(t, c.file, args...).container(t, "runner").Resources
+		if r.Limits["memory"] != c.want || r.Requests["memory"] != "64Mi" || r.Requests["cpu"] != "100m" {
+			t.Errorf("%s with %q: the runner has %+v, want a limit of %s", c.file, c.set, r, c.want)
+		}
+	}
+}
+
 func TestHostsSizes(t *testing.T) {
 	for _, c := range []struct{ set, memory, cpu, grace string }{
 		// 2*(2048+64+128)+256

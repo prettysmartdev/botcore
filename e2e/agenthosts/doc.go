@@ -23,7 +23,8 @@
 //
 //   - awman is a small server in front of the stand-in of awman/killtest, see
 //     cmd/hostkit/standin.go. It keeps awman's rules for leases, clones and pushes nothing,
-//     and forgets everything when it ends. What awman itself does when it is killed or started again isn't tried with it.
+//     has no snapshots, and forgets everything when it ends. What awman itself does when it
+//     is killed or started again isn't tried with it.
 //   - A sandbox is a process, fakeagent, in awman's container. What a microVM keeps an
 //     agent from isn't tried either.
 //   - /dev/kvm on the nodes is a file of the right kind that nothing can open to any use, and
