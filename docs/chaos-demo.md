@@ -27,8 +27,9 @@ It ends with an error if
 - a turn ended more than once, or not at all,
 - a sandbox is still running at the end,
 - the job calls an action done that never reached the ledger, or a turn did something other than the beginning of its list,
-- a turn failed in which nothing was killed, or the last turn is not done,
-- or the retry loop repeated nothing, because then the kills did not land where they should.
+- a turn failed in which nothing was killed, or in which only botcore was, or the last turn is not done,
+- a process that the demo wants to kill had ended by itself,
+- or the retry loop did not repeat the action that a kill cut off, because then the kill did not land where it should.
 
 A turn that is cut off fails, and botcore does not run it again by itself: its actions that did not arrive are missing, and the table calls every action of it without a logged result **unknown**, never done. That is the promise: once at most, and an honest answer about the rest.
 
@@ -92,10 +93,11 @@ It deletes pods in place of processes. Kubernetes has no SIGKILL for a pod: it s
 
 - **With the stand-ins, awman and the sandbox are not real.** That run shows botcore and the runner, and that the demo itself works. It says so in its first line.
 - **The kill of awman is skipped with awman 0.15.3**, which this repository pins, and the output says why. That awman does not take its sessions back after a restart, so the turn would only fail. An awman with restart recovery and leases reports the capability `session_leases`, and the demo then kills it without a change here. `-kill-awman yes` forces the step with 0.15.3: the turn fails with `execution_lost`, and no action repeats.
-- **A killed turn fails; it is not finished later.** With awman 0.15.3 the runner can't replay a turn whose runtime it lost, so the turns of the killed sandbox, runner and awman end as failed, and their remaining actions never happen. The turn in which botcore dies was done in every run so far, because the runner and the sandbox keep working and report when botcore is back.
-- **After the runner dies, its sandbox runs on** until a new runner stops it, or on one machine until the lease is over. It can do one more action in that time. It is done once, and the table shows it.
+- **A killed turn fails; it is not finished later.** With awman 0.15.3 the runner can't replay a turn whose runtime it lost, so the turns of the killed sandbox, runner and awman end as failed, and their remaining actions never happen. The turn in which botcore dies has to be done, because the runner and the sandbox keep working and report when botcore is back: the demo fails if it isn't. That can also happen if botcore is away for longer than its lease, which is 3 seconds with the stand-ins and 20 seconds elsewhere.
+- **After the runner dies, its sandbox runs on** until a new runner stops it, or on one machine until the lease is over. It can do one more action in that time. It is done once, and the table shows it. The scripted agent ends by itself soon after, so the demo finds a sandbox that never ends, and not one that nobody stopped in time. The kill tests look at that.
 - **awman 0.15.3 has two known faults** that can show here. If awman is killed after the agent has ended and before the work is pushed, botcore fails the turn. And about one finished turn in some hundreds fails with `cleanup_timeout` although nothing was killed. If the last turn meets one of them, the demo says which, and asks for one more turn, three at most. It reports such a turn as failed by a known fault of awman, never as done.
 - **A call that was cut off is unknown.** The demo can see in the ledger that it arrived. The job can't, and the demo does not pretend it can.
 - **It is one job, one thread and one kill at a time.** No load, no random kills over hours, no network cuts, no charts and no TUI: those belong to the test suite of v0.1.0. The kill tests in [`awman/killtest`](../awman/killtest/README.md) and `example/chaos_test.go` go deeper at single points.
 - **In a cluster, awman is never killed alone, and no node is killed.** The kill of everything at once is `-kill-machine` on one machine. A node that loses power is left for the test suite.
+- **Ctrl-C stops it and removes what it started**, in a cluster the namespace too, which takes a moment. A second Ctrl-C ends it at once and leaves the rest.
 - **If the demo itself is killed with SIGKILL**, it can't clean up: on one machine botcore, the runner and awman stay as processes, and in a cluster the namespace stays.

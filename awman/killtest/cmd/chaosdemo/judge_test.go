@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -62,6 +63,12 @@ func TestProblems(t *testing.T) {
 		{"the thread does not go on", func(o *outcome) { o.Turns = o.Turns[:2] }, "the thread did not go on: its last turn, runner, is failed"},
 		{"the retry loop repeats nothing", func(o *outcome) { o.Records = append(o.Records[:8:8], o.Records[9:]...) },
 			"the retry loop repeated no action"},
+		{"the retry loop repeats nothing at one kill", func(o *outcome) {
+			o.Turns = slices.Insert(o.Turns, 2, turnResult{Name: "sandbox", Victim: sandbox, Acts: []string{"sandbox/1", "sandbox/2"}, Status: "failed", Ends: 1})
+			o.Records = append(o.Records, acts("sandbox/1", "retry:sandbox/1", "sandbox/2", "retry:sandbox/2")...)
+		}, "the retry loop did not repeat the action sandbox/2"},
+		{"the turn is lost in which botcore dies", func(o *outcome) { o.Turns[1].Victim = botcore },
+			"the turn runner is failed although only botcore was killed: the turn lost its runner"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o := good()

@@ -92,6 +92,16 @@ func (p *proc) kill() {
 	}
 }
 
+// crash is a kill that has to find the process alive: the demo may not call an
+// end a kill that the process came to by itself.
+func (p *proc) crash() error {
+	if !p.running() {
+		return fmt.Errorf("%s had ended by itself before the kill (see %s)", p.name, p.log)
+	}
+	p.kill()
+	return nil
+}
+
 // stop lets a helper end by itself, and kills it if it takes too long.
 func (p *proc) stop(wait time.Duration) {
 	p.mu.Lock()

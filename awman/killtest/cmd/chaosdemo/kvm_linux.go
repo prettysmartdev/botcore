@@ -229,14 +229,11 @@ func (k *kvm) kill(ctx context.Context, victim string, _ *turn) (string, error) 
 	case sandbox:
 		return k.killSandbox(ctx)
 	case runner:
-		k.run.kill()
-		return fmt.Sprintf("the runner dies (SIGKILL to the process %d)", k.run.pid()), nil
+		return fmt.Sprintf("the runner dies (SIGKILL to the process %d)", k.run.pid()), k.run.crash()
 	case awman:
-		k.daemon.kill()
-		return fmt.Sprintf("awman dies (SIGKILL to the process %d), and its microVM with it", k.daemon.pid()), nil
+		return fmt.Sprintf("awman dies (SIGKILL to the process %d), and its microVM with it", k.daemon.pid()), k.daemon.crash()
 	case botcore:
-		k.core.kill()
-		return fmt.Sprintf("botcore dies (SIGKILL to the process %d)", k.core.pid()), nil
+		return fmt.Sprintf("botcore dies (SIGKILL to the process %d)", k.core.pid()), k.core.crash()
 	case machine:
 		// As if the machine lost its power, except that the disk has all that was
 		// written. Only the ledger, which is the world outside, and the Git server go on.

@@ -119,6 +119,15 @@ func problems(o outcome) []string {
 		if err := s.Check(func(act string) bool { return job[act] > 0 }, false); err != nil {
 			out = append(out, err.Error())
 		}
+		// The sandbox and the runner go on without botcore, so its death may not
+		// cost the turn: a turn that is lost here is lost work.
+		if t.Status != "done" && t.Victim == botcore && knownFault(t) == "" {
+			out = append(out, fmt.Sprintf("the turn %s is %s although only botcore was killed: %s", t.Name, t.Status, t.Error))
+		}
+		// The retry loop died during the turn's second action, too.
+		if t.Victim != "" && len(t.Acts) > 1 && loop[t.Acts[1]] < 2 {
+			out = append(out, fmt.Sprintf("the retry loop did not repeat the action %s, so its kill did not land where the job's did", t.Acts[1]))
+		}
 		if t.Status != "done" && t.Victim == "" && knownFault(t) == "" {
 			out = append(out, fmt.Sprintf("the turn %s is %s although nothing was killed: %s", t.Name, t.Status, t.Error))
 		}

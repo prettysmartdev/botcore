@@ -118,6 +118,13 @@ func run(ctx context.Context, w world, o options) (err error) {
 	fmt.Fprintln(o.out, w.title())
 	fmt.Fprintln(o.out)
 	defer func() {
+		// Whoever stops the demo has no failure to look into.
+		if err != nil && ctx.Err() != nil {
+			fmt.Fprintln(o.out, "\nThe demo was stopped, and removes what it started. A second Ctrl-C leaves the rest.")
+			w.stop(false)
+			err = errors.New("stopped before its end, so it shows nothing")
+			return
+		}
 		w.stop(err != nil)
 		if err != nil {
 			fmt.Fprintf(o.out, "\nThe logs are kept: %s\n", w.logs())

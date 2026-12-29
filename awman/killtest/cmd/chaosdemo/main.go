@@ -130,8 +130,10 @@ func command(args []string, out io.Writer, o options) error {
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
+	// The first Ctrl-C has the demo clean up. A second one ends it at once.
+	context.AfterFunc(ctx, stop)
 	return run(ctx, w, o)
 }
 

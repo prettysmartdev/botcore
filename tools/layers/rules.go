@@ -226,7 +226,7 @@ var rules = []rule{
 	{
 		layer: "awman chaos demo",
 		pkgs:  []string{"awman/killtest/cmd/chaosdemo"},
-		may:   []string{core, runtime, "sdk/client", "awman/..."},
+		may:   []string{core, "sdk/client", "awman/internal/daemon/...", "awman/killtest/internal/script"},
 	},
 	// Its kill tests are a client too: they submit turns and read the log.
 	{

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"fmt"
@@ -211,6 +212,55 @@ func TestDemoFails(t *testing.T) {
 				t.Errorf("the demo ended with %d, and should have ended with 1 and said %q:\n%s", code, want, out)
 			}
 		})
+	}
+}
+
+// TestStopped stops the demo while a turn runs, as Ctrl-C does. It then leaves
+// neither files nor processes, and is no success.
+func TestStopped(t *testing.T) {
+	t.Parallel()
+	cmd := exec.Command(os.Args[0], "-mode", "standin", "-bin", programs(t))
+	cmd.Env = append(os.Environ(), faultVariable+"=none")
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var said bytes.Buffer
+	cmd.Stderr = &said
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer time.AfterFunc(2*time.Minute, func() { _ = cmd.Process.Kill() }).Stop()
+	var all strings.Builder
+	for lines := bufio.NewScanner(out); lines.Scan(); {
+		fmt.Fprintln(&all, lines.Text())
+		if strings.Contains(lines.Text(), "the runner dies (SIGKILL") {
+			_ = cmd.Process.Signal(os.Interrupt)
+		}
+	}
+	_ = cmd.Wait()
+	if cmd.ProcessState.ExitCode() != 1 || !strings.Contains(all.String(), "The demo was stopped") || strings.Contains(all.String(), "kept") ||
+		!strings.Contains(said.String(), "stopped before its end") {
+		t.Errorf("the demo ended with %d:\n%s%s", cmd.ProcessState.ExitCode(), all.String(), said.String())
+	}
+}
+
+// A process that has ended by itself was not killed by the demo.
+func TestCrash(t *testing.T) {
+	p := &proc{name: "the program", path: "/bin/sh", args: []string{"-c", "exit 0"}, log: filepath.Join(t.TempDir(), "log")}
+	if err := p.start(); err != nil {
+		t.Fatal(err)
+	}
+	<-p.ended
+	if err := p.crash(); err == nil {
+		t.Error("the end of a process counts as a kill")
+	}
+	p.args = []string{"-c", "sleep 20"}
+	if err := p.start(); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.crash(); err != nil || p.running() {
+		t.Errorf("the kill of a process that runs: %v", err)
 	}
 }
 

@@ -144,6 +144,8 @@ func (c *cluster) pod(name, image string, port int, cmd []string, data string) [
 	}
 	return []object{
 		{"apiVersion": "v1", "kind": "Pod", "metadata": object{"name": name, "labels": object{"app": name}}, "spec": object{
+			// A ledger that started again would have forgotten what reached it: the demo has to fail then.
+			"restartPolicy":                "Never",
 			"automountServiceAccountToken": false, "enableServiceLinks": false, "terminationGracePeriodSeconds": 1,
 			"securityContext": object{"runAsNonRoot": true, "runAsUser": 1000, "runAsGroup": 1000, "fsGroup": 1000, "seccompProfile": object{"type": "RuntimeDefault"}},
 			"containers":      []object{container}, "volumes": volumes}},
@@ -500,7 +502,11 @@ func (c *cluster) kill(ctx context.Context, victim string, _ *turn) (string, err
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("the sandbox dies (SIGKILL to the microVM's process %s in the pod %s)", pids[0], c.hostPod), nil
+		err = waitFor(ctx, 30*time.Second, "the microVM to be gone", func() bool {
+			left, err := c.machines(ctx, false)
+			return err == nil && !slices.ContainsFunc(left, func(pid string) bool { return slices.Contains(pids, pid) })
+		})
+		return fmt.Sprintf("the sandbox dies (SIGKILL to the microVM's process %s in the pod %s)", pids[0], c.hostPod), err
 	case runner:
 		_, err := c.kubectl(ctx, nil, "delete", "pod", c.hostPod, "--grace-period=1", "--wait=true", "--timeout=120s")
 		return fmt.Sprintf("the runner's pod %s is deleted and gone: the runner is dead, and awman and the microVM with it", c.hostPod), err

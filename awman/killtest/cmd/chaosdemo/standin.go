@@ -221,7 +221,8 @@ func (s *standin) stop(keep bool) {
 		}
 	}
 	if s.book != nil {
-		for _, pid := range s.agents("") {
+		pids, _ := s.agents("")
+		for _, pid := range pids {
 			daemontest.KillGroup(pid)
 		}
 	}
@@ -230,25 +231,26 @@ func (s *standin) stop(keep bool) {
 
 // agents are the process groups of the agents that the ledger has heard of and
 // that are alive. With a prompt, they are those of that prompt.
-func (s *standin) agents(prompt string) []int {
+func (s *standin) agents(prompt string) ([]int, error) {
 	var out []int
 	ctx, done := context.WithTimeout(context.Background(), 10*time.Second)
 	defer done()
-	recs, _ := newBook(s.ledger()).after(ctx, 0, 0)
+	recs, err := newBook(s.ledger()).after(ctx, 0, 0)
 	for _, r := range recs {
 		if r.Kind == "start" && (prompt == "" || r.ID == prompt) && r.PID > 0 && daemontest.GroupAlive(r.PID) {
 			out = append(out, r.PID)
 		}
 	}
-	return out
+	return out, err
 }
 
 func (s *standin) sandboxes(context.Context) ([]string, error) {
+	pids, err := s.agents("")
 	var out []string
-	for _, pid := range s.agents("") {
+	for _, pid := range pids {
 		out = append(out, fmt.Sprintf("the process group %d", pid))
 	}
-	return out, nil
+	return out, err
 }
 
 func (s *standin) skip(_ context.Context, victim string) string {
@@ -267,14 +269,11 @@ func (s *standin) kill(ctx context.Context, victim string, t *turn) (string, err
 	case sandbox:
 		return s.killSandbox(ctx, t)
 	case runner:
-		s.run.kill()
-		return fmt.Sprintf("the runner dies (SIGKILL to the process %d)", s.run.pid()), nil
+		return fmt.Sprintf("the runner dies (SIGKILL to the process %d)", s.run.pid()), s.run.crash()
 	case awman:
-		s.daemon.kill()
-		return fmt.Sprintf("the stand-in for awman dies (SIGKILL to the process %d)", s.daemon.pid()), nil
+		return fmt.Sprintf("the stand-in for awman dies (SIGKILL to the process %d)", s.daemon.pid()), s.daemon.crash()
 	case botcore:
-		s.core.kill()
-		return fmt.Sprintf("botcore dies (SIGKILL to the process %d)", s.core.pid()), nil
+		return fmt.Sprintf("botcore dies (SIGKILL to the process %d)", s.core.pid()), s.core.crash()
 	case machine:
 		// As if the machine lost its power: nothing is told, and nothing waits for
 		// anything else. Only the ledger, which is the world outside, goes on.
@@ -288,14 +287,20 @@ func (s *standin) kill(ctx context.Context, victim string, t *turn) (string, err
 }
 
 func (s *standin) killSandbox(ctx context.Context, t *turn) (string, error) {
-	pids := s.agents(t.prompt)
+	pids, err := s.agents(t.prompt)
+	if err != nil {
+		return "", err
+	}
 	if len(pids) == 0 {
 		return "", errors.New("the turn has no sandbox")
 	}
 	for _, pid := range pids {
 		daemontest.KillGroup(pid)
 	}
-	err := waitFor(ctx, 10*time.Second, "the sandbox to be gone", func() bool { return len(s.agents(t.prompt)) == 0 })
+	err = waitFor(ctx, 10*time.Second, "the sandbox to be gone", func() bool {
+		left, err := s.agents(t.prompt)
+		return err == nil && len(left) == 0
+	})
 	return fmt.Sprintf("the sandbox dies (SIGKILL to the process group %d)", pids[0]), err
 }
 
