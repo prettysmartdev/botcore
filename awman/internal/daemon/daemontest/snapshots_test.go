@@ -221,7 +221,7 @@ func TestSnapshotOfAClosedSession(t *testing.T) {
 	id := newSnapshots(t, c, "")
 	d.HoldSnapshots(true)
 	pending := save(t, d, c, id, "one", daemon.TakeSnapshot{})
-	if err := c.CloseSession(t.Context(), id); err != nil {
+	if err := c.CloseSession(t.Context(), id, daemon.NoLease); err != nil {
 		t.Fatal(err)
 	}
 	if s, err := c.SnapshotState(t.Context(), id, pending.ID, time.Second); err != nil || s.FailureCode != "session_closed" {

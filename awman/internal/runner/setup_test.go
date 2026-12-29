@@ -84,8 +84,8 @@ func TestCloneFailsOnce(t *testing.T) {
 	}
 }
 
-// A turn that is cancelled while awman clones ends at once, and the clone is
-// there for the next one.
+// A turn that is cancelled while awman clones ends at once, and gives its lease up.
+// awman stops the clone then, so the next turn has another one made.
 func TestCancelDuringTheClone(t *testing.T) {
 	f := start(t, setup{})
 	ready := make(chan struct{})
@@ -97,12 +97,22 @@ func TestCancelDuringTheClone(t *testing.T) {
 	next := f.Submit("two")
 	close(ready)
 	f.end(next, runtimetest.Done)
-	f.wantSessions(1)
+	f.wantSecondClone("two")
 	f.wantStarts("one", 0)
 	f.wantStarts("two", 1)
 }
 
-// A turn that waits for its clone hasn't begun, so another runner takes it.
+// wantSecondClone checks that awman stopped the first clone, and that the prompt ran
+// in the second one.
+func (f *fixture) wantSecondClone(prompt string) {
+	f.t.Helper()
+	if s := f.wantSessions(2); s[0].Status != "closed" || s[1].Status != "active" || f.commandOf(prompt).Session != s[1].ID {
+		f.t.Errorf("the sessions are %+v", s)
+	}
+}
+
+// A turn that waits for its clone hasn't begun, so another runner takes it, with a
+// clone of its own.
 func TestStopDuringTheClone(t *testing.T) {
 	f := start(t, setup{})
 	ready := make(chan struct{})
@@ -113,7 +123,7 @@ func TestStopDuringTheClone(t *testing.T) {
 	f.fresh()
 	close(ready)
 	f.end(turn, runtimetest.Done)
-	f.wantSessions(1)
+	f.wantSecondClone("one")
 	f.wantStarts("one", 1)
 }
 

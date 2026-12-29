@@ -60,9 +60,30 @@ func (s *session) take(turn context.Context) (id string, ok bool, err error) {
 	// awman takes a snapshot only from the session's owner. The turn's lease can
 	// have ended with the command: awman was started again, or the runner stood
 	// still.
-	if err := s.claim(ctx); err != nil {
+	claim := func() error { return s.rt.patient(ctx, func() error { return s.claim(ctx) }) }
+	if err := claim(); err != nil {
 		return "", true, err
 	}
+	for {
+		id, ok, err = s.takeOnce(ctx)
+		// awman also drops a snapshot that it was still storing when the lease
+		// ended.
+		var ended *leaseEnded
+		if !errors.As(err, &ended) {
+			return id, ok, err
+		}
+		if err := claim(); err != nil {
+			return "", true, err
+		}
+		if sleep(ctx, s.rt.o.Poll) != nil {
+			return "", true, errLate
+		}
+	}
+}
+
+// takeOnce is take under the lease that the runner has. The error is a leaseEnded
+// if that is over.
+func (s *session) takeOnce(ctx context.Context) (id string, ok bool, err error) {
 	// A clean-up that names no snapshot would remove the one that is taken
 	// here, so it is over first.
 	if s.tidying != nil {
@@ -76,7 +97,8 @@ func (s *session) take(turn context.Context) (id string, ok bool, err error) {
 		}
 	}
 	// Named as kept is only what botcore has stored.
-	snap, err := s.rt.api.TakeSnapshot(ctx, s.id, daemon.TakeSnapshot{Epoch: s.epoch(), Wait: true, Stored: s.snapshot})
+	epoch := s.epoch()
+	snap, err := s.rt.api.TakeSnapshot(ctx, s.id, daemon.TakeSnapshot{Epoch: epoch, Wait: true, Stored: s.snapshot})
 	if daemon.Code(err) == noSnapshots {
 		s.snapshots = false
 		return "", false, nil
@@ -88,9 +110,17 @@ func (s *session) take(turn context.Context) (id string, ok bool, err error) {
 			err = sleep(ctx, s.rt.o.Poll)
 		}
 	}
+	c := snap.FailureCode
+	if err != nil {
+		c = daemon.Code(err)
+	}
+	if ctx.Err() == nil && gone[c] {
+		s.disown(epoch, c)
+		return "", true, &leaseEnded{c}
+	}
 	switch {
 	case err != nil && ctx.Err() != nil:
-		return "", true, errors.New("awman did not store a snapshot of the thread's files in time")
+		return "", true, errLate
 	case err != nil:
 		return "", true, fmt.Errorf("asking awman for a snapshot of the thread's files: %w", clean(err))
 	case snap.State != daemon.SnapshotStored:

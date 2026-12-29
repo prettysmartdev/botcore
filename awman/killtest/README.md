@@ -11,10 +11,10 @@ stand-ins here or with the real awman. [docs/chaos-demo.md](../../docs/chaos-dem
 
 | Part | Here |
 |---|---|
-| botcore | The real server binary, built from `server/cmd/botcore`, on SQLite, with a lease of 2 or 3 seconds |
-| Runner | The real packages, put together by `cmd/runner` as `cmd/botcore-awman` does. Only the times differ, because the product has no settings for them |
+| botcore | The real server binary, built from `server/cmd/botcore`, on SQLite, with a lease of 3 or 4 seconds |
+| Runner | The real packages, put together by `cmd/runner` as `cmd/botcore-awman` does. Only the times differ, because the product has no settings for them. awman's lease is less than a second long, and `internal/times` has its rule |
 | awman | **A stand-in**: `cmd/fakeawman` serves `internal/daemon/daemontest` on a Unix socket. In the snapshot tests, the test's own process does |
-| Sandbox | **A stand-in**: `cmd/fakeagent` in a process group of its own, which follows the script in its prompt. Parallel calls are processes of their own in that group. It takes 150 ms to stop one that is cancelled, or longer where a test says so |
+| Sandbox | **A stand-in**: `cmd/fakeagent` in a process group of its own, which follows the script in its prompt. Parallel calls are processes of their own in that group. It takes 150 ms to stop one that is cancelled, or longer where a test says so. One whose lease has ended is killed at once |
 | The outside world | A ledger inside the test process. It writes down every action that arrives before it answers, and no other process can read or change it |
 | The network | Real, over loopback. The tests that cut it put a small TCP proxy between the runner and botcore |
 
@@ -37,10 +37,12 @@ Every test ends with one more turn on the thread, unless it says otherwise, and 
 | `TestKillRandomly` | One of them dies at a random moment |
 | `TestKillTwice` | Two kills, or a cancel and a kill, with or without a second turn waiting |
 | `TestCutNetwork` | The runner is cut off for longer than the lease, and has to stop its agent before botcore gives the thread to a runner on another machine |
+| `TestHungRunnerLosesItsSandbox` | The runner hangs (SIGSTOP) for longer than the lease. awman ends its agent before a runner on another machine starts one, and the first runner changes nothing when it wakes up. With a journal, the other machine ends the turn |
+| `TestKillPlainTurnAtAPoint` | awman, or everything at once, dies at a chosen point, also between the agent's end and the push. The turn fails with the reason, unless its end was stored |
 | `TestCancelDuringParallelCalls` | A client cancels, and the agent is dead when the turn has ended |
 | `TestNextRunner` | A new runner process takes over from a dead one, and the old agent is dead before any command starts |
 | `TestRunnerCleansUp` | The same if the thread gets no other turn. The old agent is dead when the new runner connects |
-| `TestRunnerStopsWhatRuns` | The runner is told to stop and awman takes longer to stop an agent than a turn waits. The runner's process ends only once the agent is dead |
+| `TestRunnerStopsWhatRuns` | The runner is told to stop and awman takes longer to stop an agent than a turn waits. The turn gives its lease up, awman kills the agent, and the runner's process ends only then |
 | `TestRunnerLetsATurnEnd` | The same with `finish_timeout`: the running turn ends well, and the next one waits for the next runner |
 | `TestRunnerStopsAfterFinishTimeout` | The turn takes longer than that, and is stopped |
 | `TestSecondRunnerIsRefused` | A second runner beside the same daemon ends with an error and stops nothing |
@@ -74,6 +76,7 @@ the test compares the two:
 | `TestMoveBack` | The thread returns to a machine that has an older session of it |
 | `TestLostSnapshot` | The snapshot is gone, so the turn fails and no agent starts |
 | `TestSnapshotNotStored` | awman can't store one, is too late, or dies while it is pending |
+| `TestKillEverythingDuringASnapshot` | awman, or everything at once, dies while one is pending |
 | `TestLostSnapshotAnswer` | awman does its work and its answer gets lost |
 | `TestLateRequestOfOldOwner` | A request reaches awman after another runner took the thread over |
 | `TestKillWhileDeleting` | The runner dies as it removes the snapshots of a deleted thread |
@@ -105,16 +108,18 @@ Checked, besides the above:
 
 | Test | What happens |
 |---|---|
-| `TestKillAroundAStoredCall` | The runner, the sandbox, botcore, awman or a whole machine dies after an output was taken and before its files are safe, after that and before the step is stored, and after the step |
+| `TestKillAroundAStoredCall` | The runner, the sandbox, botcore, awman, all of them at once or a whole machine dies after an output was taken and before its files are safe, after that and before the step is stored, and after the step |
 | `TestJournaledTurnAndItsStore` | The store of the snapshots is slow, or refuses one and comes back |
 | `TestSnapshotsDontGrowWithCalls` | A turn with many calls |
-| `TestKillJournaledTurn` | One or two of them die at random moments |
+| `TestKillJournaledTurnAtAPoint` | The same victims at six points from the clone to the stored end. The turn is always done |
+| `TestJournaledTurnOutlastsBotcore` | botcore is away for longer than the lease. The runner stops its agent, and the turn goes on afterwards |
+| `TestKillJournaledTurn` | One or two of them die at random moments. The turn is always done |
 
 ## How to run them
 
 ```sh
 cd awman
-go test -race -count=1 ./killtest                                             # a minute or two
+go test -race -count=1 ./killtest                                             # a few minutes
 BOTCORE_AWMAN_KILL_ROUNDS=200 go test -race -count=1 -timeout 1h ./killtest   # longer
 ```
 
@@ -132,16 +137,17 @@ The tests need `go` and the module in `server/`, and Linux or macOS. Without `se
 
 ## What they do not show
 
-- Anything about a real awman daemon or a real container. The stand-in behaves as we read awman 0.15 to
+- Anything about a real awman daemon or a real container. The stand-in behaves as we read awman 0.16 to
   behave, and a process group is much easier to kill than a container.
 - Much about an awman daemon that dies. Some tests restart the stand-in inside of their own
   process, which is a model of awman's rules and kills no process. More of that is in the tests of
   `awman/internal/runner`.
 - Real files in a real snapshot. The stand-in's snapshot is one text with the names and contents of a
   clone's files, and a pushed branch is another. It knows no Git history, so a push that would be refused is not.
-- That an agent stops soon after its runner dies. It goes on until a runner starts beside the
-  same daemon. If the thread moves to another machine meanwhile, both agents work.
-- A runner that is frozen instead of dead, a machine that loses power, or a full disk.
+- An awman daemon that dies and stays away. Nobody ends its sandboxes until it is back, and if the
+  thread moves to another machine meanwhile, both agents work.
+- The real length of awman's lease, and how long a real awman takes to end a sandbox.
+- A machine that loses power, or a full disk.
 - Postgres, or more than one instance of botcore. `example/` has those, with another runtime.
 - That a turn without a journal survives. If its runner or its sandbox died, it fails, on purpose.
 - The real aw. `TestRealAw` in `awman/internal/runner` has that, beside the stand-in for awman.

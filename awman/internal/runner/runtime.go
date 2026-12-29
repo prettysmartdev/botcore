@@ -280,9 +280,8 @@ func (r *Runtime) open(ctx context.Context, th runtime.Thread, times lease.Times
 	return s, nil
 }
 
-// attach returns the thread's session on this machine, which it has awman
-// make if there is none. pushed says that the thread's branch is on the
-// remote.
+// attach finds the thread's session on this machine, or has awman make one if
+// there is none.
 func (r *Runtime) attach(ctx context.Context, s *session) error {
 	th, log := s.thread, s.log
 	snapshots, err := r.capable(ctx)
@@ -334,8 +333,8 @@ func (r *Runtime) attach(ctx context.Context, s *session) error {
 	return nil
 }
 
-// capable reports whether awman has workspace snapshots. It asks until awman
-// has answered once: awman doesn't change while the runner works beside it.
+// capable reports whether awman has workspace snapshots, as it said last. Each
+// turn asks it anew, in reach, since awman can be another one by then.
 func (r *Runtime) capable(ctx context.Context) (bool, error) {
 	r.mu.Lock()
 	known := r.snapshots
@@ -349,14 +348,21 @@ func (r *Runtime) capable(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	r.mu.Lock()
-	r.snapshots = &st.Snapshots
-	r.mu.Unlock()
+	r.learn(st)
 	return st.Snapshots, nil
 }
 
+// learn notes what awman says of itself.
+func (r *Runtime) learn(st daemon.Status) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.snapshots = &st.Snapshots
+}
+
 // find returns the thread's session on this machine that is ready, or "" if
-// there is none. It closes one whose setup failed.
+// there is none. It closes one whose setup failed, and one whose setup is still
+// under way for a lease that this runner doesn't hold: awman stops such a setup
+// when the lease ends, or when somebody else takes the session over.
 func (r *Runtime) find(ctx context.Context, own *session) (daemon.Session, bool, error) {
 	th, log := own.thread, own.log
 	none := daemon.Session{}
@@ -372,6 +378,11 @@ func (r *Runtime) find(ctx context.Context, own *session) (daemon.Session, bool,
 			log.Warn("closing a session whose setup failed", "session", s.ID, "error", s.SetupError)
 			if err := own.shut(ctx, s.ID, s.Epoch); err != nil {
 				return none, false, fmt.Errorf("closing a session that awman could not set up: %w", err)
+			}
+		case s.Setup != daemon.SetupReady && s.LeaseState != "":
+			log.Warn("closing a session that awman was still setting up for an earlier owner", "session", s.ID)
+			if err := own.shut(ctx, s.ID, s.Epoch); err != nil {
+				return none, false, fmt.Errorf("closing a session that was being set up for an earlier owner: %w", err)
 			}
 		default:
 			live = append(live, s)
@@ -439,6 +450,14 @@ func (r *Runtime) create(ctx context.Context, own *session, req daemon.NewSessio
 			}
 			return "", fmt.Errorf("asking awman for a clone: %w", clean(err))
 		}
+		if s.LeaseState != daemon.LeaseHeld || s.Epoch != own.epoch() {
+			// An awman without leases takes no notice of the request for one.
+			own.letGo()
+			if err := r.api.CloseSession(ctx, s.ID, daemon.NoLease); err != nil {
+				log.Warn("could not close a session that has no lease", "session", s.ID, "error", err)
+			}
+			return "", errNoLeases
+		}
 		if req.SnapshotKey != "" && s.SnapshotKey == "" {
 			// An awman without snapshots takes no notice of the request for
 			// them, and would start this clone from other files.
@@ -449,17 +468,8 @@ func (r *Runtime) create(ctx context.Context, own *session, req daemon.NewSessio
 			r.mu.Unlock()
 			return "", errors.New("awman made a clone without snapshots, though it says that it has them")
 		}
-		if s.LeaseState != daemon.LeaseHeld || s.Epoch != own.epoch() {
-			// An awman without leases takes no notice of the request for one, and
-			// would let the sandbox outlive the runner's hold on the thread.
-			own.letGo()
-			if err := r.api.CloseSession(ctx, s.ID, daemon.NoLease); err != nil {
-				log.Warn("could not close a session that has no lease", "session", s.ID, "error", err)
-			}
-			return "", errors.New("awman made a clone without the lease that the runner asked for: it has to be awman 0.16 or newer")
-		}
 		if last = r.ready(ctx, s.ID, req.Repo, log); last == nil {
-			if own.held() {
+			if own.held(s.ID) {
 				return s.ID, nil
 			}
 			last = own.lost()
@@ -602,7 +612,11 @@ func (r *Runtime) remove(ctx context.Context, th runtime.Thread, found daemon.Se
 		return errors.New("the deleted thread's awman session has had the last epoch that there is, so nobody can close it")
 	}
 	epoch := now.Epoch + 1
-	if _, err := r.api.Claim(ctx, found.ID, daemon.Lease{Owner: r.owner, Epoch: epoch, TTL: deleteLease}); err != nil {
+	_, err = r.api.Claim(ctx, found.ID, daemon.Lease{Owner: r.owner, Epoch: epoch, TTL: deleteLease})
+	switch {
+	case daemon.NotFound(err):
+		return nil // it was closed since
+	case err != nil:
 		return clean(err)
 	}
 	return clean(r.api.CloseSession(ctx, found.ID, epoch))

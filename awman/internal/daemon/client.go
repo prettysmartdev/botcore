@@ -404,15 +404,13 @@ func Hide(text, secret, word string) string {
 // so that one with a dash in front stays a value. After "--" awman reads no
 // options, and what follows is the prompt.
 //
-// --automation makes awman keep a record of the run, which is what stops it
-// from starting the command again after a crash, and what says in the end which
-// conversation it was and whether the sandbox is gone. Its value require_full
+// --automation makes awman keep a record of the run, which is what says in the
+// end which conversation it was and whether the sandbox is gone. Its value require_full
 // has awman go by the agent's own report of its state and nothing weaker. A run
 // without a terminal always does. The other value, auto, would let awman fall
 // back to guessing if it ever ran one of these commands with a terminal. awman
 // takes the option only with a profile, so a command without a profile has
-// neither, and awman does start that one again after a crash. awman refuses the
-// option for aw, so a command can be Plain.
+// neither. awman refuses the option for aw, so a command can be Plain.
 //
 // awman puts a secret into the agent's environment only if an overlay asks for
 // its name. awman stores the arguments, so they have the name and never the

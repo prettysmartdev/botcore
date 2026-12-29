@@ -96,6 +96,34 @@ func TestRealDaemon(t *testing.T) {
 	if daemon.Code(err) != "session_not_ready" {
 		t.Errorf("a command: %v", err)
 	}
+	// The lease goes on over the restart below.
+	owned := daemon.Lease{Owner: "a", Epoch: 5, TTL: time.Minute}
+	n.Lease = &owned
+	mine, err := c.CreateSession(t.Context(), "leased", n)
+	if err != nil || mine.LeaseState != daemon.LeaseHeld || mine.Epoch != 5 {
+		t.Fatalf("a session with a lease: %+v, %v", mine, err)
+	}
+	n.Lease = nil
+	leased := func(when string) {
+		t.Helper()
+		if _, err := c.Claim(t.Context(), mine.ID, owned); err != nil {
+			t.Errorf("%s, renewing: %v", when, err)
+		}
+		for epoch, want := range map[uint64]string{daemon.NoLease: daemon.LeaseRequired, 4: daemon.LeaseLost, 6: daemon.LeaseLost} {
+			_, err := c.Submit(t.Context(), "k", daemon.NewCommand{Session: mine.ID, Agent: "claude", Profile: "p", Prompt: "x", Epoch: epoch})
+			if daemon.Code(err) != want {
+				t.Errorf("%s, a command with the epoch %d: %v, want %s", when, epoch, err, want)
+			}
+			if err := c.CloseSession(t.Context(), mine.ID, epoch); daemon.Code(err) != want {
+				t.Errorf("%s, closing with the epoch %d: %v, want %s", when, epoch, err, want)
+			}
+		}
+	}
+	wait(t, "the setup of the leased one to fail", func() bool {
+		got, err := c.Session(t.Context(), mine.ID)
+		return err == nil && got.Setup == daemon.SetupFailed
+	})
+	leased("before the restart")
 	if err := c.Cancel(t.Context(), "cmd_00000000000000000000000000000000"); !daemon.NotFound(err) {
 		t.Errorf("cancel: %v", err)
 	}
@@ -115,12 +143,26 @@ func TestRealDaemon(t *testing.T) {
 	if again, err := c.CreateSession(t.Context(), "k", n); err != nil || again.ID != made.ID {
 		t.Errorf("the key again: %+v, %v", again, err)
 	}
+	// A session whose setup had failed is still there, with its lease.
+	leased("after the restart")
+	if _, err := c.Claim(t.Context(), mine.ID, daemon.Lease{Owner: "b", Epoch: 6, TTL: time.Minute}); err != nil {
+		t.Errorf("taking over: %v", err)
+	}
+	if _, err := c.Claim(t.Context(), mine.ID, owned); daemon.Code(err) != daemon.LeaseLost {
+		t.Errorf("renewing what is lost: %v", err)
+	}
+	if err := c.Release(t.Context(), mine.ID, 6); err != nil {
+		t.Errorf("releasing: %v", err)
+	}
+	if err := c.CloseSession(t.Context(), mine.ID, daemon.NoLease); err != nil {
+		t.Errorf("closing after the release: %v", err)
+	}
 	n.Branch = "botcore/u"
 	if _, err := c.CreateSession(t.Context(), "k", n); daemon.Code(err) != "idempotency_conflict" {
 		t.Errorf("the key for something else: %v", err)
 	}
 	for _, id := range []string{made.ID, "ses_00000000000000000000000000000000"} {
-		if err := c.CloseSession(t.Context(), id); err != nil {
+		if err := c.CloseSession(t.Context(), id, daemon.NoLease); err != nil {
 			t.Errorf("closing: %v", err)
 		}
 	}

@@ -78,7 +78,8 @@ func (l Lease) wire() (*wireLease, error) {
 		return nil, errors.New("a lease's owner needs a name of 1 to 200 characters, none of them a control character")
 	case l.Epoch == NoLease || l.Epoch > MaxEpoch:
 		return nil, fmt.Errorf("a lease's epoch is from 1 to %d", uint64(MaxEpoch))
-	case l.TTL < ShortestLease || l.TTL > LongestLease:
+	case l.TTL < time.Millisecond || l.TTL > LongestLease:
+		// awman says itself which one is too short.
 		return nil, fmt.Errorf("a lease lasts from %s to %s", ShortestLease, LongestLease)
 	}
 	return &wireLease{Owner: l.Owner, Epoch: l.Epoch, TTL: l.TTL.Milliseconds()}, nil

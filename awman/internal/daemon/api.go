@@ -100,6 +100,10 @@ const (
 	LeaseLost     = "lease_lost"
 	LeaseExpired  = "lease_expired"
 	LeaseReleased = "lease_released"
+	// SessionNotFound: awman doesn't know the session, or it is closed.
+	SessionNotFound = "session_not_found"
+	// SessionClosing: the session is about to be closed, and takes nothing new.
+	SessionClosing = "session_closing"
 	// CleanupPending: awman could not yet stop the sandbox of an earlier
 	// command in the session, and keeps trying.
 	CleanupPending = "session_cleanup_pending"
@@ -258,10 +262,7 @@ type NewCommand struct {
 	// Prompt is passed as data. It can't be read as an option, whatever it
 	// starts with.
 	Prompt string
-	// Profile names where the agent keeps its conversations. Once the agent of
-	// a command with a profile was started, awman never runs the command again
-	// by itself. It does if it died after it took the command from its queue
-	// and before it started anything.
+	// Profile names where the agent keeps its conversations.
 	Profile string
 	// Resume is the agent's own id of the conversation to go on in, or empty to
 	// start one.
@@ -273,9 +274,9 @@ type NewCommand struct {
 	Yolo bool
 	// Plain has awman run the agent without its automation mode, although the
 	// command has a profile. awman refuses that mode for aw, which has nothing
-	// that awman could go by. A plain command that is cut off by awman's end is
-	// queued again, so it needs Secrets: awman has lost them by then, and ends
-	// it with SecretsLost before anything starts.
+	// that awman could go by. If awman is started again, it runs neither kind a
+	// second time once it took the command from its queue: a plain one under a
+	// lease ends with Restarted, and any other with ExecutionLost.
 	Plain bool
 	// Secrets are more variables for the agent's environment, by name. awman
 	// keeps the values in memory and nowhere else. If it is started again
@@ -337,8 +338,8 @@ type Command struct {
 	ID, Session string
 	// Status is one of the states above.
 	Status string
-	// Attempt is 1 unless awman took the command from its queue again after a
-	// restart.
+	// Attempt is 1 unless awman took the command from its queue again, which it
+	// doesn't do for a prompt.
 	Attempt int
 	// Labels are those that the command was submitted with.
 	Labels map[string]string
@@ -378,9 +379,9 @@ type Result struct {
 	Commit string
 	// PushTried says that awman's result has a word on the push, whether it
 	// pushed or found nothing new. In a session that pushes it is false only if
-	// awman did not end the command in its usual way: awman 0.15.3 calls a
-	// command done whose agent had ended when awman was killed, and whose work
-	// it then never committed or pushed.
+	// awman did not end the command in its usual way: it calls a command done
+	// whose agent had ended when awman was killed, and whose work it then never
+	// committed or pushed.
 	PushTried bool
 	// Conversation is the agent's own id of the conversation it ran in.
 	Conversation string

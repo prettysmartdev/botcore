@@ -20,7 +20,7 @@ import (
 func startJournaled(t *testing.T) (*fixture, *process) {
 	t.Helper()
 	var p *process
-	f := start(t, setup{cfg: journaled, o: Options{CancelWait: 30 * time.Millisecond}, api: func(_ *fixture, q *process) { p = q }})
+	f := start(t, setup{cfg: journaled, o: Options{CancelWait: 30 * time.Millisecond, Lease: longLease}, api: func(_ *fixture, q *process) { p = q }})
 	f.o.CancelWait = 5 * time.Second
 	return f, p
 }
@@ -222,10 +222,11 @@ func TestJournaledRetryAndRerun(t *testing.T) {
 	})
 	turn := f.Submit("one")
 	<-started
-	// A command that is lost with the daemon leaves its sandbox and a busy
-	// profile behind, so the second one is refused and the third runs.
+	// The first command is lost with the daemon. The second one leaves the profile
+	// busy when it is stopped, so the third is refused and the fourth runs.
 	f.d.Restart()
 	<-started
+	f.d.ProfileSticks(true)
 	f.crash(p)
 	f.fresh()
 	f.end(turn, runtimetest.Done)

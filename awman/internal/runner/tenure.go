@@ -36,9 +36,11 @@ type tenure struct {
 	// up. The cause says which.
 	held context.Context
 	lose context.CancelCauseFunc
-	// quit ends the renewing, and done is closed when it has ended.
-	quit, done chan struct{}
-	once       sync.Once
+	// renewing is over when the renewing has to end, which quit does, and done is
+	// closed when it has ended.
+	renewing context.Context
+	quit     context.CancelFunc
+	done     chan struct{}
 }
 
 // errGivenUp is why a lease ended that the runner gave up itself.
@@ -58,6 +60,17 @@ var gone = map[string]bool{
 	daemon.LeaseLost: true, daemon.LeaseRequired: true, daemon.LeaseExpired: true, daemon.LeaseReleased: true,
 }
 
+// errNoLeases is how a turn fails beside an awman that has no leases. It takes no
+// notice of one in a request, so nothing would stop the sandbox of a runner that
+// has lost the thread.
+var errNoLeases = errors.New("the awman on this machine has no leases for sessions (session_leases), so it can't stop the sandbox of a runner that lost the thread: it has to be awman 0.16 or newer")
+
+// withoutLeases reports whether awman refused a lease because it has none to give,
+// and not because it doesn't know the session.
+func withoutLeases(err error) bool {
+	return daemon.NotFound(err) && daemon.Code(err) != daemon.SessionNotFound
+}
+
 // owner makes the name under which a runtime holds its leases. Each process
 // has its own, so that awman refuses a second one with the same epoch.
 func owner() string {
@@ -67,6 +80,15 @@ func owner() string {
 	}
 	return "botcore-awman/" + hex.EncodeToString(random[:])
 }
+
+// unleased is the error of a lease that awman did not give for a reason of its own,
+// with awman's code if it said so.
+type unleased struct {
+	code string
+	error
+}
+
+func (u *unleased) Unwrap() error { return u.error }
 
 // counts remembers how many leases a thread has had under its epoch of botcore.
 type counts struct {
@@ -151,16 +173,26 @@ func (s *session) epoch() uint64 {
 	return s.leased
 }
 
-// held reports whether the runner holds a lease on the session now.
-func (s *session) held() bool {
+// held reports whether the runner holds a lease on awman's session id now.
+func (s *session) held(id string) bool {
 	s.tmu.Lock()
 	defer s.tmu.Unlock()
-	return s.holds(s.id)
+	return s.holds(id)
 }
 
-// holds is held for any session of the thread. tmu is held.
+// holds is held with tmu held.
 func (s *session) holds(id string) bool {
 	return s.ten != nil && s.ten.session == id && s.ten.held.Err() == nil
+}
+
+// disown takes note that awman refused a request because the lease with this epoch
+// is not held any more. The goroutine that renews it can be a moment behind.
+func (s *session) disown(epoch uint64, code string) {
+	s.tmu.Lock()
+	defer s.tmu.Unlock()
+	if s.ten != nil && s.ten.epoch == epoch {
+		s.ten.lose(&leaseEnded{code})
+	}
 }
 
 // lost is why the runner doesn't hold the lease that it took last, or nil.
@@ -242,10 +274,11 @@ func (s *session) obtain(ctx context.Context, id string, seen uint64, create fun
 	}
 	l := daemon.Lease{Owner: s.rt.owner, Epoch: epoch, TTL: s.times.Awman}
 	sent := time.Now()
+	var got daemon.Held
 	if create != nil {
 		id, err = create(l)
 	} else {
-		_, err = s.rt.api.Claim(ctx, id, l)
+		got, err = s.rt.api.Claim(ctx, id, l)
 	}
 	switch {
 	case err != nil && ctx.Err() != nil:
@@ -255,15 +288,38 @@ func (s *session) obtain(ctx context.Context, id string, seen uint64, create fun
 		return "", errTaken
 	case err != nil && create != nil:
 		return "", err // the caller knows what the refusals of a new session mean
+	case withoutLeases(err):
+		return "", errNoLeases
 	case err != nil:
-		return "", fmt.Errorf("taking the lease on the thread's awman session: %w", clean(err))
+		return "", &unleased{daemon.Code(err), fmt.Errorf("taking the lease on the thread's awman session: %w", clean(err))}
+	}
+	if len(got.Stopping) > 0 {
+		s.log.Warn("awman stops what an earlier owner of the thread left behind", "session", id, "commands", got.Stopping)
 	}
 	s.leased = epoch
-	t := &tenure{session: id, epoch: epoch, quit: make(chan struct{}), done: make(chan struct{})}
+	t := &tenure{session: id, epoch: epoch, done: make(chan struct{})}
 	t.held, t.lose = context.WithCancelCause(context.Background())
+	t.renewing, t.quit = context.WithCancel(context.Background())
 	s.ten = t
 	go t.keep(s.rt.api, l, s.times, sent, s.owned, s.log)
 	return id, nil
+}
+
+// unprotected has fn run if the runner loses its lease because awman has none to
+// give any more. It returns what ends that.
+func (s *session) unprotected(fn func()) (stop func()) {
+	s.tmu.Lock()
+	t := s.ten
+	s.tmu.Unlock()
+	if t == nil {
+		return func() {}
+	}
+	forget := context.AfterFunc(t.held, func() {
+		if errors.Is(context.Cause(t.held), errNoLeases) {
+			fn()
+		}
+	})
+	return func() { forget() }
 }
 
 // letGo gives the session's lease up, if the runner has one. awman kills what
@@ -288,10 +344,10 @@ func (s *session) drop() {
 
 // end stops the renewing and releases the lease.
 func (t *tenure) end(api daemon.API, log interface{ Warn(string, ...any) }) {
-	t.once.Do(func() { close(t.quit) })
+	t.quit()
 	<-t.done
-	if cause := context.Cause(t.held); cause != nil && !errors.Is(cause, errGivenUp) && !errors.Is(cause, errUnowned) {
-		return // awman has ended it
+	if t.held.Err() != nil {
+		return // awman has ended it, or it is released already
 	}
 	t.lose(errGivenUp)
 	t.release(api, log)
@@ -335,7 +391,7 @@ func (t *tenure) keep(api daemon.API, l daemon.Lease, times lease.Times, sent ti
 	last := time.Now()
 	for {
 		select {
-		case <-t.quit:
+		case <-t.renewing.Done():
 			return
 		case <-over:
 			// The sandbox must go now, and not only when the lease has run out.
@@ -361,13 +417,24 @@ func (t *tenure) keep(api daemon.API, l daemon.Lease, times lease.Times, sent ti
 		if owned != nil && owned.Err() != nil {
 			continue // the next round releases
 		}
-		ctx, done := context.WithTimeout(context.Background(), times.Renew)
+		// Whoever gives the lease up doesn't wait for awman's answer to this. Should
+		// awman read it after the release, it refuses it.
+		ctx, done := context.WithTimeout(t.renewing, times.Renew)
+		drop := func() bool { return true }
+		if owned != nil {
+			drop = context.AfterFunc(owned, done)
+		}
 		at := time.Now()
 		_, err := api.Claim(ctx, t.session, l)
+		drop()
 		done()
 		switch c := daemon.Code(err); {
 		case err == nil:
 			until = at.Add(l.TTL)
+		case withoutLeases(err):
+			log.Error("another awman answers now, and it has no leases", "session", t.session, "error", err)
+			t.lose(errNoLeases)
+			return
 		case c != "" || daemon.NotFound(err):
 			// Also a session that is closed or gone: nothing is held then.
 			log.Error("awman has ended the runner's lease on the thread's session", "session", t.session, "error", err)
@@ -389,14 +456,12 @@ func (s *session) shut(ctx context.Context, id string, seen uint64) error {
 	if !s.holds(id) {
 		s.drop()
 		_, err := s.obtain(ctx, id, seen, nil)
+		var refused *unleased
 		switch {
-		case errors.Is(err, errTaken) || errors.Is(err, errUnowned) || ctx.Err() != nil:
-			return err
+		case errors.As(err, &refused) && (refused.code == daemon.SessionNotFound || refused.code == daemon.SessionClosing):
+			return nil // it is closed already, or about to be
 		case err != nil:
-			// awman gives no lease on a session in this state, such as one whose
-			// setup failed. Then nothing runs in it either.
-			err := s.rt.api.CloseSession(ctx, id, daemon.NoLease)
-			return clean(err)
+			return err
 		}
 	}
 	epoch := s.ten.epoch
@@ -404,7 +469,7 @@ func (s *session) shut(ctx context.Context, id string, seen uint64) error {
 	// Not released: the session is closed, and its lease goes with it.
 	t := s.ten
 	s.ten = nil
-	t.once.Do(func() { close(t.quit) })
+	t.quit()
 	<-t.done
 	t.lose(errGivenUp)
 	if err != nil && ctx.Err() != nil {
