@@ -535,8 +535,9 @@ $(PINNED_KIND):
 
 # The chaos demo: one job with a list of outside actions, while the sandbox, the runner, awman
 # and botcore are killed one after the other, beside a plain retry loop that dies at the same
-# points. It ends with an error if an action of the job arrived twice, a turn ended twice or a
-# sandbox is left. docs/chaos-demo.md says what it shows.
+# points. It does that on two threads: one of a plain agent, and one of aw with the journal. It
+# ends with an error if an action of the job arrived twice, a turn ended twice, a turn with the
+# journal isn't done or a sandbox is left. docs/chaos-demo.md says what it shows.
 #
 # On one machine, MODE is standin or kvm: kvm is the awman that Dockerfile.agent-host names, with
 # real microVMs, and needs Linux on x86-64, a /dev/kvm and Docker; standin plays awman and the
@@ -558,6 +559,7 @@ HELM             ?= helm
 KUBECTL          ?= kubectl
 CHAOS_DEMO_ARGS  ?=
 CHAOS_DEMO_GUEST         ?= botcore-chaos-demo-guest:latest
+CHAOS_DEMO_GUEST_AW      ?= botcore-chaos-demo-guest-aw:latest
 CHAOS_DEMO_BOTCORE_IMAGE ?= botcore-chaos-demo:dev
 CHAOS_DEMO_HOST_IMAGE    ?= botcore-chaos-demo-host:dev
 AWMAN_SHA256     := $(if $(wildcard Dockerfile.agent-host),$(shell sed -n 's/^ARG AWMAN_SHA256=//p' Dockerfile.agent-host))
@@ -566,7 +568,7 @@ CHAOS_DEMO_REAL     = $(if $(KUBE_CONTEXT),,$(if $(filter standin,$(MODE)),,$(if
 CHAOS_DEMO_WHERE    = $(if $(KUBE_CONTEXT),-context '$(KUBE_CONTEXT)' -namespace '$(NAMESPACE)' -kvm-gid '$(or $(KVM_GID),0)' -helm '$(HELM)' -kubectl '$(KUBECTL)' \
 	-botcore-image '$(CHAOS_DEMO_BOTCORE_IMAGE)' -host-image '$(CHAOS_DEMO_HOST_IMAGE)',$(if $(MODE),-mode $(MODE)))
 chaos-demo: chaos-demo-programs $(if $(CHAOS_DEMO_REAL),chaos-demo-awman chaos-demo-guest) $(if $(KUBE_CONTEXT),chaos-demo-guest)
-	$(CHAOS_DEMO)/chaosdemo -bin $(CHAOS_DEMO) -guest '$(CHAOS_DEMO_GUEST)' $(CHAOS_DEMO_WHERE) $(CHAOS_DEMO_ARGS)
+	$(CHAOS_DEMO)/chaosdemo -bin $(CHAOS_DEMO) -guest '$(CHAOS_DEMO_GUEST)' -guest-aw '$(CHAOS_DEMO_GUEST_AW)' $(CHAOS_DEMO_WHERE) $(CHAOS_DEMO_ARGS)
 chaos-demo-programs:
 	@mkdir -p $(CHAOS_DEMO)
 	cd server && go build -o ../$(CHAOS_DEMO)/botcore ./cmd/botcore
@@ -582,12 +584,15 @@ chaos-demo-awman:
 		echo '$(AWMAN_SHA256)  $(CHAOS_DEMO)/awman.new' | shasum -a 256 -c - && \
 		chmod +x $(CHAOS_DEMO)/awman.new && mv $(CHAOS_DEMO)/awman.new $(CHAOS_DEMO)/awman; \
 	fi
-# The image of the guests of e2e/agenthosts, whose agent is a shell script.
+# The images of the guests: that of e2e/agenthosts, whose agent is a shell script, and one with aw
+# and the components of the demo's manifest.
 chaos-demo-guest:
-	@mkdir -p $(CHAOS_DEMO)/guest
+	@mkdir -p $(CHAOS_DEMO)/guest $(CHAOS_DEMO)/guest-aw
 	cd e2e && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o ../$(CHAOS_DEMO)/guest/hostkit ./cmd/hostkit
 	cp e2e/agenthosts/guest/scripted $(CHAOS_DEMO)/guest/
 	docker build --quiet --platform linux/amd64 --tag '$(CHAOS_DEMO_GUEST)' --file e2e/agenthosts/guest/Dockerfile $(CHAOS_DEMO)/guest
+	cd awman && go run ./killtest/cmd/chaosdemo manifest > ../$(CHAOS_DEMO)/guest-aw/aw.toml
+	docker build --quiet --platform linux/amd64 --tag '$(CHAOS_DEMO_GUEST_AW)' --file awman/killtest/cmd/chaosdemo/Dockerfile $(CHAOS_DEMO)/guest-aw
 # The images for a cluster: botcore, and the agent hosts with the demo's program beside the
 # runner. Nothing is pushed: the nodes get them by `k3s ctr images import`, or from a registry
 # of yours under other names.

@@ -96,11 +96,10 @@ func TestRealDaemon(t *testing.T) {
 	if daemon.Code(err) != "session_not_ready" {
 		t.Errorf("a command: %v", err)
 	}
-	// The lease goes on over the restart below.
 	owned := daemon.Lease{Owner: "a", Epoch: 5, TTL: time.Minute}
 	n.Lease = &owned
 	mine, err := c.CreateSession(t.Context(), "leased", n)
-	if err != nil || mine.LeaseState != daemon.LeaseHeld || mine.Epoch != 5 {
+	if err != nil || mine.LeaseState != daemon.LeaseHeld || mine.Epoch != owned.Epoch {
 		t.Fatalf("a session with a lease: %+v, %v", mine, err)
 	}
 	n.Lease = nil
@@ -123,7 +122,27 @@ func TestRealDaemon(t *testing.T) {
 		got, err := c.Session(t.Context(), mine.ID)
 		return err == nil && got.Setup == daemon.SetupFailed
 	})
-	leased("before the restart")
+	leased("with a lease")
+	other := daemon.Lease{Owner: "b", Epoch: 6, TTL: time.Minute}
+	if _, err := c.Claim(t.Context(), mine.ID, other); err != nil {
+		t.Errorf("taking over: %v", err)
+	}
+	if _, err := c.Claim(t.Context(), mine.ID, owned); daemon.Code(err) != daemon.LeaseLost {
+		t.Errorf("renewing what is lost: %v", err)
+	}
+	if err := c.Release(t.Context(), mine.ID, 6); err != nil {
+		t.Errorf("releasing: %v", err)
+	}
+	if err := c.Release(t.Context(), mine.ID, 6); err != nil {
+		t.Errorf("releasing again: %v", err)
+	}
+	if _, err := c.Claim(t.Context(), mine.ID, other); daemon.Code(err) != daemon.LeaseLost {
+		t.Errorf("renewing what was released: %v", err)
+	}
+	owned.Epoch = 7
+	if _, err := c.Claim(t.Context(), mine.ID, owned); err != nil {
+		t.Errorf("a higher epoch after a release: %v", err)
+	}
 	if err := c.Cancel(t.Context(), "cmd_00000000000000000000000000000000"); !daemon.NotFound(err) {
 		t.Errorf("cancel: %v", err)
 	}
@@ -143,19 +162,16 @@ func TestRealDaemon(t *testing.T) {
 	if again, err := c.CreateSession(t.Context(), "k", n); err != nil || again.ID != made.ID {
 		t.Errorf("the key again: %+v, %v", again, err)
 	}
-	// A session whose setup had failed is still there, with its lease.
-	leased("after the restart")
-	if _, err := c.Claim(t.Context(), mine.ID, daemon.Lease{Owner: "b", Epoch: 6, TTL: time.Minute}); err != nil {
-		t.Errorf("taking over: %v", err)
+	// awman closes a session whose clone is not there when it starts, and its
+	// lease goes with it. Closing it once more is no error.
+	if got, err := c.Session(t.Context(), mine.ID); err != nil || !got.Closing || got.Epoch != 7 || got.LeaseState != daemon.LeaseFreed {
+		t.Errorf("the leased session after the restart: %+v, %v", got, err)
 	}
-	if _, err := c.Claim(t.Context(), mine.ID, owned); daemon.Code(err) != daemon.LeaseLost {
-		t.Errorf("renewing what is lost: %v", err)
+	if _, err := c.Claim(t.Context(), mine.ID, owned); err == nil {
+		t.Error("a closed session gave a lease")
 	}
-	if err := c.Release(t.Context(), mine.ID, 6); err != nil {
-		t.Errorf("releasing: %v", err)
-	}
-	if err := c.CloseSession(t.Context(), mine.ID, daemon.NoLease); err != nil {
-		t.Errorf("closing after the release: %v", err)
+	if err := c.CloseSession(t.Context(), mine.ID, 7); err != nil {
+		t.Errorf("closing what awman had closed: %v", err)
 	}
 	n.Branch = "botcore/u"
 	if _, err := c.CreateSession(t.Context(), "k", n); daemon.Code(err) != "idempotency_conflict" {

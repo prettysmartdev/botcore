@@ -21,27 +21,22 @@ import (
 	"github.com/prettysmartdev/botcore/sdk/client"
 )
 
-// leases is what an awman says it has when a command that its end interrupted
-// does not run again by itself: awman #208, restart recovery and leases.
-const leases = "session_leases"
-
 // kvm is the world of a machine with KVM: the real awman from its release, the
 // real runner botcore-awman, and a microVM for each turn. The agent in it is a
-// shell script, so no model is called. awman clones from a Git server on the
-// loopback and pushes each thread's branch there.
+// shell script, or aw with the model of model.go. awman clones from a Git server on
+// the loopback and pushes each thread's branch there.
 type kvm struct {
 	local
-	self, awman, guest string
+	self, awman string
+	guest       guestImages
 
 	home, socket string
 	gitAt        string
 	git          *proc
 	daemon, run  *proc
-	version      string
-	has          []string // awman's capabilities
 }
 
-func newKVM(bin, self, awmanPath, guest string) world {
+func newKVM(bin, self, awmanPath string, guest guestImages) world {
 	// On a real disk: awman keeps the guests' disks there, and /tmp can be memory.
 	return &kvm{local: local{bin: bin, root: "/var/tmp"}, self: self, awman: awmanPath, guest: guest}
 }
@@ -53,21 +48,25 @@ func (k *kvm) title() string {
 		version = "awman"
 	}
 	return "Chaos demo with the REAL " + version + " and its microVMs, on this machine. botcore, the runner botcore-awman, awman and the ledger are real. " +
-		"The agent in each microVM is a shell script, so no model is called."
+		agentsAre
 }
 
 // bound has room for a turn whose runner died: it ends when botcore's lease has
 // run out, and the next one waits until the old sandbox is stopped.
 func (k *kvm) bound() time.Duration { return 4 * time.Minute }
 
-func (k *kvm) bot() client.NewBot {
-	return client.NewBot{Name: "shop", Runtime: "coder", Refs: map[string]string{"repo": "http://" + k.gitAt + "/shop.git", "base": "main"}}
+func (k *kvm) bot(runtime string) client.NewBot {
+	return client.NewBot{Name: "shop-" + runtime, Runtime: runtime, Refs: map[string]string{"repo": "http://" + k.gitAt + "/shop.git", "base": "main"}}
 }
 
-func (k *kvm) prompt(name string, acts []string) string {
-	_, port, _ := strings.Cut(k.ledgerAt, ":")
+func (k *kvm) prompt(runtime, name string, acts []string) string {
+	return guestPrompt(runtime, name, acts, portOf(k.ledgerAt))
+}
+
+func portOf(addr string) int {
+	_, port, _ := strings.Cut(addr, ":")
 	n, _ := strconv.Atoi(port)
-	return guestScript(name, acts, n)
+	return n
 }
 
 func (k *kvm) start(ctx context.Context) error {
@@ -77,9 +76,6 @@ func (k *kvm) start(ctx context.Context) error {
 	if _, err := os.Stat(k.awman); err != nil {
 		return fmt.Errorf("there is no awman at %s: `make chaos-demo` fetches the release that botcore is built for", k.awman)
 	}
-	if out, err := exec.CommandContext(ctx, "docker", "image", "inspect", "--format", "{{.Id}}", k.guest).CombinedOutput(); err != nil {
-		return fmt.Errorf("Docker doesn't have the image %s of the guests, which `make chaos-demo` builds: %w\n%s", k.guest, err, out)
-	}
 	// The runner wants 18 seconds or more to stop a microVM within a lease.
 	k.lease = 20 * time.Second
 	if err := k.begin(ctx, k.self); err != nil {
@@ -87,10 +83,22 @@ func (k *kvm) start(ctx context.Context) error {
 	}
 	k.home = filepath.Join(k.dir, "a")
 	k.socket = filepath.Join(k.home, "data", "daemon", "api.sock")
-	for _, d := range []string{filepath.Join(k.home, "agents"), filepath.Dir(k.socket), filepath.Join(k.dir, "home"), filepath.Join(k.dir, "git")} {
+	// awman takes the manifests of aw from the home of its user.
+	manifests := filepath.Join(k.dir, "home", ".aw", "manifests")
+	for _, d := range []string{filepath.Join(k.home, "agents"), filepath.Dir(k.socket), manifests, filepath.Join(k.dir, "git")} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return err
 		}
+	}
+	// The images as files, under the names that awman looks for. awman only reads those. With
+	// Docker as their source it would want to build them again from the thread's repository.
+	images := map[string]any{}
+	for name, image := range k.guest.byName() {
+		file := filepath.Join(k.dir, strings.ReplaceAll(name, ":", "-")+".tar")
+		if out, err := exec.CommandContext(ctx, "docker", "save", "--output", file, image).CombinedOutput(); err != nil {
+			return fmt.Errorf("Docker doesn't have the image %s of the guests, which `make chaos-demo` builds: %w\n%s", image, err, out)
+		}
+		images[name] = map[string]any{"type": "archive", "path": file}
 	}
 	k.gitAt = freeAddr()
 	k.git = &proc{name: "the Git server", path: k.self, args: []string{"git", "-lifeline", "-listen", k.gitAt, "-root", filepath.Join(k.dir, "git"), "shop"},
@@ -101,18 +109,21 @@ func (k *kvm) start(ctx context.Context) error {
 	if err := waitFor(ctx, 20*time.Second, "the Git server to listen (see "+k.git.log+")", func() bool { return dials(k.gitAt) }); err != nil {
 		return err
 	}
-	_, port, _ := strings.Cut(k.ledgerAt, ":")
-	ledgerPort, _ := strconv.Atoi(port)
+	ledger, journal := portOf(k.ledgerAt), portOf(freeAddr())
 	config := map[string]any{
 		"runtime": map[string]any{"kind": "builtin", "builtin": map[string]any{
 			"stateDir": filepath.Join(k.dir, "b"), "vcpus": 1, "memory": "512MiB", "rootDisk": "2GiB", "mountQuota": "1GiB",
-			// A guest reaches no private address. The ledger is on this machine's
-			// loopback, and this is awman's way to let a guest get there.
-			"network": map[string]any{"mode": "allowlist", "allow": []string{"example.com"}, "hostPorts": []int{ledgerPort}},
-			// The image of the guests as Docker has it, under the name that awman looks for.
-			"images": map[string]any{"awman-shop-scripted:latest": map[string]any{"type": "docker-local", "reference": k.guest}},
+			"network": map[string]any{"mode": "allowlist", "allow": []string{"example.com"}},
+			"images":  images,
+			// awman gets only the default agent's image when it makes a clone. With its
+			// builder it gets that of another agent when that one starts.
+			"builder": map[string]any{"enabled": true},
 		}},
-		"agents": map[string]any{"auth": map[string]any{"mode": "none", "refresh": map[string]any{"enabled": false}}},
+		// A guest reaches no private address. The ledger, with the model in it, and the
+		// journal are on this machine's loopback, and this is awman's way to let a guest
+		// get there.
+		"network": map[string]any{"hostPorts": []int{ledger, journal}},
+		"agents":  map[string]any{"auth": map[string]any{"mode": "none", "refresh": map[string]any{"enabled": false}}},
 		"daemon": map[string]any{"maxConcurrentJobs": 2, "features": map[string]any{"worker": map[string]any{
 			"enabled": true, "maxConcurrentJobs": 2, "pull": map[string]any{"enabled": false}}}},
 	}
@@ -126,6 +137,9 @@ func (k *kvm) start(ctx context.Context) error {
 	if err := os.WriteFile(filepath.Join(k.home, "agents", "scripted.toml"), []byte(scripted), 0o600); err != nil {
 		return err
 	}
+	if err := os.WriteFile(filepath.Join(manifests, manifestName+".toml"), []byte(awManifest(guestHost, ledger, journal)), 0o600); err != nil {
+		return err
+	}
 	// HOME, so that awman reads and writes nothing of this user's own.
 	k.daemon = &proc{name: "awman", path: k.awman, args: []string{"daemon", "start"}, log: filepath.Join(k.dir, "awman.log"), bare: true,
 		env: []string{"HOME=" + filepath.Join(k.dir, "home"), "AWMAN_HOME=" + k.home, "AWMAN_AGENTS_DEFAULT=scripted"}}
@@ -133,8 +147,25 @@ func (k *kvm) start(ctx context.Context) error {
 		return err
 	}
 	file := filepath.Join(k.dir, "botcore-awman.toml")
-	runner := fmt.Sprintf("botcore = %q\nawman_socket = %q\nmax_threads = 2\nfinish_timeout = \"5s\"\n\n[[runtime]]\nname = \"coder\"\nagent = \"scripted\"\non_interrupt = \"stop\"\nrepos = [%q]\n",
-		"http://"+k.botcoreAt, k.socket, "http://"+k.gitAt+"/*")
+	runner := fmt.Sprintf(`botcore = %q
+awman_socket = %q
+max_threads = 2
+finish_timeout = "5s"
+journal_port = %d
+
+[[runtime]]
+name = %q
+agent = "scripted"
+on_interrupt = "stop"
+repos = [%[5]q]
+
+[[runtime]]
+name = %[6]q
+agent = "aw"
+journal = true
+manifest = %[7]q
+repos = [%[5]q]
+`, "http://"+k.botcoreAt, k.socket, journal, plain, "http://"+k.gitAt+"/*", journaled, manifestName)
 	if err := os.WriteFile(file, []byte(runner), 0o600); err != nil {
 		return err
 	}
@@ -143,8 +174,7 @@ func (k *kvm) start(ctx context.Context) error {
 	return k.run.start()
 }
 
-// startDaemon starts awman and waits until it answers. It keeps what awman
-// says of itself.
+// startDaemon starts awman and waits until it answers.
 func (k *kvm) startDaemon(ctx context.Context) error {
 	if err := k.daemon.start(); err != nil {
 		return err
@@ -155,10 +185,7 @@ func (k *kvm) startDaemon(ctx context.Context) error {
 	}
 	defer api.Close()
 	return waitFor(ctx, time.Minute, "awman to answer (see "+k.daemon.log+")", func() bool {
-		status, err := api.Status(ctx)
-		if err == nil {
-			k.version, k.has = status.Version, status.Capabilities
-		}
+		_, err := api.Status(ctx)
 		return err == nil || !k.daemon.running()
 	})
 }
@@ -213,15 +240,6 @@ func (k *kvm) sandboxes(context.Context) ([]string, error) {
 		out = append(out, fmt.Sprintf("the microVM of the process %d", pid))
 	}
 	return out, nil
-}
-
-func (k *kvm) skip(_ context.Context, victim string) string {
-	if (victim == awman || victim == machine) && !slices.Contains(k.has, leases) {
-		return fmt.Sprintf("awman %s does not take a turn back when it starts again, so the turn would only fail, and that shows no recovery. "+
-			"The demo kills awman once botcore is built for an awman with restart recovery and leases (awman #208), which says so with %q. "+
-			"`-kill-awman yes` kills this one all the same.", k.version, leases)
-	}
-	return ""
 }
 
 func (k *kvm) kill(ctx context.Context, victim string, _ *turn) (string, error) {

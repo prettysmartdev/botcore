@@ -71,6 +71,7 @@ func (l *ledger) handler() http.Handler {
 	for _, kind := range kinds {
 		mux.HandleFunc("POST /"+kind, func(w http.ResponseWriter, r *http.Request) { l.arrive(w, r, kind) })
 	}
+	mux.HandleFunc("POST /v1/chat/completions", answer)
 	mux.HandleFunc("GET /records", l.list)
 	mux.HandleFunc("POST /hold", func(_ http.ResponseWriter, r *http.Request) {
 		l.mu.Lock()

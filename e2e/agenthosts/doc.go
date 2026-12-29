@@ -22,8 +22,8 @@
 // the cluster are the same. These parts are played:
 //
 //   - awman is a small server in front of the stand-in of awman/killtest, see
-//     cmd/hostkit/standin.go. It clones and pushes nothing, and forgets everything when it
-//     ends. What awman itself does when it is killed or started again isn't tried with it.
+//     cmd/hostkit/standin.go. It keeps awman's rules for leases, clones and pushes nothing,
+//     and forgets everything when it ends. What awman itself does when it is killed or started again isn't tried with it.
 //   - A sandbox is a process, fakeagent, in awman's container. What a microVM keeps an
 //     agent from isn't tried either.
 //   - /dev/kvm on the nodes is a file of the right kind that nothing can open to any use, and
@@ -40,9 +40,9 @@
 // No sandbox may be left on a node, by the node's list of processes. And with "kvm", the
 // files of each turn that ended well must be on its thread's branch in Git.
 //
-// The runtime is a plain one, without a journal, as awman 0.15.3 can give it. So a turn that
-// loses its host fails, and its thread goes on with the next one.
+// The runtime is a plain one, without a journal. So a turn that loses its host or its awman
+// fails, and its thread goes on with the next one.
 //
-// Not tried are a real cloud with its disks and its network, a journal with awman's own
-// agent, and what awman 0.16 brings: that a turn survives the end of awman.
+// Not tried are a real cloud with its disks and its network, and a journal, with which such a
+// turn goes on. The chaos demo in awman/killtest/cmd/chaosdemo shows that in a cluster.
 package agenthosts
