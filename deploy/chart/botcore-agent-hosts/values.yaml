@@ -36,7 +36,7 @@ botcore:
 #     repos: [https://github.com/acme/*]   # required: the repositories that a thread may name, with * for a part of a path
 #     turnTimeout: 2h          # stops a turn that runs for longer. Without it there is no limit
 #     onInterrupt: stop        # what becomes of a turn that was cut off
-# README.md has those for a journal, which the awman in this image can't do yet.
+# README.md has those for a journal, with which a turn that was cut off goes on where it was.
 runtimes: []
 
 # How many threads an agent host holds at once, each in a microVM of its own. It is
@@ -70,7 +70,7 @@ network:
   mode: allowlist
   # Such as api.anthropic.com, or *.example.com for a domain and all below it.
   allow: []
-  # TCP ports on the pod's own loopback that an agent may reach, at host.builtin.internal. Something
+  # TCP ports on the pod's own loopback that an agent may reach, at host.awman.internal. Something
   # in the pod has to listen there. A runtime with a journal gets the journal's port by itself.
   hostPorts: []
 
@@ -100,6 +100,9 @@ awman:
   # Definitions of your own agents: name -> TOML, as in awman's agents/NAME.toml. The runner needs
   # one with an [automation] table.
   agents: {}
+  # Manifests of the agent aw: name -> TOML. A runtime with a journal names one of them. README.md
+  # has a whole one. They are no place for a key: a manifest names the variable that has it.
+  manifests: {}
   resources:
     requests:
       # null is slots times guest.vcpus.

@@ -121,7 +121,8 @@
             "type": "boolean"
           },
           "manifest": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^$|^[a-z0-9][a-z0-9_-]{0,63}$"
           },
           "effects": {
             "type": "object",
@@ -382,9 +383,20 @@
                 "cursor",
                 "copilot",
                 "cline",
-                "antigravity"
+                "antigravity",
+                "aw"
               ]
             }
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "manifests": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
           },
           "additionalProperties": {
             "type": "string",

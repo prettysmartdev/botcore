@@ -263,6 +263,7 @@ func TestHostsConfig(t *testing.T) {
 		"runtime.builtin.network.mode":             "allowlist",
 		"runtime.builtin.network.allow":            []any{"a.example.com"},
 		"runtime.builtin.network.hostPorts":        nil,
+		"network":                                  nil,
 		"runtime.builtin.imageSource.registry":     "registry.example.com",
 		"runtime.builtin.images":                   nil,
 		"runtime.builtin.builder":                  nil,
@@ -283,7 +284,7 @@ func TestHostsConfig(t *testing.T) {
 			t.Errorf("the runner's file doesn't have %s:\n%s", line, runner)
 		}
 	}
-	if s := theSet(t, "in-cluster.yaml"); fmt.Sprint(digIn(t, s.config("awman-config"), "runtime.builtin.network.hostPorts")) != "[7071]" {
+	if s := theSet(t, "in-cluster.yaml"); fmt.Sprint(digIn(t, s.config("awman-config"), "network.hostPorts")) != "[7071]" || digIn(t, s.config("awman-config"), "runtime.builtin.network.hostPorts") != nil {
 		t.Error("the journal's port isn't open for the agent")
 	}
 	// network.hostPorts adds to the journal's, and each port is there once.
@@ -292,9 +293,44 @@ func TestHostsConfig(t *testing.T) {
 		if file == "plain.yaml" {
 			s = theSet(t, file, "--set", "network.hostPorts={9000,9001}")
 		}
-		if got := fmt.Sprint(digIn(t, s.config("awman-config"), "runtime.builtin.network.hostPorts")); got != want {
+		if got := fmt.Sprint(digIn(t, s.config("awman-config"), "network.hostPorts")); got != want {
 			t.Errorf("with %s, the agent reaches the ports %s of the pod and not %s", file, got, want)
 		}
+	}
+}
+
+// The manifests get to where awman looks for those of aw: in its home, under the name that a
+// runtime has for one.
+func TestHostsManifests(t *testing.T) {
+	s := theSet(t, "in-cluster.yaml", "--set", "awman.manifests.another=x")
+	if got := s.config("aw-manifest-1"); s.config("aw-manifest-0") != "x" || !strings.Contains(got, "AW_JOURNAL_TOKEN") {
+		t.Errorf("the pod's annotations don't have the manifests: %q", got)
+	}
+	var files []string
+	for _, v := range s.Spec.Template.Spec.Volumes {
+		if v["name"] != "awman-config" {
+			continue
+		}
+		for _, item := range dig(v, "downwardAPI.items").([]any) {
+			files = append(files, fmt.Sprint(dig(item, "path"), " ", dig(item, "fieldRef.fieldPath")))
+		}
+	}
+	const ours = "metadata.annotations['agent-hosts.botcore.prettysmart.dev/"
+	if want := []string{"config.json " + ours + "awman-config']", "manifests/another.toml " + ours + "aw-manifest-0']", "manifests/aw.toml " + ours + "aw-manifest-1']"}; !slices.Equal(files, want) {
+		t.Errorf("awman's files are %q and not %q", files, want)
+	}
+	home := ""
+	for _, e := range s.container(t, "awman").Env {
+		if e.Name == "HOME" {
+			home = e.Value
+		}
+	}
+	copies := "cp /etc/awman/manifests/*.toml " + home + "/.aw/manifests/"
+	if script := strings.Join(s.container(t, "prepare").Command, " "); home == "" || !strings.Contains(script, copies) {
+		t.Errorf("the container prepare doesn't run %q:\n%s", copies, script)
+	}
+	if script := strings.Join(theSet(t, "plain.yaml").container(t, "prepare").Command, " "); strings.Contains(script, "manifests") {
+		t.Errorf("without manifests, prepare looks for some:\n%s", script)
 	}
 }
 
@@ -372,7 +408,18 @@ func TestHostsRefused(t *testing.T) {
 		{"a port of the pod without a network", "network.mode=none,network.hostPorts={9000}", "network.hostPorts has a meaning only with a network"},
 		{"the port of the names", "network.hostPorts={53}", "network.hostPorts has 53"},
 		{"a port that is none", "network.hostPorts={70000}", "network"},
-		{"a port in awman's own configuration", "awman.config.runtime.builtin.network.hostPorts={9000}", "set network.hostPorts"},
+		{"a port in awman's own configuration", "awman.config.network.hostPorts={9000}", "awman.config has network.hostPorts, which the chart sets itself: set network.hostPorts"},
+		{"a port under its older name", "awman.config.runtime.builtin.network.hostPorts={9000}", "set network.hostPorts"},
+		{"a port as a variable of awman", "awman.env[0].name=AWMAN_NETWORK_HOST_PORTS,awman.env[0].value=[9000]", "awman.env has AWMAN_NETWORK_HOST_PORTS"},
+		{"something in the way of the ports", "awman.config.network=a", "something else than an object at network"},
+		{"a journal for another agent than aw", "runtimes[0].journal=true", "only aw asks a journal"},
+		{"aw without a journal", "runtimes[0].agent=aw", "has the agent aw and no journal"},
+		{"a manifest without a journal", "runtimes[0].manifest=aw", "has manifest, which has a meaning only with journal: true"},
+		{"effects without a journal", "runtimes[0].effects.shell=once", "has effects, which has a meaning only with journal: true"},
+		{"older files without a journal", "runtimes[0].allowOlderFiles=true", "has allowOlderFiles, which has a meaning only with journal: true"},
+		{"a snapshot of each call without a journal", "runtimes[0].snapshot=call", "has snapshot: call, which needs journal: true"},
+		{"a manifest with the name of a file", "awman.manifests.Aw=x", "'Aw' does not match pattern"},
+		{"our own agent with a name that awman has now", "awman.agents.aw=x", "aw"},
 		{"too little memory", "awman.resources.limits.memory=4225Mi", "4225Mi (awman.resources.limits.memory), and 2 slots with microVMs of 2048 MiB need at least 4226Mi"},
 		{"too little memory from the values", "memory.base=0,memory.cachePerSlot=0", "what the values under memory make"},
 		{"too short a grace period", "drain.terminationGracePeriodSeconds=569", "is 569, but a pod may take 570 seconds to stop"},
@@ -427,6 +474,44 @@ func TestHostsRefused(t *testing.T) {
 			}
 		})
 	}
+}
+
+// What can't work with a journal, from values that do.
+func TestHostsJournalRefused(t *testing.T) {
+	for _, c := range []struct{ what, set, says string }{
+		{"no manifest", "runtimes[0].manifest=", "has a journal and no manifest"},
+		{"a manifest that isn't there", "runtimes[0].manifest=other", "names the manifest other, which awman.manifests doesn't have"},
+		{"a manifest with another address", "awman.manifests.aw=url = http://127.0.0.1:7071", "doesn't have "},
+		{"a turn that stops", "runtimes[0].onInterrupt=stop", "a turn that was cut off always runs again"},
+		{"older files", "runtimes[0].snapshot=turn", "older files than its stored calls left"},
+		{"no network", "network.mode=none,network.allow=null", "needs a network"},
+	} {
+		t.Run(c.what, func(t *testing.T) {
+			t.Parallel()
+			_, errs, err := hostsTemplate(helm4, newest, "-f", hosts+"/ci/in-cluster.yaml", "--set", c.set)
+			if err == nil {
+				t.Fatalf("the chart takes %s", c.set)
+			}
+			if !strings.Contains(errs, c.says) {
+				t.Errorf("the message doesn't say %q:\n%s", c.says, errs)
+			}
+		})
+	}
+	// Each part that a manifest needs is asked for.
+	data, err := os.ReadFile(hosts + "/ci/in-cluster.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range []string{"host.awman.internal:7071", "plain_http_host", "AW_JOURNAL_TOKEN", "history"} {
+		file := filepath.Join(t.TempDir(), "values.yaml")
+		if err := os.WriteFile(file, []byte(strings.ReplaceAll(string(data), part, "x")), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, errs, err := hostsTemplate(helm4, newest, "-f", file); err == nil || !strings.Contains(errs, "doesn't have "+part+":") {
+			t.Errorf("a manifest without %s: %v %s", part, err, errs)
+		}
+	}
+	hostsRender(t, helm4, newest, "-f", hosts+"/ci/in-cluster.yaml", "--set", "runtimes[0].snapshot=turn,runtimes[0].allowOlderFiles=true")
 }
 
 func TestHostsNotRefused(t *testing.T) {

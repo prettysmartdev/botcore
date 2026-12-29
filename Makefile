@@ -325,7 +325,15 @@ AGENT_HOST_IMAGE     ?= $(IMAGE)-agent-host
 AGENT_HOST_IMAGE_TAG  = $(AGENT_HOST_IMAGE):$(or $(VERSION:v%=%),dev)
 # The awman in the image of the agent hosts, which Dockerfile.agent-host names. Inside its build
 # that file isn't there, and the build says it instead.
-AWMAN_VERSION := $(if $(wildcard Dockerfile.agent-host),$(shell sed -n 's/^ARG AWMAN_VERSION=//p' Dockerfile.agent-host))
+#
+# For developers: AWMAN_BINARY=/a/path/awman puts an awman that you have built in its place, in
+# agent-host-image, e2e-agent-hosts and chaos-demo. Its version is then "local-" and the start of
+# its checksum, in the image's label and in `botcore-awman version`, so that nobody takes such an
+# image for a release. What a release pushes can't be built with it.
+AWMAN_BINARY  ?=
+AWMAN_LOCAL   := $(if $(AWMAN_BINARY),$(shell sha256sum '$(AWMAN_BINARY)' | cut -c 1-12))
+AWMAN_VERSION := $(if $(AWMAN_BINARY),local-$(AWMAN_LOCAL),$(if $(wildcard Dockerfile.agent-host),$(shell sed -n 's/^ARG AWMAN_VERSION=//p' Dockerfile.agent-host)))
+NO_AWMAN_BINARY = $(if $(AWMAN_BINARY),$(error $@ takes only the awman that Dockerfile.agent-host names: leave AWMAN_BINARY out))
 
 # One binary as a release has it, static and for any system: GOOS=... GOARCH=... OUT=...
 OUT ?= $(CURDIR)/bin/botcore
@@ -361,9 +369,13 @@ image:
 operator-image:
 	docker buildx build --load --file Dockerfile.operator --tag '$(OPERATOR_IMAGE_TAG)' --build-arg 'VERSION=$(VERSION)' --build-arg 'COMMIT=$(COMMIT)' .
 
-# The image of the agent hosts, which there is for one processor only.
+# The image of the agent hosts, which there is for one processor only. AWMAN_BINARY takes the place
+# of the stage "awman" in the file. It gets a directory of its own, as all of it goes to the build.
 agent-host-image:
+	$(if $(AWMAN_BINARY),$(if $(AWMAN_LOCAL),,$(error there is no awman at AWMAN_BINARY=$(AWMAN_BINARY))))
+	$(if $(AWMAN_BINARY),@rm -rf dist/awman-local && mkdir -p dist/awman-local && cp '$(AWMAN_BINARY)' dist/awman-local/awman-linux-amd64)
 	docker buildx build --load --platform linux/amd64 --file Dockerfile.agent-host --tag '$(AGENT_HOST_IMAGE_TAG)' \
+		$(if $(AWMAN_BINARY),--build-context awman=dist/awman-local --build-arg 'AWMAN_VERSION=$(AWMAN_VERSION)') \
 		--build-arg 'VERSION=$(VERSION)' --build-arg 'COMMIT=$(COMMIT)' .
 
 # What a release pushes: the image for both processors in one file. That needs a
@@ -390,7 +402,7 @@ operator-image-load:
 	skopeo copy oci-archive:dist/operator-image.tar 'docker-archive:dist/operator-image-here.tar:$(OPERATOR_IMAGE_TAG)'
 	docker load --input dist/operator-image-here.tar
 agent-host-image-archive:
-	@mkdir -p dist
+	$(NO_AWMAN_BINARY)@mkdir -p dist
 	docker buildx build --platform linux/amd64 --provenance=false --output type=oci,dest=dist/agent-host-image.tar \
 		--file Dockerfile.agent-host --build-arg 'VERSION=$(VERSION)' --build-arg 'COMMIT=$(COMMIT)' .
 agent-host-image-load:
@@ -436,7 +448,7 @@ test-agent-host-image:
 # downloads the binary, compares the checksum, and asks GitHub, for which gh needs a token.
 .PHONY: verify-awman
 verify-awman:
-	@mkdir -p dist/awman
+	$(NO_AWMAN_BINARY)@mkdir -p dist/awman
 	curl --fail --silent --show-error --location --proto '=https' --retry 5 --output dist/awman/awman-linux-amd64 \
 		'https://github.com/prettysmartdev/awman/releases/download/$(AWMAN_VERSION)/awman-linux-amd64'
 	echo "$$(node tools/release/awman.mjs sha256)  dist/awman/awman-linux-amd64" | sha256sum --check
@@ -559,10 +571,12 @@ chaos-demo-programs:
 	@mkdir -p $(CHAOS_DEMO)
 	cd server && go build -o ../$(CHAOS_DEMO)/botcore ./cmd/botcore
 	cd awman && go build -o ../$(CHAOS_DEMO)/ ./killtest/cmd/chaosdemo ./killtest/cmd/runner ./killtest/cmd/fakeawman ./killtest/cmd/fakeagent ./cmd/botcore-awman
-# awman from its release, with the checksum that the image of the agent hosts has.
+# awman from its release, with the checksum that the image of the agent hosts has, or AWMAN_BINARY.
 chaos-demo-awman:
 	@mkdir -p $(CHAOS_DEMO)
-	@if ! echo '$(AWMAN_SHA256)  $(CHAOS_DEMO)/awman' | shasum -a 256 -c - >/dev/null 2>&1; then \
+	@if [ -n '$(AWMAN_BINARY)' ]; then \
+		cp '$(AWMAN_BINARY)' $(CHAOS_DEMO)/awman.new && chmod +x $(CHAOS_DEMO)/awman.new && mv $(CHAOS_DEMO)/awman.new $(CHAOS_DEMO)/awman; \
+	elif ! echo '$(AWMAN_SHA256)  $(CHAOS_DEMO)/awman' | shasum -a 256 -c - >/dev/null 2>&1; then \
 		curl --fail --silent --show-error --location --proto '=https' --retry 5 --output $(CHAOS_DEMO)/awman.new \
 			'https://github.com/prettysmartdev/awman/releases/download/$(AWMAN_VERSION)/awman-linux-amd64' && \
 		echo '$(AWMAN_SHA256)  $(CHAOS_DEMO)/awman.new' | shasum -a 256 -c - && \

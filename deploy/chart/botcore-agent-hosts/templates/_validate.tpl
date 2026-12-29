@@ -51,12 +51,61 @@ has no default. Each message says what is wrong and what to change.
 {{- if and (include "agentHosts.journal" .) (eq $v.network.mode "none") -}}
 {{- fail "a runtime with a journal needs a network: with network.mode none, the agent can't reach the journal" -}}
 {{- end -}}
+{{- include "agentHosts.validateJournal" . -}}
 {{- if $v.autoscaling.enabled -}}
 {{- if gt (int $v.autoscaling.minReplicas) (int $v.autoscaling.maxReplicas) -}}
 {{- fail (printf "autoscaling.minReplicas (%d) is greater than autoscaling.maxReplicas (%d)" (int $v.autoscaling.minReplicas) (int $v.autoscaling.maxReplicas)) -}}
 {{- end -}}
 {{- if not $v.autoscaling.metrics -}}
 {{- fail "there is nothing to scale by: set autoscaling.metrics. The CPU of an agent host says little about the turns that wait" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+What the runner would refuse when it starts, or awman and the agent only in a turn. The runner
+can't read a manifest, and a turn whose agent doesn't reach the journal fails after a microVM has
+started for it.
+*/}}
+{{- define "agentHosts.validateJournal" -}}
+{{- $v := .Values -}}
+{{- range $r := $v.runtimes -}}
+{{- if $r.journal -}}
+{{- if ne $r.agent "aw" -}}
+{{- fail (printf "the runtime %s has journal: true and the agent %s, but only aw asks a journal before it does something: set agent: aw, or take journal out" $r.name $r.agent) -}}
+{{- end -}}
+{{- if not $r.manifest -}}
+{{- fail (printf "the runtime %s has a journal and no manifest: put aw's manifest into awman.manifests, and name it in the runtime's manifest" $r.name) -}}
+{{- end -}}
+{{- if not (hasKey $v.awman.manifests $r.manifest) -}}
+{{- fail (printf "the runtime %s names the manifest %s, which awman.manifests doesn't have: put aw's manifest there under that name" $r.name $r.manifest) -}}
+{{- end -}}
+{{- $text := get $v.awman.manifests $r.manifest -}}
+{{- range $part, $why := dict
+  "host.awman.internal:7071" "the address at which the agent reaches the journal, in url and in the permission http"
+  "plain_http_host" "without it, aw doesn't send its token to that address"
+  "AW_JOURNAL_TOKEN" "the variable with the agent's token for the journal"
+  "history" "the journal needs history = true, or the agent doesn't know what was said before" -}}
+{{- if not (contains $part $text) -}}
+{{- fail (printf "the manifest %s in awman.manifests doesn't have %s: %s. README.md has a whole one" $r.manifest $part $why) -}}
+{{- end -}}
+{{- end -}}
+{{- if $r.onInterrupt -}}
+{{- fail (printf "the runtime %s has a journal and onInterrupt: with a journal, a turn that was cut off always runs again and gets its finished calls back. Take onInterrupt out" $r.name) -}}
+{{- end -}}
+{{- if and (eq (default "call" $r.snapshot) "turn") (not $r.allowOlderFiles) -}}
+{{- fail (printf "the runtime %s has a journal and snapshot: turn, so a turn that goes on in another pod would have older files than its stored calls left: take snapshot out, or set allowOlderFiles: true to accept that" $r.name) -}}
+{{- end -}}
+{{- else -}}
+{{- if eq $r.agent "aw" -}}
+{{- fail (printf "the runtime %s has the agent aw and no journal, and awman doesn't run aw that way: set journal: true, with a manifest" $r.name) -}}
+{{- end -}}
+{{- range $key := list "manifest" "effects" "allowOlderFiles" -}}
+{{- if get $r $key }}{{ fail (printf "the runtime %s has %s, which has a meaning only with journal: true" $r.name $key) }}{{ end -}}
+{{- end -}}
+{{- if eq (default "turn" $r.snapshot) "call" -}}
+{{- fail (printf "the runtime %s has snapshot: call, which needs journal: true: only the journal knows when a call ends" $r.name) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -129,6 +178,7 @@ has no default. Each message says what is wrong and what to change.
   "runtime.builtin.network.mode" "set network.mode"
   "runtime.builtin.network.allow" "set network.allow"
   "runtime.builtin.network.hostPorts" "set network.hostPorts"
+  "network.hostPorts" "set network.hostPorts, which is a value of the chart"
   "daemon.maxConcurrentJobs" "set slots"
   "daemon.network" "awman has no network listener here, only its socket"
   "daemon.features" "only the runner gives this awman work"
@@ -141,7 +191,7 @@ has no default. Each message says what is wrong and what to change.
 {{- if $there }}{{ fail (printf "awman.config has %s, which the chart sets itself: %s" $path $instead) }}{{ end -}}
 {{- end -}}
 {{- /* A value that isn't an object would take the place of what the chart sets below it. */ -}}
-{{- range $path := list "agents" "runtime" "runtime.builtin" "runtime.builtin.network" "runtime.builtin.images" "runtime.builtin.registries" "daemon" -}}
+{{- range $path := list "agents" "runtime" "runtime.builtin" "runtime.builtin.network" "runtime.builtin.images" "runtime.builtin.registries" "network" "daemon" -}}
 {{- $at := $v.awman.config -}}
 {{- $there := true -}}
 {{- range $key := splitList "." $path -}}
@@ -152,7 +202,7 @@ has no default. Each message says what is wrong and what to change.
 
 {{- $names := list -}}
 {{- range $v.awman.env -}}
-{{- if regexMatch "^(HOME|DOCKER_CONFIG|XDG_.*|MSB_.*|AWMAN_HOME|AWMAN_AGENTS_DEFAULT|AWMAN_RUNTIME_.*|AWMAN_DAEMON_.*|AWMAN_WORK_SERVERS_.*)$" .name -}}
+{{- if regexMatch "^(HOME|DOCKER_CONFIG|XDG_.*|MSB_.*|AWMAN_HOME|AWMAN_AGENTS_DEFAULT|AWMAN_RUNTIME_.*|AWMAN_NETWORK_.*|AWMAN_DAEMON_.*|AWMAN_WORK_SERVERS_.*)$" .name -}}
 {{- fail (printf "awman.env has %s, which the chart sets itself or which awman mustn't have in a pod" .name) -}}
 {{- end -}}
 {{- if has .name $names }}{{ fail (printf "awman.env has %s twice" .name) }}{{ end -}}

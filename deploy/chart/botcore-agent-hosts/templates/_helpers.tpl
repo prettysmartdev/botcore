@@ -156,11 +156,6 @@ registry, so with a path, or with a digest, an image has its whole name here.
 {{- $v := .Values -}}
 {{- $network := dict "mode" $v.network.mode -}}
 {{- if eq $v.network.mode "allowlist" }}{{ $_ := set $network "allow" $v.network.allow }}{{ end -}}
-{{- /* The runner serves the journal on the pod's own loopback, at its default port. */ -}}
-{{- $hostPorts := list -}}
-{{- if include "agentHosts.journal" . }}{{ $hostPorts = append $hostPorts 7071 }}{{ end -}}
-{{- range $v.network.hostPorts }}{{ $hostPorts = append $hostPorts (int .) }}{{ end -}}
-{{- with $hostPorts | uniq }}{{ $_ := set $network "hostPorts" . }}{{ end -}}
 {{- $builtin := dict
   "stateDir" (printf "%s/builtin" (include "agentHosts.state" .))
   "vcpus" (int $v.guest.vcpus)
@@ -183,6 +178,12 @@ that of another agent when that one starts. From a registry it never builds anyt
   "runtime" (dict "kind" "builtin" "builtin" $builtin)
   "daemon" (dict "maxConcurrentJobs" (int $v.slots) "features" (dict "worker" (dict
     "enabled" true "maxConcurrentJobs" (int $v.slots) "pull" (dict "enabled" false)))) -}}
+{{- /* The runner serves the journal on the pod's own loopback, at its default port. awman names an
+address for it (host_access) only if it has a port in this list. */ -}}
+{{- $hostPorts := list -}}
+{{- if include "agentHosts.journal" . }}{{ $hostPorts = append $hostPorts 7071 }}{{ end -}}
+{{- range $v.network.hostPorts }}{{ $hostPorts = append $hostPorts (int .) }}{{ end -}}
+{{- with $hostPorts | uniq }}{{ $_ := set $config "network" (dict "hostPorts" .) }}{{ end -}}
 {{- $own := deepCopy $v.awman.config -}}
 {{- /* As a whole, so that no part of one source gets into another. */ -}}
 {{- if dig "runtime" "builtin" "images" dict $own }}{{ $_ := unset $own.runtime.builtin "images" }}{{ end -}}

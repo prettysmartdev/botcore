@@ -6,9 +6,8 @@ with `/dev/kvm`. [The guide](../../../docs/kubernetes-agent-hosts.md) goes throu
 installation step by step, with the nodes, the images of the agents, upgrades and what to do
 when something is wrong.
 
-**Experimental, and not released yet.** awman's microVMs are experimental. The chart is released
-only when the awman in its image has awman PR #208 (restart recovery and leases). With awman
-0.15.3, a turn is lost when awman restarts, and there is no journal in a pod.
+**Experimental, and not released yet.** awman's microVMs are experimental. The image has awman
+0.16, and the runner works with no older one. The chart is released once awman v0.16.0 is.
 
 It needs Kubernetes 1.33 or newer, Helm 3 or 4, and nodes with linux/amd64. It works without the
 chart [`botcore`](../botcore/README.md), wherever botcore runs, and brings nothing that the
@@ -102,7 +101,8 @@ container `kvm-check` fails and says what to change.
 ## One pod for each volume
 
 awman leaves files behind when it is killed, which keep it from starting again in the new
-container. The chart removes them before each start. They are also what keeps two awmans from
+container: awman #210 (stale awman.pid blocks restart). The chart removes them before each start.
+They are also what keeps two awmans from
 one directory, so **only one pod may ever use a volume**. The chart sees to it:
 
 - Each pod gets a claim of its own from the StatefulSet. There is no value for a claim that is
@@ -113,6 +113,81 @@ one directory, so **only one pod may ever use a volume**. The chart sees to it:
 `ReadWriteOnce` is only for storage that can't do `ReadWriteOncePod`. It lets a second pod on the
 same node have the volume, and then it is only the StatefulSet that keeps to one. So never
 delete a pod by force (`--force`) with it, and don't mount the claim in a pod of your own.
+
+## A journal
+
+Without a journal, a turn that is cut off fails, and the thread's next turn works. With one, it
+goes on: the agent starts again, in a new microVM, and gets back what its finished calls gave. That
+also holds in another pod. Only the agent `aw` can do that. The runner is the journal, and `aw`
+asks it before each call of the model and of a tool, at `host.awman.internal:7071`. The chart opens
+that port of the pod's loopback for the agents, and nobody else reaches it.
+
+```yaml
+runtimes:
+  - name: coder
+    agent: aw
+    journal: true
+    manifest: coder                      # the one below
+    repos: ["https://github.com/acme/*"]
+network:
+  allow: [api.anthropic.com]             # and more, if tools need it. Not the journal
+awman:
+  config:
+    agents: {auth: {mode: none}}
+    overlays: ["env(ANTHROPIC_API_KEY)"]
+  env:
+    - name: ANTHROPIC_API_KEY
+      valueFrom: {secretKeyRef: {name: agent-credentials, key: anthropic}}
+  manifests:
+    coder: |
+      [aw]
+      manifest = 1
+
+      # The first hook, so that no other one changes a call after it.
+      [[hook]]
+      name = "journal"
+      source = "aw:journal@0.3.0"
+      config = { url = "http://host.awman.internal:7071", plain_http_host = "host.awman.internal:7071", token = { env = "AW_JOURNAL_TOKEN" }, history = true }
+      permissions = { http = ["host.awman.internal:7071"], schemes = ["http"] }
+
+      [[hook]]
+      name = "model"
+      source = "aw:model-anthropic@0.3.0"
+      config = { model = "MODEL", api_key = { env = "ANTHROPIC_API_KEY" } }
+      permissions = { http = ["api.anthropic.com:443"] }
+
+      [[hook]]
+      name = "fs"
+      source = "aw:tools-fs@0.3.0"
+      permissions = { fs = [{ host = "{cwd}", mode = "rw" }] }
+
+      [[hook]]
+      name = "shell"
+      source = "aw:tools-shell@0.3.0"
+      permissions = { process = ["sh"], env = ["PATH", "HOME"], fs = [{ host = "{cwd}", mode = "rw" }] }
+```
+
+- `awman.env` needs the login for Git, too, as without a journal.
+- Write the four settings of the hook `journal` as they are here. `plain_http_host` is a host and a
+  port. The runner sets `AW_JOURNAL_TOKEN` for each command, and you set it nowhere. If the hook has
+  a `timeout_ms`, it has to be above 20 seconds.
+- The chart looks whether the manifest has these settings in it, and not whether it is right. The
+  runner can't read it. It fails a turn whose agent doesn't ask the journal.
+- Components in other versions than those in the agent's image are downloaded in each microVM. Then
+  `network.allow` needs their registry.
+- `runtimes` can have others beside it, without a journal.
+
+**Each tool call stores the files of the thread** in its Git repository, as a commit under
+`refs/awman/snapshots/`, before the next call that changes something begins. So a turn that goes on in
+another pod has the files that its stored calls left.
+
+- The login for Git has to be allowed to push such refs. Whoever may read the repository can fetch
+  them. They are removed when they aren't needed any more.
+- That is a push for each tool call. Look at what your Git server allows in a minute, and how large
+  a file may be. With `snapshot: turn` and `allowOlderFiles: true`, only a turn that ends without a
+  push stores them, and a turn that goes on in another pod can find older files than its calls left.
+- They take space on the volume, too, as objects in the thread's clone.
+- **If a snapshot isn't stored within 20 seconds, the turn fails.**
 
 ## Memory
 
@@ -134,9 +209,9 @@ A repository's own configuration of awman can't make a microVM larger.
 A pod that is told to stop takes no new threads. Running turns get `drain.timeout` seconds. The
 runner cancels the commands that then still run, waits until they are gone, and hands its threads
 back. The grace period is 90 seconds longer than `drain.timeout`, and the chart refuses less:
-otherwise Kubernetes would kill awman in the middle of a turn, which is then lost, and awman 0.15.3
-could start a command again that had not begun yet. With the defaults it is 570 seconds. Many node autoscalers wait for
-600 at most, so look at theirs before you make it longer.
+otherwise Kubernetes would kill awman in the middle of a turn. A turn with a journal then goes on
+in another pod, and any other one is lost. With the defaults it is 570 seconds. Many node
+autoscalers wait for 600 at most, so look at theirs before you make it longer.
 
 ## The network
 
@@ -186,7 +261,7 @@ Required are `botcore.url`, `botcore.tokenSecret.name`, `runtimes` with `repos` 
 | `kvm.resourceName` | `"devic.es/kvm"` | What the device plugin calls it |
 | `network.mode` | `"allowlist"` | What agents reach: `allowlist`, `public` or `none`. Keep it at `allowlist` |
 | `network.allow` | `[]` | The names for `allowlist`: `api.example.com`, or `*.example.com`. No addresses |
-| `network.hostPorts` | `[]` | TCP ports on the pod's own loopback that an agent reaches at `host.builtin.internal`. Something in the pod has to listen there |
+| `network.hostPorts` | `[]` | TCP ports on the pod's own loopback that an agent reaches at `host.awman.internal`. Something in the pod has to listen there. A journal needs no entry |
 | `agentImages.registry` | `""` | **Required.** The registry of the agents' images, with a path if it has one |
 | `agentImages.insecure` | `false` | It speaks plain HTTP |
 | `agentImages.credentialsSecret` | `""` | A Secret of the type `kubernetes.io/dockerconfigjson` with the login |
@@ -194,6 +269,7 @@ Required are `botcore.url`, `botcore.tokenSecret.name`, `runtimes` with `repos` 
 | `awman.config` | `{}` | More of awman's `config.json`. The chart refuses what it sets itself |
 | `awman.env` | `[]` | Variables for awman, as in a pod: the logins for the model and for Git |
 | `awman.agents` | `{}` | Definitions of your own agents: name and TOML. The runner needs an `[automation]` table in them |
+| `awman.manifests` | `{}` | Manifests of the agent `aw`: name and TOML. A runtime with a journal names one. See [above](#a-journal) |
 | `awman.resources.requests.cpu` | `null` | `null` is `slots` times `guest.vcpus`. There is no limit |
 | `awman.resources.limits.memory` | `null` | `null` is worked out. Less than the least is refused |
 | `memory.overheadPerSlot` | `64` | MiB that a microVM takes on top of its memory |
@@ -205,7 +281,7 @@ Required are `botcore.url`, `botcore.tokenSecret.name`, `runtimes` with `repos` 
 | `runner.env` | `[]` | Variables for the runner, as in a pod |
 | `persistence.enabled` | `true` | A volume for each agent host. Otherwise its data goes with the pod |
 | `persistence.storageClass` | `""` | Empty is the cluster's default |
-| `persistence.size` | `"50Gi"` | Count `guest.rootDisk` and `guest.mountQuota` for each slot, and the images |
+| `persistence.size` | `"50Gi"` | Count `guest.rootDisk` and `guest.mountQuota` for each slot, the images, and the clones with their snapshots |
 | `persistence.accessMode` | `"ReadWriteOncePod"` | Or `ReadWriteOnce`, see above |
 | `persistence.retain` | `true` | Volumes stay when agent hosts go |
 | `persistence.minFree` | `"5Gi"` | With less space the runner takes no new threads. Empty doesn't look |
@@ -242,8 +318,12 @@ An entry of `runtimes` has the keys of a `[[runtime]]` in the runner's file, wri
 | `model` | Empty leaves it to the agent |
 | `repos` | The repositories that threads may name, with `*` for a part of a path. Required, and only those whose authors you trust |
 | `turnTimeout` | Such as `2h`. Stops a turn that runs longer, whether it hangs or works |
-| `onInterrupt` | What becomes of a turn that was cut off: `stop` |
-| `journal`, `manifest`, `effects`, `snapshot`, `allowOlderFiles` | For a journal, which doesn't work in a pod with awman 0.15.3 |
+| `onInterrupt` | What becomes of a turn that was cut off, without a journal: `stop`. There is nothing else yet |
+| `journal` | `true` has a turn that was cut off go on where it was. Only with the agent `aw`, see [above](#a-journal) |
+| `manifest` | **Required with a journal.** The name of one in `awman.manifests` |
+| `effects` | With a journal: what repeating a tool's call does, by the tool's name: `pure`, `idempotent` or `once`. Without it, the tool says so |
+| `snapshot` | When the files are stored: `call`, the default with a journal, or `turn` |
+| `allowOlderFiles` | With a journal, `snapshot: turn` needs `true` here |
 
 With runtimes for more than one agent, the chart turns awman's builder on. awman then gets the
 image of another agent than the first when that one starts. It never builds one from a registry.

@@ -93,6 +93,11 @@ spec:
         # slots than memory.
         agent-hosts.botcore.prettysmart.dev/awman-config: |-
           {
+            "agents": {
+              "auth": {
+                "mode": "none"
+              }
+            },
             "daemon": {
               "features": {
                 "worker": {
@@ -105,6 +110,14 @@ spec:
               },
               "maxConcurrentJobs": 1
             },
+            "network": {
+              "hostPorts": [
+                7071
+              ]
+            },
+            "overlays": [
+              "env(MODEL_KEY)"
+            ],
             "runtime": {
               "builtin": {
                 "imageSource": {
@@ -114,9 +127,8 @@ spec:
                 "memory": "2048MiB",
                 "mountQuota": "4GiB",
                 "network": {
-                  "allow": [],
-                  "hostPorts": [
-                    7071
+                  "allow": [
+                    "api.example.com"
                   ],
                   "mode": "allowlist"
                 },
@@ -149,6 +161,7 @@ spec:
           [runtime.effects]
           "read_file" = "pure"
           "write file" = "once"
+        agent-hosts.botcore.prettysmart.dev/aw-manifest-0: "[aw]\nmanifest = 1\n\n[[hook]]\nname = \"journal\"\nsource = \"aw:journal@0.3.0\"\nconfig = { url = \"http://host.awman.internal:7071\", plain_http_host = \"host.awman.internal:7071\", token = { env = \"AW_JOURNAL_TOKEN\" }, history = true }\npermissions = { http = [\"host.awman.internal:7071\"], schemes = [\"http\"] }\n\n[[hook]]\nname = \"model\"\nsource = \"aw:model-anthropic@0.3.0\"\nconfig = { model = \"some-model\", api_key = { env = \"MODEL_KEY\" } }\npermissions = { http = [\"api.example.com:443\"] }\n"
     spec:
       automountServiceAccountToken: false
       # Variables for the namespace's Services could be taken for awman's own.
@@ -228,6 +241,9 @@ spec:
               cp /etc/awman/config.json /state/awman/config.json
               rm -rf /state/awman/agents
               mkdir /state/awman/agents
+              rm -rf /state/home/.aw/manifests
+              mkdir -p /state/home/.aw/manifests
+              cp /etc/awman/manifests/*.toml /state/home/.aw/manifests/
           resources:
             requests: {cpu: 10m, memory: 16Mi}
             limits: {memory: 64Mi}
@@ -251,11 +267,11 @@ spec:
           image: "registry.registry.svc.cluster.local:5000/botcore-agent-host:0.0.0-dev"
           imagePullPolicy: IfNotPresent
           restartPolicy: Always
-          # When awman 0.15.3 is killed, it leaves files behind that say that process 1 is awman,
-          # or that it is just starting. In the new container it is process 1 itself, and would
-          # wait for itself for ever. Nothing of the old container is alive then, so they go. They
-          # are also what keeps two awmans from one directory, which is Kubernetes' task here:
-          # see "One pod for each volume" in README.md.
+          # When awman is killed, it leaves files behind that say that process 1 is awman, or that
+          # it is just starting. In the new container it is process 1 itself, takes itself for
+          # another awman and doesn't start: awman #210 (stale awman.pid blocks restart). Nothing of
+          # the old container is alive then, so they go. They are also what keeps two awmans from
+          # one directory, which is Kubernetes' task here: see "One pod for each volume" in README.md.
           command:
             - sh
             - -c
@@ -278,6 +294,11 @@ spec:
             # The agent whose image awman gets with each clone.
             - name: AWMAN_AGENTS_DEFAULT
               value: "aw"
+            - name: MODEL_KEY
+              valueFrom:
+                secretKeyRef:
+                  key: key
+                  name: model
           # There is no liveness probe: a restart of awman ends every microVM.
           startupProbe:
             exec:
@@ -353,6 +374,9 @@ spec:
               - path: config.json
                 fieldRef:
                   fieldPath: metadata.annotations['agent-hosts.botcore.prettysmart.dev/awman-config']
+              - path: manifests/aw.toml
+                fieldRef:
+                  fieldPath: metadata.annotations['agent-hosts.botcore.prettysmart.dev/aw-manifest-0']
         - name: runner-config
           downwardAPI:
             items:
