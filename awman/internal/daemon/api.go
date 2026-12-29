@@ -24,8 +24,19 @@ type API interface {
 	CreateSession(ctx context.Context, key string, s NewSession) (Session, error)
 	Session(ctx context.Context, id string) (Session, error)
 	// CloseSession closes a session and deletes its clone. awman lets a running
-	// command finish first, so cancel before.
-	CloseSession(ctx context.Context, id string) error
+	// command finish first, so cancel before. epoch is that of the caller's
+	// lease on the session, or NoLease for a session that has none.
+	CloseSession(ctx context.Context, id string, epoch uint64) error
+
+	// Claim gets the lease of a session, renews it, or takes the session over
+	// from an owner with a lower epoch, whose work awman then stops. The lease
+	// lasts for l.TTL from when awman reads the request. awman refuses with
+	// LeaseLost an epoch that is lower than one it has seen, the same epoch
+	// from another owner, and a renewal of a lease that has ended.
+	Claim(ctx context.Context, session string, l Lease) (Held, error)
+	// Release gives the lease of this epoch up. awman kills what still runs
+	// under it. It is no error if it was released before.
+	Release(ctx context.Context, session string, epoch uint64) error
 
 	// Recent returns the commands that were submitted to a session last, the
 	// newest first and n at most, each with its result if it has ended.
@@ -34,7 +45,8 @@ type API interface {
 	// settings profile in a session, which awman left busy. It stops a sandbox
 	// of that profile, so it is only for the one who holds the thread. The
 	// command has ended when awman is done.
-	CloseProfile(ctx context.Context, key, session, agent, profile string) (Command, error)
+	// lease is the epoch of the caller's lease on the session, or NoLease.
+	CloseProfile(ctx context.Context, key, session, agent, profile string, lease uint64) (Command, error)
 	// Unfinished lists a session's commands that are queued or running.
 	Unfinished(ctx context.Context, session string) ([]Command, error)
 	// Submit queues a prompt. A call with a key that was used before, with the
@@ -63,6 +75,62 @@ type API interface {
 	ReleaseSnapshots(ctx context.Context, repo, key string, epoch uint64, keep string) (removed, failed int, err error)
 }
 
+// NoLease stands for the epoch of a request that names no lease. awman takes 0
+// for an epoch, and this client never claims it, so that a request whose epoch
+// was forgotten names none instead of a lease.
+const NoLease = 0
+
+// MaxEpoch is the highest epoch that awman takes: the largest whole number
+// that every reader of JSON takes.
+const MaxEpoch = 1<<53 - 1
+
+// The shortest and the longest lease that awman gives.
+const (
+	ShortestLease = 2 * time.Second
+	LongestLease  = 10 * time.Minute
+)
+
+// awman's codes for what a lease refuses or ends. A command that ended with
+// one of the last three was killed, and is Cancelled.
+const (
+	// LeaseRequired: the session has an owner, and the request names no epoch.
+	LeaseRequired = "lease_required"
+	// LeaseLost: the epoch is not that of the session's live lease. As the end
+	// of a command: another owner took the session over.
+	LeaseLost     = "lease_lost"
+	LeaseExpired  = "lease_expired"
+	LeaseReleased = "lease_released"
+	// CleanupPending: awman could not yet stop the sandbox of an earlier
+	// command in the session, and keeps trying.
+	CleanupPending = "session_cleanup_pending"
+	// Restarted is how a command under a lease ends that ran when awman
+	// stopped: it is Cancelled, and whoever holds the lease starts another.
+	Restarted = "daemon_restarted"
+	// ExecutionLost is the same for a command in awman's automation mode, which
+	// is Failed.
+	ExecutionLost = "execution_lost"
+)
+
+// Lease is a claim to a session.
+type Lease struct {
+	// Owner names who holds it, in 1 to 200 characters. Only the same owner
+	// can renew.
+	Owner string
+	// Epoch rises with each owner, from 1 to MaxEpoch.
+	Epoch uint64
+	// TTL is how long the lease lasts unless it is renewed, from ShortestLease
+	// to LongestLease.
+	TTL time.Duration
+}
+
+// Held is awman's answer to a claim.
+type Held struct {
+	// Expires is when the lease runs out, by awman's clock.
+	Expires time.Time
+	// Stopping are the commands that the claim ended: those of the last owner.
+	Stopping []string
+}
+
 // Status is what the daemon says about itself.
 type Status struct {
 	Version      string
@@ -74,6 +142,9 @@ type Status struct {
 	Snapshots bool
 	// Secrets says that a command can have Secrets. Only the journal needs it.
 	Secrets bool
+	// Leases says that a session can have an owner lease. An awman without
+	// them takes no notice of a lease in a request, and protects nothing.
+	Leases bool
 	// HostAddress is the address on which a process of this machine can listen
 	// for awman's sandboxes, as awman gives it, or empty if awman gives none.
 	// It can be another one after awman was started again.
@@ -84,6 +155,7 @@ type Status struct {
 var Needed = []string{
 	"labels", "idempotency", "event_ids", "command_cancel", "settings_profiles",
 	"native_session_resume", "agent_automation", "automation_results", "structured_results",
+	"session_leases",
 }
 
 // Missing lists the needed capabilities that the daemon doesn't have.
@@ -119,6 +191,12 @@ type NewSession struct {
 	// SnapshotFrom is the snapshot that the session starts from, or empty. It
 	// can't be used together with Base.
 	SnapshotFrom string
+	// Lease is the lease that the session begins with, or nil. Its time counts
+	// from the request, so it has to be renewed while awman sets the session up.
+	Lease *Lease
+	// Agents are the agents whose images the setup prepares. Without any, that
+	// is awman's default agent.
+	Agents []string
 }
 
 // The states of a session's setup that the runner tells apart. Any other value
@@ -156,7 +234,21 @@ type Session struct {
 	Labels     map[string]string
 	// SnapshotKey is the one that the session was created with.
 	SnapshotKey string
+	// Epoch is that of the session's last lease, and LeaseState what became of
+	// it: LeaseHeld, LeaseEnded or LeaseFreed. Both are zero for a session that
+	// never had one.
+	Epoch      uint64
+	LeaseState string
 }
+
+// The states of a session's last lease.
+const (
+	LeaseHeld = "held"
+	// LeaseEnded: it expired. Only a higher epoch can use the session.
+	LeaseEnded = "expired"
+	// LeaseFreed: its owner released it.
+	LeaseFreed = "released"
+)
 
 // NewCommand describes a prompt to run.
 type NewCommand struct {
@@ -195,6 +287,8 @@ type NewCommand struct {
 	Variables map[string]string
 	// Traceparent is the W3C header of the turn's trace, or empty.
 	Traceparent string
+	// Epoch is that of the caller's lease on the session, or NoLease.
+	Epoch uint64
 }
 
 // Secret is a value that must not be seen. Whatever prints it, a log or an

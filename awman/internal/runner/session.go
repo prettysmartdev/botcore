@@ -13,6 +13,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/awman/internal/config"
 	"github.com/prettysmartdev/botcore/awman/internal/daemon"
+	"github.com/prettysmartdev/botcore/awman/internal/lease"
 	"github.com/prettysmartdev/botcore/sdk/core"
 	"github.com/prettysmartdev/botcore/sdk/runtime"
 )
@@ -59,6 +60,18 @@ type session struct {
 	// tidying is the newest clean-up of snapshots, or nil. Only the goroutine
 	// of the thread's turns reads and sets it.
 	tidying *cleanup
+
+	// owned is over when the runner no longer relies on botcore's lease of the
+	// thread, or has given the thread up: the context that Open got.
+	owned context.Context
+	// times are those of awman's lease, for the length of botcore's.
+	times lease.Times
+	// ten is the lease of awman that the runner holds on the session, or nil,
+	// and leased the epoch of the last one that it took.
+	// tmu guards them.
+	tmu    sync.Mutex
+	ten    *tenure
+	leased uint64
 }
 
 // errRerun says that awman started a command a second time.
@@ -109,6 +122,9 @@ func (a *after) close() { a.context(); a.end() }
 // one. With one, a turn that runs again starts another, whose agent gets the
 // finished calls from the journal.
 func (s *session) RunTurn(ctx context.Context, t runtime.Turn) error {
+	// The turn works under a lease of awman, and gives it up when it returns:
+	// awman then kills whatever the turn could not stop.
+	defer s.letGo()
 	return s.unreached(s.run(ctx, t))
 }
 
@@ -163,6 +179,19 @@ func (s *session) agent(turn, ctx context.Context, t runtime.Turn, rec *recorder
 		rec.asked = true
 		end, recovered, try, err = s.command(ctx, t, late, rec, prompt, next)
 		next = try + 1
+		if nothing := new(notStarted); errors.As(err, &nothing) && starts < maxStarts && ctx.Err() == nil && s.relied() {
+			// awman started nothing, so the prompt can go in once more, with or
+			// without a journal. ready takes a new lease if that is what was
+			// missing.
+			starts++
+			late.close()
+			late = &after{turn: turn, o: s.rt.o}
+			s.log.Warn("awman did not take the agent's command, submitting it once more", "turn", t.ID(), "code", nothing.code, "start", starts)
+			if err := s.ready(ctx, t); err != nil {
+				return end, recovered, err
+			}
+			continue
+		}
 		if s.rt.cfg.Journal && starts < maxStarts && ctx.Err() == nil && (errors.Is(err, errRerun) || errors.As(err, new(*unanswered)) || err == nil && wasInterrupted(end)) {
 			starts++
 			// The next command gets the whole time to be stopped in.
@@ -218,10 +247,31 @@ const maxStarts = 3
 // interruptions has awman's codes for a command that ended for a reason that
 // isn't the agent's.
 var interruptions = map[string]bool{
-	"execution_lost":      true,
+	daemon.ExecutionLost:  true,
 	"secrets_lost":        true,
 	"runtime_wait_failed": true,
 }
+
+// stopped has awman's codes for a command that it cancelled itself: it was
+// started again while the command ran under a lease, or the lease ended. Such
+// a command did not finish, whatever its agent had done by then.
+var stopped = map[string]bool{
+	daemon.Restarted: true, daemon.LeaseExpired: true, daemon.LeaseLost: true, daemon.LeaseReleased: true,
+}
+
+// notStarted is the error of a command that awman refused before it took it:
+// the runner's lease had ended, or awman still has a sandbox of the session to
+// stop. awman keeps no such answer for the command's key.
+type notStarted struct {
+	code string
+	error
+}
+
+func (n *notStarted) Unwrap() error { return n.error }
+
+// unready has awman's codes for a command that it did not take, and takes
+// later.
+var unready = map[string]bool{daemon.CleanupPending: true}
 
 // killed is the exit code of an agent whose sandbox was killed.
 const killed = 137
@@ -236,7 +286,11 @@ func wasInterrupted(end daemon.Command) bool {
 	switch {
 	case end.Attempt > 1:
 		return true
-	case end.Status != daemon.Failed || end.Result == nil:
+	case end.Result == nil:
+		return false
+	case end.Status == daemon.Cancelled:
+		return stopped[end.Result.FailureCode]
+	case end.Status != daemon.Failed:
 		return false
 	}
 	return interruptions[end.Result.FailureCode] ||
@@ -302,7 +356,7 @@ func (s *session) closeProfile(ctx context.Context, t runtime.Turn, try int) err
 		// a turn that runs again may have to close the profile again.
 		key = numbered(key, try)
 	}
-	c, err := s.rt.api.CloseProfile(ctx, string(t.ID())+"/"+key, s.id, s.rt.cfg.Agent, profile(s.thread.ID))
+	c, err := s.rt.api.CloseProfile(ctx, string(t.ID())+"/"+key, s.id, s.rt.cfg.Agent, profile(s.thread.ID), s.epoch())
 	if err == nil {
 		c, err = s.ended(ctx, c.ID)
 	}
@@ -343,7 +397,8 @@ func (s *session) command(ctx context.Context, t runtime.Turn, late *after, rec 
 	}
 	var (
 		cmd     daemon.Command
-		unknown bool // nobody knows whether awman has the command
+		refused string // awman's code, if it refused the command and started nothing
+		unknown bool   // nobody knows whether awman has the command
 		// own are the labels that only this command has.
 		own = map[string]string{LabelTurn: string(t.ID())}
 	)
@@ -401,13 +456,17 @@ func (s *session) command(ctx context.Context, t runtime.Turn, late *after, rec 
 			<-submitting.Done()
 			wait.Stop()
 		})()
-		c, err := s.rt.api.Submit(submitting, st.IdempotencyKey(), daemon.NewCommand{
+		c, err := s.submit(submitting, st.IdempotencyKey(), daemon.NewCommand{
 			Session: s.id, Agent: s.rt.cfg.Agent, Model: s.rt.cfg.Model, Prompt: prompt,
 			Profile: profile(s.thread.ID), Resume: s.conversation,
 			Labels: own, Secrets: a.secrets, Variables: a.variables, Yolo: s.rt.cfg.Journal, Plain: s.rt.cfg.Journal,
+			Epoch: s.epoch(),
 		})
 		if err != nil {
-			if daemon.Code(err) == "" && !errors.Is(err, daemon.ErrPromptTooLong) {
+			switch c := daemon.Code(err); {
+			case gone[c] || unready[c]:
+				refused = c
+			case c == "" && !errors.Is(err, daemon.ErrPromptTooLong):
 				s.log.Warn("awman did not answer when the command was submitted", "error", err)
 				unknown = true
 			}
@@ -422,6 +481,9 @@ func (s *session) command(ctx context.Context, t runtime.Turn, late *after, rec 
 		case cmd.ID != "":
 			// The command runs, and botcore doesn't know. Nobody would follow it.
 			stop()
+		case refused != "":
+			go a.end()
+			err = instead(&notStarted{refused, err})
 		case unknown:
 			go a.end()
 			s.sweep(late.context(), own)
@@ -527,6 +589,13 @@ func (s *session) finish(ctx context.Context, t runtime.Turn, end daemon.Command
 		if res.Sandbox != daemon.SandboxGone && !s.rt.cfg.Journal {
 			log.Warn("awman did not confirm that the command's sandbox is gone")
 		}
+	case end.Status == daemon.Cancelled && stopped[res.FailureCode]:
+		// awman killed it: it was started again itself, or the runner's lease
+		// ended because the runner stood still. Without a journal nobody knows
+		// how far the agent got, so the turn stops here.
+		log.Error("awman stopped the command", "code", res.FailureCode)
+		stop.Error = res.FailureCode
+		outcome = fmt.Errorf("awman stopped the agent's command before it was done (%s)", res.FailureCode)
 	case end.Status == daemon.Cancelled:
 		stop.Error = "cancelled"
 		outcome = errors.New("the agent's command was cancelled in awman, and not by the runner")
@@ -710,6 +779,11 @@ func (s *session) repairOnce(ctx context.Context) error {
 			return context.Cause(ctx)
 		}
 		return fmt.Errorf("asking awman about the thread's session: %w", clean(err))
+	}
+	// A new clone has its lease. On any other, the runner takes one now, which
+	// has awman kill what an earlier lease left running.
+	if err := s.claimFrom(ctx, sess.Epoch); err != nil {
+		return err
 	}
 	return s.quiet(ctx)
 }
@@ -1064,6 +1138,21 @@ func (r *recorder) record(st *runtime.Step, ev daemon.Event) {
 			// The whole message comes as text and at the end.
 		default:
 			st.Emit(EventActivity, "", Activity{Kind: ev.Activity, Summary: ev.Text})
+		}
+	}
+}
+
+// submit hands a command to awman. If awman still has a sandbox of the session
+// to stop, it takes none, and the request is repeated for as long as awman may
+// be away during a turn. awman keeps no such answer for the key.
+func (s *session) submit(ctx context.Context, key string, c daemon.NewCommand) (daemon.Command, error) {
+	for since := time.Now(); ; {
+		cmd, err := s.rt.api.Submit(ctx, key, c)
+		if !unready[daemon.Code(err)] || time.Since(since) > s.rt.o.DaemonWait || !s.held() {
+			return cmd, err
+		}
+		if sleep(ctx, s.rt.o.Poll) != nil {
+			return cmd, err
 		}
 	}
 }

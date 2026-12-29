@@ -20,8 +20,10 @@ const (
 	Stopping = 2 * time.Second
 	// Renew is how often the runner renews awman's lease.
 	Renew = 2 * time.Second
-	// ShortestAwman is the shortest lease that awman gives.
+	// ShortestAwman is the shortest lease that awman gives, and Longest the
+	// longest.
 	ShortestAwman = 2 * time.Second
+	Longest       = 10 * time.Minute
 	// Shortest is the shortest lease of botcore that leaves room for all that.
 	Shortest = 3 * (Margin + ShortestAwman)
 	// Variable is the setting of botcore that sets its lease's length.
@@ -44,18 +46,70 @@ type Times struct {
 	Gone time.Duration
 }
 
+// Rule has the times that don't depend on the length of botcore's lease. Only a
+// test with a stand-in for awman has another one than Default.
+type Rule struct {
+	// Margin, Stopping, Renew and ShortestAwman are what the constants of the
+	// same names are in Default.
+	Margin, Stopping, Renew, ShortestAwman time.Duration
+}
+
+// Default is the rule for a real awman.
+var Default = Rule{Margin: Margin, Stopping: Stopping, Renew: Renew, ShortestAwman: ShortestAwman}
+
+// Shortest is the shortest lease of botcore that leaves room for the rule.
+func (r Rule) Shortest() time.Duration { return 3 * (r.Margin + r.ShortestAwman) }
+
 // For works out the times for a lease of botcore. It fails if the lease is too
 // short for a sandbox to be gone before another runner can have the thread.
-func For(botcore time.Duration) (Times, error) {
-	if botcore < Shortest {
+func For(botcore time.Duration) (Times, error) { return Default.For(botcore) }
+
+// For is the same for a rule.
+func (r Rule) For(botcore time.Duration) (Times, error) {
+	if botcore < r.Shortest() {
 		return Times{}, fmt.Errorf("botcore's lease is %s, and a sandbox can only be stopped in time with %s or more: raise %s",
-			botcore, Shortest, Variable)
+			botcore, r.Shortest(), Variable)
 	}
 	rely := botcore * 2 / 3
-	awman := botcore - rely - Margin
+	// awman gives no lease that is longer than Longest, and a shorter one only
+	// ends earlier.
+	awman := min(botcore-rely-r.Margin, Longest)
 	t := Times{
-		Botcore: botcore, Rely: rely, Awman: awman, Renew: min(Renew, awman/2),
-		Expired: rely + awman, Gone: rely + awman + Stopping,
+		Botcore: botcore, Rely: rely, Awman: awman, Renew: min(r.Renew, awman/2),
+		Expired: rely + awman, Gone: rely + awman + r.Stopping,
 	}
 	return t, nil
+}
+
+// awman's epoch has botcore's in its upper part and a count in the lower one. A
+// runner that holds a thread takes a lease of awman for each turn, and awman
+// wants a higher epoch for each lease. With the count below botcore's epoch, a
+// later owner in botcore is always the higher one in awman, whatever the count
+// of the earlier one was.
+const (
+	// countBits is the size of the count: about a million leases for each time
+	// that botcore gives the thread to a runner.
+	countBits = 20
+	// MaxCount is the highest count.
+	MaxCount = 1<<countBits - 1
+	// maxOwner is the highest epoch of botcore that fits into what awman takes,
+	// which is 53 bits.
+	maxOwner = 1<<(53-countBits) - 1
+)
+
+// Epoch is awman's epoch for the count-th lease under an epoch of botcore. The
+// count starts at 1.
+func Epoch(botcore int64, count uint64) (uint64, error) {
+	switch {
+	case botcore < 0 || botcore > maxOwner:
+		return 0, fmt.Errorf("botcore's epoch of the thread is %d, and awman's leases have room for 0 to %d", botcore, maxOwner)
+	case count < 1 || count > MaxCount:
+		return 0, fmt.Errorf("the runner has taken %d leases of awman since it has the thread, which is all there are: it has to give the thread up", MaxCount)
+	}
+	return uint64(botcore)<<countBits | count, nil
+}
+
+// Split is the reverse of Epoch.
+func Split(epoch uint64) (botcore int64, count uint64) {
+	return int64(epoch >> countBits), epoch & MaxCount
 }

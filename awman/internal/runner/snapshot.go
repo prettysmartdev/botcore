@@ -36,10 +36,7 @@ const noSnapshots = "snapshots_not_enabled"
 // everyEpoch is the epoch that the runner names when a thread is deleted: no
 // owner comes after that, so whatever any owner left may go. It is the largest
 // whole number that every reader of JSON takes.
-const everyEpoch = 1<<53 - 1
-
-// epoch is the thread's epoch as awman takes it.
-func (s *session) epoch() uint64 { return uint64(max(s.thread.Epoch, 0)) }
+const everyEpoch = daemon.MaxEpoch
 
 // target is what RefSnapshot should say: the snapshot that has the session's
 // files as far as they are not on the branch, or empty.
@@ -60,6 +57,12 @@ func (s *session) take(turn context.Context) (id string, ok bool, err error) {
 	}
 	ctx, done := context.WithTimeout(context.WithoutCancel(turn), s.rt.o.SnapshotWait)
 	defer done()
+	// awman takes a snapshot only from the session's owner. The turn's lease can
+	// have ended with the command: awman was started again, or the runner stood
+	// still.
+	if err := s.claim(ctx); err != nil {
+		return "", true, err
+	}
 	// A clean-up that names no snapshot would remove the one that is taken
 	// here, so it is over first.
 	if s.tidying != nil {
