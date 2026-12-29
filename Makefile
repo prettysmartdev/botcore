@@ -521,6 +521,22 @@ $(PINNED_KIND):
 		"https://github.com/kubernetes-sigs/kind/releases/download/$(KIND_VERSION)/kind-$(subst _,-,$(ENVTEST_PLATFORM))" && \
 	echo "$$sum  $@.new" | shasum -a 256 -c - && chmod +x '$@.new' && mv '$@.new' '$@'
 
+# The chaos demo: one job with a list of outside actions, while the sandbox, the runner, awman
+# and botcore are killed one after the other, beside a plain retry loop that dies at the same
+# points. It ends with an error if an action of the job arrived twice, a turn ended twice or a
+# sandbox is left. docs/chaos-demo.md says what it shows. MODE is standin or kvm, and without
+# it the machine decides; CHAOS_DEMO_ARGS are more flags of awman/killtest/cmd/chaosdemo.
+.PHONY: chaos-demo chaos-demo-programs
+CHAOS_DEMO       = bin/chaos-demo
+MODE            ?=
+CHAOS_DEMO_ARGS ?=
+chaos-demo: chaos-demo-programs
+	$(CHAOS_DEMO)/chaosdemo -bin $(CHAOS_DEMO) $(if $(MODE),-mode $(MODE)) $(CHAOS_DEMO_ARGS)
+chaos-demo-programs:
+	@mkdir -p $(CHAOS_DEMO)
+	cd server && go build -o ../$(CHAOS_DEMO)/botcore ./cmd/botcore
+	cd awman && go build -o ../$(CHAOS_DEMO)/ ./killtest/cmd/chaosdemo ./killtest/cmd/runner ./killtest/cmd/fakeawman ./killtest/cmd/fakeagent ./cmd/botcore-awman
+
 # From an empty directory to a first reply, as a developer has it, with what this
 # copy builds in place of what a release publishes.
 test-localrun: $(NPM_INSTALLED)

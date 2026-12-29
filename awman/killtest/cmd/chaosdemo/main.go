@@ -1,0 +1,124 @@
+//go:build unix
+
+// Command chaosdemo shows in a few minutes what botcore is for: a job that works
+// through a list of outside actions keeps its promise while the processes around
+// it are killed. `make chaos-demo` builds what it needs and runs it, and
+// docs/chaos-demo.md says what it shows and what it doesn't.
+//
+// It starts botcore, awman, the runner and a ledger, which is a process of its
+// own that writes down each action that reaches it. Then it submits turns on one
+// thread, each with a few outside actions, and kills with SIGKILL, one after the
+// other, the sandbox, the runner, awman and botcore, each during a call that has
+// reached the ledger and has no answer yet. It starts each one again. The same
+// list runs beside it in a plain retry loop, which dies at the same points.
+//
+// It ends with an error if an action of the job reached the ledger twice, if a
+// turn ended more than once, or if a sandbox is still running.
+//
+// Usage:
+//
+//	chaosdemo [-mode standin|kvm] [-bin DIR] [-kill-awman auto|yes|no] [-kill-machine]
+//	chaosdemo -context NAME -namespace NAME [-kill-node NODE]
+//
+// The ledger and the retry loop are this program, too: chaosdemo ledger and
+// chaosdemo retry.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"syscall"
+)
+
+func main() { os.Exit(exitCode(os.Args[1:], options{})) }
+
+// exitCode runs the program and says how it ends: with 1 if the demo failed or
+// could not run.
+func exitCode(args []string, o options) int {
+	if err := command(args, os.Stdout, o); err != nil {
+		fmt.Fprintln(os.Stderr, "chaosdemo:", err)
+		return 1
+	}
+	return 0
+}
+
+func command(args []string, out io.Writer, o options) error {
+	if len(args) > 0 {
+		switch args[0] {
+		case "ledger":
+			return serveLedger(args[1:])
+		case "retry":
+			return retryLoop(args[1:])
+		}
+	}
+	flags := flag.NewFlagSet("chaosdemo", flag.ContinueOnError)
+	mode := flags.String("mode", "", "standin or kvm; without it, kvm where /dev/kvm can be used and standin elsewhere")
+	bin := flags.String("bin", "", "the directory with the programs that the demo starts; by default the one of this program")
+	killAwman := flags.String("kill-awman", "auto", "auto, yes or no: whether awman is killed. auto does it where that shows something")
+	killMachine := flags.Bool("kill-machine", false, "also kill everything at once at the end, as a machine does that loses its power")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() > 0 {
+		return fmt.Errorf("unknown argument %q", flags.Arg(0))
+	}
+	if *killAwman != "auto" && *killAwman != "yes" && *killAwman != "no" {
+		return fmt.Errorf("-kill-awman is auto, yes or no, and not %q", *killAwman)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if *bin == "" {
+		*bin = filepath.Dir(self)
+	}
+	// The programs are started from other directories.
+	if *bin, err = filepath.Abs(*bin); err != nil {
+		return err
+	}
+	o.out, o.killAwman, o.machine, o.self = out, *killAwman, *killMachine, self
+	w, err := choose(*mode, *bin, self)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return run(ctx, w, o)
+}
+
+// choose takes the world that was asked for, or the most real one that this
+// machine can have.
+func choose(mode, bin, self string) (world, error) {
+	why := ""
+	switch mode {
+	case "standin":
+		why = "-mode standin asks for them"
+	case "":
+		if why = noKVM(); why == "" {
+			return nil, errors.New("this machine has /dev/kvm, and the demo with real microVMs is not in this build yet: use -mode standin")
+		}
+	default:
+		return nil, fmt.Errorf("-mode is standin or kvm, and not %q", mode)
+	}
+	return &standin{local: local{bin: bin}, why: why, self: self}, nil
+}
+
+// noKVM says why this machine can't run awman's microVMs, or nothing.
+func noKVM() string {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		return fmt.Sprintf("awman's microVMs need Linux on x86-64 with KVM here, and this is %s on %s", runtime.GOOS, runtime.GOARCH)
+	}
+	f, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0)
+	if err != nil {
+		return "this machine has no /dev/kvm that the demo can open"
+	}
+	_ = f.Close()
+	return ""
+}
