@@ -134,12 +134,18 @@ func (f *fixture) wantRestarted(turn core.TurnID) {
 }
 
 // awman can refuse to go on in a conversation that it has, for example after
-// a run that it lost. Nothing was started, so the turn gets a new conversation
+// a run that it lost, or because the agent's login was renewed. Nothing was started, so the turn gets a new conversation
 // and the thread goes on, instead of failing for good.
 func TestResumeIsRefused(t *testing.T) {
+	for _, code := range []string{"native_capability_unavailable", "credentials_changed"} {
+		t.Run(code, func(t *testing.T) { resumeIsRefused(t, code) })
+	}
+}
+
+func resumeIsRefused(t *testing.T, code string) {
 	f := start(t, setup{})
 	f.must("one")
-	f.d.RefuseResume("native_capability_unavailable")
+	f.d.RefuseResume(code)
 	turn := f.must("two")
 	f.wantStarts("two", 1)
 	f.wantRestarted(turn)
@@ -149,7 +155,7 @@ func TestResumeIsRefused(t *testing.T) {
 			continue
 		}
 		switch {
-		case c.Code == "native_capability_unavailable" && c.Resume != "" && c.Starts == 0:
+		case c.Code == code && c.Resume != "" && c.Starts == 0:
 			refused++
 		case c.Resume == "" && c.Starts == 1 && c.Status == daemon.Done:
 			ran++
@@ -273,6 +279,30 @@ func TestDaemonAwayAtTheEnd(t *testing.T) {
 	f.must("one")
 	if f.Refs()[RefCommit].Value != "c0ffee42" {
 		t.Error("the pushed commit is not a ref")
+	}
+}
+
+// A stream that is opened while the command is queued misses its first events, and awman
+// holds back all others then. So the runner waits until the command has started.
+func TestStreamWaitsForTheStart(t *testing.T) {
+	var asked, early atomic.Int32
+	f := start(t, setup{api: func(f *fixture, p *process) {
+		p.command = func(_ context.Context, _ string, next func() (daemon.Command, error)) (daemon.Command, error) {
+			c, err := next()
+			if asked.Add(1) <= 3 {
+				c.Status = daemon.Queued
+			}
+			return c, err
+		}
+		p.stream = func() {
+			if asked.Load() <= 3 {
+				early.Add(1)
+			}
+		}
+	}})
+	f.must("zero")
+	if asked.Load() <= 3 || early.Load() != 0 {
+		t.Errorf("awman was asked %d times how the command stands, and %d times too early for its events", asked.Load(), early.Load())
 	}
 }
 

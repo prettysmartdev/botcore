@@ -1,5 +1,6 @@
-// Package chart checks deploy/chart/botcore: what it makes of the values in ci/, whether
-// Kubernetes would take that, and what it refuses. "make chart" runs it.
+// Package chart checks the charts in deploy/chart: what they make of the values in ci/, whether
+// Kubernetes would take that, and what they refuse. "make chart" runs it. This file is for
+// botcore, and agenthosts_test.go for botcore-agent-hosts.
 package chart
 
 import (
@@ -54,6 +55,11 @@ func render(t *testing.T, helm, version string, args ...string) string {
 // values are the files in ci/ and examples/ that the chart is tried with.
 func values(t *testing.T) []string {
 	t.Helper()
+	return valuesOf(t, chart)
+}
+
+func valuesOf(t *testing.T, chart string) []string {
+	t.Helper()
 	ci, err := filepath.Glob(chart + "/ci/*.yaml")
 	if err != nil || len(ci) == 0 {
 		t.Fatalf("no values in ci/ (%v)", err)
@@ -63,8 +69,10 @@ func values(t *testing.T) []string {
 
 // Helm 3 and Helm 4 make the same of the values in ci/, which is in ci/golden, so that a
 // change of the chart shows in a review.
-func TestGolden(t *testing.T) {
-	for _, file := range values(t) {
+func TestGolden(t *testing.T) { golden(t, chart, render) }
+
+func golden(t *testing.T, chart string, render func(*testing.T, string, string, ...string) string) {
+	for _, file := range valuesOf(t, chart) {
 		t.Run(filepath.Base(file), func(t *testing.T) {
 			t.Parallel()
 			golden := filepath.Join(chart, "ci/golden", filepath.Base(file))
@@ -89,9 +97,11 @@ func TestGolden(t *testing.T) {
 }
 
 func TestGoldenAreAll(t *testing.T) {
-	made, _ := filepath.Glob(chart + "/ci/golden/*.yaml")
-	if len(made) != len(values(t)) {
-		t.Errorf("ci/golden has %d files for %d in ci/", len(made), len(values(t)))
+	for _, chart := range []string{chart, hosts} {
+		made, _ := filepath.Glob(chart + "/ci/golden/*.yaml")
+		if len(made) != len(valuesOf(t, chart)) {
+			t.Errorf("%s/ci/golden has %d files for %d in ci/", chart, len(made), len(valuesOf(t, chart)))
+		}
 	}
 }
 
@@ -213,9 +223,11 @@ func closed(schema any) {
 }
 
 func TestLint(t *testing.T) {
-	for _, file := range values(t) {
-		if out, errs, err := tool(nil, helm4, "lint", "--strict", "--kube-version", newest, chart, "-f", file); err != nil {
-			t.Errorf("%s: %v\n%s%s", file, err, out, errs)
+	for _, chart := range []string{chart, hosts} {
+		for _, file := range valuesOf(t, chart) {
+			if out, errs, err := tool(nil, helm4, "lint", "--strict", "--kube-version", newest, chart, "-f", file); err != nil {
+				t.Errorf("%s: %v\n%s%s", file, err, out, errs)
+			}
 		}
 	}
 }
@@ -389,6 +401,7 @@ func TestCopies(t *testing.T) {
 // ownSettings are those that the chart sets from other values.
 var ownSettings = []string{"BOTCORE_BUS", "BOTCORE_CATCH_UPS", "BOTCORE_DATABASE_URL", "BOTCORE_DB_POOL_SIZE", "BOTCORE_DRAIN_DELAY",
 	"BOTCORE_LISTEN", "BOTCORE_METRICS_TENANT_LABELS", "BOTCORE_OPS_LISTEN", "BOTCORE_STOP_TIMEOUT", "BOTCORE_TLS_CERT", "BOTCORE_TLS_KEY",
+	"BOTCORE_WAIT",  // --wait in the pod's command
 	"BOTCORE_TOKEN"} // a secret, so it belongs in extraEnv
 
 // The schema knows the settings that botcore has, no more and no fewer.
@@ -430,7 +443,9 @@ func TestSettings(t *testing.T) {
 }
 
 // Each value is in the schema, and has a row in README.md with its default.
-func TestReadme(t *testing.T) {
+func TestReadme(t *testing.T) { readme(t, chart) }
+
+func readme(t *testing.T, chart string) {
 	readme, err := os.ReadFile(chart + "/README.md")
 	if err != nil {
 		t.Fatal(err)

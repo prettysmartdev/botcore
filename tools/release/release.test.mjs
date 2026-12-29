@@ -8,7 +8,8 @@ import { after, test } from "node:test";
 import { gunzipSync, gzipSync } from "node:zlib";
 
 import { archives, unpack } from "../../npm/cli/lib/binary.js";
-import { packChart, stamped } from "./chart.mjs";
+import { here, oldest, pinned, tooOld } from "./awman.mjs";
+import { charts, packChart, stamped } from "./chart.mjs";
 import { checkPackage, complete, expected, filesOf, parseSums, publishable, repack } from "./npm.mjs";
 import { archive, pack } from "./pack.mjs";
 import { checkDigest, checkFiles, digestOf, publisher } from "./publish.mjs";
@@ -151,7 +152,7 @@ function world(state) {
     did.push(line);
     if (command === "skopeo") state.images[tagOf(args.at(-1))] = args.at(-2).startsWith("oci-archive:") ? commit : state.images[tagOf(args.at(-2))];
     else if (command === "helm") {
-      const [, name, number] = /^([a-z]+)-(.*)\.tgz$/.exec(basename(args[1]));
+      const [, name, number] = /^([a-z-]+)-(\d.*)\.tgz$/.exec(basename(args[1]));
       (state.charts ??= {})[`${args[2].replace("oci:", "docker:")}/${name}:${number}`] = commit;
     } else if (command === "npm") {
       const [, name, number] = /^botcore-(sdk|cli)-(.*)\.tgz$/.exec(basename(args[1]));
@@ -286,6 +287,32 @@ test("the operator's image is one of its own, with the same rules", () => {
   assert.throws(() => old.at("v0.1.0")["operator-image"]("x"), /from the commit other/);
 });
 
+test("the agent hosts are pushed only with an awman that is new enough", () => {
+  const { state, did, at } = world(empty({ releases: [public_("v0.1.0")] }));
+  const steps = ["agent-host-image", "agent-hosts-chart"];
+  for (const step of steps) assert.throws(() => at("v0.1.0", { awman: "v0.15.3" })[step]("x"), /not published: they have awman v0\.15\.3/);
+  assert.deepEqual(did, []);
+  for (const step of steps) at("v0.1.0", { awman: oldest })[step]("x");
+  assert.deepEqual(state.images, { "0.1.0": commit, latest: commit });
+  assert.deepEqual(state.charts, { "docker://ghcr.io/o/charts/botcore-agent-hosts:0.1.0": commit });
+  assert.ok(did.length === 3 && did.slice(0, 2).every((l) => l.includes(" docker://ghcr.io/o/r-agent-host:")), did.join("\n"));
+  const draft = world(empty({ releases: [public_("v0.1.0", { draft: true })] }));
+  for (const step of steps) assert.throws(() => draft.at("v0.1.0", { awman: oldest })[step]("x"), /isn't public/);
+});
+
+test("which awman is new enough", () => {
+  for (const version of ["v0.16.0", "v0.16.1", "v0.16.1-rc.1", "v0.17.0-rc.1", "v0.100.0", "v1.0.0"]) assert.equal(tooOld(version, "v0.16.0"), undefined, version);
+  for (const version of ["v0.15.3", "v0.15.99", "v0.16.0-rc.1", "v0.9.0"]) assert.match(tooOld(version, "v0.16.0"), new RegExp(`awman ${version.replaceAll(".", "\\.")}, and need v0\\.16\\.0`));
+});
+
+test("the pin of awman is read from the Dockerfile", () => {
+  const sum = "0123456789abcdef".repeat(4);
+  const good = `FROM x\nARG AWMAN_VERSION=v0.15.3\nARG AWMAN_SHA256=${sum}\nFROM y\nARG AWMAN_VERSION AWMAN_SHA256\n`;
+  assert.deepEqual(pinned(good), { version: "v0.15.3", sha256: sum });
+  for (const text of ["", good.replace("v0.15.3", "main"), good.replace(sum, "0"), `${good}ARG AWMAN_VERSION=v0.16.0\n`]) assert.throws(() => pinned(text), /AWMAN_/);
+  assert.match(here().version, /^v/); // the repository's own
+});
+
 test("git that can't answer doesn't say no", () => {
   const clone = mkdtempSync(join(dir, "clone-"));
   const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: clone, stdio: "pipe" });
@@ -356,6 +383,15 @@ test("the chart of a release has its version and its commit", () => {
   assert.throws(() => unpack(packed, "botcore/ci/plain.yaml"), /has no/);
   assert.throws(() => packChart("v1.2.3", "main"), /commit/);
   assert.throws(() => stamped("version: 1\n", "1.2.3", commit), /appVersion/);
+});
+
+test("each chart is packed under its own name", () => {
+  assert.deepEqual(charts, ["botcore", "botcore-agent-hosts"]);
+  for (const chart of charts) {
+    const packed = packChart("v1.2.3", commit, chart);
+    assert.match(unpack(packed, `${chart}/Chart.yaml`).toString(), new RegExp(`^name: ${chart}$[^]*^version: 1\\.2\\.3$`, "m"));
+    assert.ok(unpack(packed, `${chart}/LICENSE`).length > 0);
+  }
 });
 
 test("a prerelease can't be the first version on npm", () => {

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const whole = `
@@ -55,6 +56,54 @@ func TestDefaults(t *testing.T) {
 	}
 	if c.MaxThreads != DefaultMaxThreads {
 		t.Errorf("max_threads is %d, want %d", c.MaxThreads, DefaultMaxThreads)
+	}
+	// No limit and no check unless the file asks for it.
+	if c.FinishTimeout != 0 || c.DiskPath != "" || c.DiskMinFree != 0 || c.Runtimes[0].TurnTimeout != 0 {
+		t.Errorf("got %+v", c)
+	}
+}
+
+func TestLimits(t *testing.T) {
+	c, err := Parse(`
+botcore = "http://b"
+finish_timeout = "10m"
+disk_path = "/var/lib/awman-space"
+disk_min_free = "5GiB"
+
+[[runtime]]
+name = "limited"
+agent = "claude"
+turn_timeout = "1h30m"
+
+[[runtime]]
+name = "free"
+agent = "claude"
+turn_timeout = "0s"
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.FinishTimeout != 10*time.Minute || c.DiskPath != "/var/lib/awman-space" || c.DiskMinFree != 5<<30 {
+		t.Errorf("got %+v", c)
+	}
+	if a, b := c.Runtimes[0].TurnTimeout, c.Runtimes[1].TurnTimeout; a != 90*time.Minute || b != 0 {
+		t.Errorf("the limits are %v and %v", a, b)
+	}
+}
+
+func TestSize(t *testing.T) {
+	for text, want := range map[string]uint64{
+		"1KiB": 1 << 10, "500MiB": 500 << 20, "5GiB": 5 << 30, "2TiB": 2 << 40,
+		"1Ki": 1 << 10, "500Mi": 500 << 20, "5Gi": 5 << 30, "2Ti": 2 << 40, "5 GiB": 5 << 30,
+	} {
+		if got, err := size(text); err != nil || got != want {
+			t.Errorf("%q is %d, %v, want %d", text, got, err, want)
+		}
+	}
+	for _, text := range []string{"", "5", "5GB", "5G", "5gib", "-5GiB", "0.5GiB", "1e3GiB", "GiB", "0GiB", "5GiB more", "99999999999999999999GiB", "9999999999TiB"} {
+		if got, err := size(text); err == nil {
+			t.Errorf("%q was read as %d", text, got)
+		}
 	}
 }
 
@@ -168,6 +217,15 @@ func TestProblems(t *testing.T) {
 		"empty pattern":      {entry("repos = [\"\"]\n"), "can't be read"},
 		"agent option":       {head + "[[runtime]]\nname = \"a\"\nagent = \"--yolo\"\n", "must not start with a dash"},
 		"model with space":   {entry("model = \"a b\"\n"), "must not hold a space"},
+		"finish typo":        {"finish_timeout = \"10\"\n" + entry(""), `"finish_timeout" is "10", and must be a time with its unit`},
+		"finish below 0":     {"finish_timeout = \"-1s\"\n" + entry(""), `"finish_timeout" is "-1s", and must not be below 0`},
+		"turn typo":          {entry("turn_timeout = \"soon\"\n"), `runtime "a": "turn_timeout" is "soon", and must be a time with its unit`},
+		"turn below 0":       {entry("turn_timeout = \"-2h\"\n"), `runtime "a": "turn_timeout" is "-2h", and must not be below 0`},
+		"disk path alone":    {"disk_path = \"/x\"\n" + entry(""), `"disk_path" needs "disk_min_free"`},
+		"disk size alone":    {"disk_min_free = \"5GiB\"\n" + entry(""), `"disk_min_free" needs "disk_path"`},
+		"disk size typo":     {"disk_path = \"/x\"\ndisk_min_free = \"5GB\"\n" + entry(""), `"disk_min_free" is "5GB", and must be a whole number with one of the units`},
+		"disk size empty":    {"disk_path = \"/x\"\ndisk_min_free = \"\"\n" + entry(""), `"disk_min_free" is ""`},
+		"disk size 0":        {"disk_path = \"/x\"\ndisk_min_free = \"0GiB\"\n" + entry(""), "must be more than 0"},
 		"not TOML":           {"botcore = \n", "botcore"},
 	} {
 		t.Run(name, func(t *testing.T) {

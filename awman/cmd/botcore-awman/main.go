@@ -5,6 +5,7 @@
 // Usage:
 //
 //	botcore-awman run [-config botcore-awman.toml]
+//	botcore-awman doctor [-config botcore-awman.toml]
 //	botcore-awman version
 //
 // The runner token comes from the environment variable BOTCORE_TOKEN.
@@ -19,25 +20,37 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
-	"github.com/prettysmartdev/botcore/awman/internal/config"
-	"github.com/prettysmartdev/botcore/awman/internal/daemon"
 	"github.com/prettysmartdev/botcore/awman/internal/runner"
 	"github.com/prettysmartdev/botcore/awman/internal/single"
+	"github.com/prettysmartdev/botcore/awman/internal/space"
 	"github.com/prettysmartdev/botcore/sdk/runtime"
 )
 
-// version is set when a release is built.
-var version = "dev"
+// version is set when a release is built, and awmanVersion when the runner is put
+// into an image together with an awman, whose version it is.
+var version, awmanVersion = "dev", ""
+
+const (
+	// pauseWait is how long the threads of a runner that stops have to put
+	// themselves away. The time that a platform must leave between telling the runner
+	// to stop and killing it is finish_timeout, runner.Options.StopWait, this and
+	// runner.ExitWait together: 80 seconds more than finish_timeout. The snapshot of a
+	// stopped turn's files, which has 20 seconds, is within pauseWait.
+	pauseWait = 30 * time.Second
+	// startWait and doctorWait are how long awman may take to answer. A probe that
+	// asks every few seconds must not wait for long.
+	startWait, doctorWait = 10 * time.Second, 5 * time.Second
+)
 
 const usage = `botcore-awman runs coding agents for botcore through the awman daemon on this machine.
 
 Usage:
-  botcore-awman run [-config FILE]   take turns from botcore until stopped
-  botcore-awman version              print the version
+  botcore-awman run [-config FILE]      take turns from botcore until stopped
+  botcore-awman doctor [-config FILE]   check what run needs, also while it runs
+  botcore-awman version                 print the version
 
 The runner token is read from BOTCORE_TOKEN.
 `
@@ -59,60 +72,44 @@ func run(ctx context.Context, args []string, out, errs io.Writer, env func(strin
 	switch args[0] {
 	case "version":
 		fmt.Fprintln(out, version)
+		if awmanVersion != "" {
+			fmt.Fprintln(out, "awman", awmanVersion)
+		}
 		return nil
 	case "help", "-h", "--help":
 		fmt.Fprint(out, usage)
 		return nil
-	case "run":
-		flags := flag.NewFlagSet("run", flag.ContinueOnError)
+	case "run", "doctor":
+		flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 		flags.SetOutput(errs)
 		file := flags.String("config", "botcore-awman.toml", "the configuration file")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
 		if flags.NArg() > 0 {
-			return fmt.Errorf("run takes no arguments, and got %q", flags.Arg(0))
+			return fmt.Errorf("%s takes no arguments, and got %q", args[0], flags.Arg(0))
+		}
+		if args[0] == "doctor" {
+			return doctor(ctx, *file, out, env)
 		}
 		return serve(ctx, *file, errs, env)
 	}
-	return fmt.Errorf("unknown command %q; there are run and version", args[0])
+	return fmt.Errorf("unknown command %q; there are run, doctor and version", args[0])
 }
 
-// serve checks the daemon and takes turns until ctx ends.
+// serve checks what the runner needs and takes turns until ctx ends.
 func serve(ctx context.Context, file string, errs io.Writer, env func(string) string) error {
-	cfg, err := config.Load(file)
-	if err != nil {
-		return err
-	}
-	token := env("BOTCORE_TOKEN")
-	if token == "" {
-		return errors.New("BOTCORE_TOKEN is not set: it is the runner token for botcore")
-	}
 	log := slog.New(slog.NewTextHandler(errs, nil))
-
-	api, err := daemon.Dial(cfg.Socket)
-	if err != nil {
-		return err
-	}
-	asking, done := context.WithTimeout(ctx, 10*time.Second)
-	status, err := api.Status(asking)
-	done()
-	if err != nil {
-		return fmt.Errorf("the awman daemon did not answer: %w", err)
-	}
-	if err := fits(cfg, status); err != nil {
-		return err
-	}
-	host := runner.NewHost(cfg.JournalPort, log)
-	defer host.Close()
-	runtimes, journaled := make([]runtime.Runtime, len(cfg.Runtimes)), false
-	for i, r := range cfg.Runtimes {
-		rt := runner.New(r, api, runner.Options{Journal: host, Logger: log})
-		if err := rt.Fits(status); err != nil {
+	n := &needs{file: file, env: env, wait: startWait, log: log}
+	defer n.close()
+	for _, c := range n.checks() {
+		// Too little space is no reason not to start: the runner waits until there is
+		// enough, as it does later.
+		if _, err := c.do(ctx); err != nil && !errors.Is(err, space.ErrTooLittle) {
 			return err
 		}
-		runtimes[i], journaled = rt, journaled || r.Journal
 	}
+	cfg, api, status, host := n.cfg, n.api, n.status, n.host
 	log.Info("awman answers", "version", status.Version, "max_jobs", status.MaxJobs)
 	socket, err := api.Socket()
 	if err != nil {
@@ -122,8 +119,9 @@ func serve(ctx context.Context, file string, errs io.Writer, env func(string) st
 	if err != nil {
 		return err
 	}
+	// Until the last command is stopped: another runner would stop them too.
 	defer release()
-	if journaled {
+	if n.journaled {
 		// Now, so that a port that is taken doesn't fail each turn.
 		if err := host.Listen(status.HostAddress); err != nil {
 			return err
@@ -143,20 +141,17 @@ func serve(ctx context.Context, file string, errs io.Writer, env func(string) st
 	}
 	log.Warn("this awman has no owner leases: if this runner dies during a turn, the turn's sandbox runs on until it ends or a runner on this machine has the thread again")
 
-	return runtime.Run(ctx, runtime.Config{
-		URL: cfg.Botcore, Token: token, Runtimes: runtimes, MaxThreads: cfg.MaxThreads, Logger: log,
+	return n.guard().Run(ctx, func(ctx context.Context) error {
+		err := runtime.Run(ctx, runtime.Config{
+			URL: cfg.Botcore, Token: n.token, Runtimes: n.runtimes, MaxThreads: cfg.MaxThreads,
+			FinishTimeout: cfg.FinishTimeout, PauseTimeout: pauseWait, Logger: log,
+		})
+		// However it ended, also if botcore has refused the runner.
+		leaving, done := context.WithTimeout(context.WithoutCancel(ctx), runner.ExitWait)
+		defer done()
+		if err := runner.Finish(leaving, api, runner.Options{Logger: log}); err != nil {
+			log.Error("the runner could not stop everything before its end", "error", err)
+		}
+		return err
 	})
-}
-
-// fits checks that the daemon can do what the configuration asks of it.
-func fits(cfg *config.Config, s daemon.Status) error {
-	if missing := s.Missing(); len(missing) > 0 {
-		return fmt.Errorf("awman %s lacks what the runner needs (%s): install a newer awman, and turn its worker feature on",
-			s.Version, strings.Join(missing, ", "))
-	}
-	if s.MaxJobs > 0 && cfg.MaxThreads > s.MaxJobs {
-		return fmt.Errorf("max_threads is %d, and awman runs %d commands at once: lower max_threads, or raise awman's maxConcurrentJobs",
-			cfg.MaxThreads, s.MaxJobs)
-	}
-	return nil
 }

@@ -10,7 +10,9 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/BurntSushi/toml"
@@ -67,8 +69,20 @@ type Config struct {
 	// address from its manifest and not from its environment, so the operator
 	// writes the same port there.
 	JournalPort int `toml:"journal_port"`
+	// FinishTimeout is how long running turns may go on after the runner was told
+	// to stop. Without it, they are stopped at once.
+	FinishTimeout time.Duration `toml:"-"`
+	// DiskPath is in the file system that is watched, and DiskMinFree how many
+	// bytes have to be free there. With less, the runner takes no threads. Both
+	// are set, or neither.
+	DiskPath    string `toml:"disk_path"`
+	DiskMinFree uint64 `toml:"-"`
 	// Runtimes become one botcore runtime each.
 	Runtimes []Runtime `toml:"runtime"`
+
+	// What the file has for the settings that Parse reads itself.
+	FinishTimeoutText string `toml:"finish_timeout"`
+	DiskMinFreeText   string `toml:"disk_min_free"`
 }
 
 // Runtime is one [[runtime]] entry.
@@ -106,6 +120,13 @@ type Runtime struct {
 	// patterns in which * stands for one part of a path. With none, any
 	// repository is allowed.
 	Repos []string `toml:"repos"`
+	// TurnTimeout is how long a turn may run. After that the runner stops the
+	// agent and the turn fails. 0 is no limit. It is for a sandbox that hangs,
+	// which awman doesn't notice, and it stops a turn that really works for that
+	// long just the same.
+	TurnTimeout time.Duration `toml:"-"`
+	// TurnTimeoutText is what the file has for it.
+	TurnTimeoutText string `toml:"turn_timeout"`
 }
 
 // Load reads and checks the file at the given path.
@@ -151,6 +172,10 @@ func Parse(text string) (*Config, error) {
 	case c.JournalPort < 1 || c.JournalPort > 65535:
 		bad(`"journal_port" is %d, and must be from 1 to 65535: aw's manifest has to name it`, c.JournalPort)
 	}
+	if c.FinishTimeout, err = duration(c.FinishTimeoutText); err != nil {
+		bad(`"finish_timeout" %w`, err)
+	}
+	disk(&c, meta.IsDefined("disk_min_free"), bad)
 	if len(c.Runtimes) == 0 {
 		bad("there is no [[runtime]] entry, so the runner would have nothing to offer")
 	}
@@ -179,6 +204,9 @@ func Parse(text string) (*Config, error) {
 		interrupts(r, what, bad)
 		snapshots(r, what, bad)
 		journal(r, what, bad)
+		if r.TurnTimeout, err = duration(r.TurnTimeoutText); err != nil {
+			bad(`%s: "turn_timeout" %w`, what, err)
+		}
 		for _, p := range r.Repos {
 			if _, err := path.Match(p, ""); err != nil || p == "" {
 				bad("%s: the pattern %q in \"repos\" can't be read", what, p)
@@ -189,6 +217,62 @@ func Parse(text string) (*Config, error) {
 		return nil, errors.Join(problems...)
 	}
 	return &c, nil
+}
+
+// duration reads a time such as "90s" or "2h". Without one it is 0.
+func duration(text string) (time.Duration, error) {
+	if text == "" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(text)
+	switch {
+	case err != nil:
+		return 0, fmt.Errorf(`is %q, and must be a time with its unit, such as "90s", "10m" or "2h"`, text)
+	case d < 0:
+		return 0, fmt.Errorf("is %q, and must not be below 0", text)
+	}
+	return d, nil
+}
+
+// disk checks what says how much space has to be free.
+func disk(c *Config, limited bool, bad func(string, ...any)) {
+	switch {
+	case limited && c.DiskPath == "":
+		bad(`"disk_min_free" needs "disk_path", which says where the space has to be`)
+	case !limited && c.DiskPath != "":
+		bad(`"disk_path" needs "disk_min_free", which says how much has to be free there`)
+	}
+	if !limited {
+		return
+	}
+	var err error
+	if c.DiskMinFree, err = size(c.DiskMinFreeText); err != nil {
+		bad(`"disk_min_free" %w`, err)
+	}
+}
+
+// sizes is what a size looks like, and units what its units are worth.
+var (
+	sizes = regexp.MustCompile(`^([0-9]+) ?([KMGT]i)B?$`)
+	units = map[string]uint64{"Ki": 1 << 10, "Mi": 1 << 20, "Gi": 1 << 30, "Ti": 1 << 40}
+)
+
+// size reads a number of bytes such as "5GiB" or "500Mi".
+func size(text string) (uint64, error) {
+	m := sizes.FindStringSubmatch(text)
+	if m == nil {
+		return 0, fmt.Errorf(`is %q, and must be a whole number with one of the units KiB, MiB, GiB and TiB, such as "5GiB"`, text)
+	}
+	n, err := strconv.ParseUint(m[1], 10, 64)
+	unit := units[m[2]]
+	switch {
+	case n == 0 && err == nil:
+		return 0, fmt.Errorf("is %q, and must be more than 0; leave it out to check nothing", text)
+	// An eighth of what fits, so that nothing that is reckoned with it overflows.
+	case err != nil || n > 1<<61/unit:
+		return 0, fmt.Errorf("is %q, which is more than any disk has", text)
+	}
+	return n * unit, nil
 }
 
 // interrupts checks on_interrupt and sets its default.

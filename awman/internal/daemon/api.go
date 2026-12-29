@@ -128,6 +128,17 @@ const (
 	SetupFailed = "failed"
 )
 
+// The stages in which something can fail because of the agent's image.
+const (
+	// StageReady and StageReadyTimeout are of a session's setup: the clone is
+	// there, and awman makes itself ready for the agent, which is mostly to get
+	// its image.
+	StageReady        = "ready"
+	StageReadyTimeout = "ready_timeout"
+	// StageSetup is of a command: awman was still getting the agent's image.
+	StageSetup = "setup"
+)
+
 // Session is awman's record of a clone.
 type Session struct {
 	ID string
@@ -139,7 +150,10 @@ type Session struct {
 	// SetupCode is awman's code for why the setup failed, such as
 	// snapshot_not_found, or empty.
 	SetupCode string
-	Labels    map[string]string
+	// SetupStage is how far the setup had come when it failed, such as
+	// StageReady.
+	SetupStage string
+	Labels     map[string]string
 	// SnapshotKey is the one that the session was created with.
 	SnapshotKey string
 }
@@ -256,6 +270,8 @@ const (
 type Result struct {
 	// FailureCode and FailureMessage are awman's, and empty if it ended well.
 	FailureCode, FailureMessage string
+	// FailureStage is how far the command had come, such as StageSetup.
+	FailureStage string
 	// ExitCode is the agent's own if it ran Plain, unless its work could not be
 	// pushed. For any other command it says little.
 	ExitCode int
@@ -266,6 +282,12 @@ type Result struct {
 	// nothing or the push failed.
 	Pushed bool
 	Commit string
+	// PushTried says that awman's result has a word on the push, whether it
+	// pushed or found nothing new. In a session that pushes it is false only if
+	// awman did not end the command in its usual way: awman 0.15.3 calls a
+	// command done whose agent had ended when awman was killed, and whose work
+	// it then never committed or pushed.
+	PushTried bool
 	// Conversation is the agent's own id of the conversation it ran in.
 	Conversation string
 	// Sandbox is SandboxGone or SandboxLeft.

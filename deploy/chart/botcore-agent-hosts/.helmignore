@@ -1,0 +1,4 @@
+# The tests of the chart, which only the repository needs.
+ci/
+.DS_Store
+*.tmp

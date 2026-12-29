@@ -424,7 +424,8 @@ func TestSpansOfRefusedCalls(t *testing.T) {
 	if _, err := s.client.ListThreads(ctx, traced(&botcorev1.ListThreadsRequest{Under: &botcorev1.ScopePath{Tiers: []string{long}}, Runtime: secret}, callersTrace, callersSpan)); err == nil {
 		t.Error("a list of no scope got through")
 	}
-	spans := e.all()
+	// The server's own sweep ends a span now and then, which is none of these.
+	spans := slices.DeleteFunc(e.all(), func(s sdktrace.ReadOnlySpan) bool { return s.Name() != "submit" })
 	if len(spans) != 2 { // the long id is refused before that
 		t.Errorf("%d spans; want one for each submit that got to the store", len(spans))
 	}
@@ -437,7 +438,8 @@ func TestSpansOfRefusedCalls(t *testing.T) {
 		}
 	}
 	turn := s.submitWith(ctx, t, thread, callersTrace)
-	if got := e.all(); attr(got[len(got)-1], "botcore.thread.id") != thread || attr(got[len(got)-1], "botcore.turn.id") != turn {
+	got := slices.DeleteFunc(e.all(), func(s sdktrace.ReadOnlySpan) bool { return s.Name() != "submit" })
+	if attr(got[len(got)-1], "botcore.thread.id") != thread || attr(got[len(got)-1], "botcore.turn.id") != turn {
 		t.Errorf("the span of a submit doesn't name the thread and the turn")
 	}
 }

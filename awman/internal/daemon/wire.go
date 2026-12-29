@@ -66,6 +66,7 @@ type wireSession struct {
 	Status     string `json:"status"`
 	Setup      string `json:"setup_status"`
 	SetupError *struct {
+		Stage   string `json:"stage"`
 		Code    string `json:"code"`
 		Message string `json:"message"`
 	} `json:"setup_error"`
@@ -79,7 +80,7 @@ func (w wireSession) session() Session {
 		Setup: w.Setup, Labels: w.Labels,
 	}
 	if w.SetupError != nil {
-		s.SetupCode, s.SetupError = w.SetupError.Code, w.SetupError.Message
+		s.SetupStage, s.SetupCode, s.SetupError = w.SetupError.Stage, w.SetupError.Code, w.SetupError.Message
 	}
 	if w.Snapshots != nil {
 		s.SnapshotKey = w.Snapshots.Key
@@ -112,6 +113,7 @@ type wireResult struct {
 		Cleanup      string `json:"cleanup_status"`
 	} `json:"automation"`
 	Failure *struct {
+		Stage   string `json:"stage"`
 		Code    string `json:"code"`
 		Message string `json:"message"`
 	} `json:"failure"`
@@ -120,9 +122,28 @@ type wireResult struct {
 	Message string `json:"final_message"`
 	// Pushed is null if there was nothing to push or the push failed, and not
 	// there at all if none was tried.
-	Pushed *struct {
+	Pushed wirePush `json:"pushed"`
+}
+
+// wirePush is the result's word on the push.
+type wirePush struct {
+	// Tried says that the result had the key, with a push or with null.
+	Tried bool
+	SHA   string
+}
+
+func (p *wirePush) UnmarshalJSON(b []byte) error {
+	var push *struct {
 		SHA string `json:"sha"`
-	} `json:"pushed"`
+	}
+	if err := json.Unmarshal(b, &push); err != nil {
+		return err
+	}
+	p.Tried = true
+	if push != nil {
+		p.SHA = push.SHA
+	}
+	return nil
 }
 
 func (w wireCommand) command() Command {
@@ -145,9 +166,10 @@ func (w *wireResult) result() *Result {
 	r.Message, r.ExitCode = w.Message, w.Exit
 	r.FailureMessage = w.Error
 	if f := w.Failure; f != nil {
-		r.FailureCode, r.FailureMessage = f.Code, or(f.Message, w.Error)
+		r.FailureStage, r.FailureCode, r.FailureMessage = f.Stage, f.Code, or(f.Message, w.Error)
 	}
-	if p := w.Pushed; p != nil && p.SHA != "" {
+	r.PushTried = w.Pushed.Tried
+	if p := w.Pushed; p.SHA != "" {
 		// The commit that git left in the clone, git.head_sha, is not proof of
 		// anything on the remote.
 		r.Pushed, r.Commit = true, p.SHA

@@ -44,15 +44,16 @@ func TestCommands(t *testing.T) {
 		args            []string
 		out, errs, fail string
 	}{
-		"nothing":        {errs: "Usage:", fail: "no command given"},
-		"unknown":        {args: []string{"walk"}, fail: `unknown command "walk"`},
-		"version":        {args: []string{"version"}, out: version + "\n"},
-		"help":           {args: []string{"help"}, out: "Usage:"},
-		"-h":             {args: []string{"-h"}, out: "Usage:"},
-		"--help":         {args: []string{"--help"}, out: "Usage:"},
-		"run with more":  {args: []string{"run", "now"}, fail: `got "now"`},
-		"run, bad flag":  {args: []string{"run", "-fast"}, errs: "-config", fail: "not defined: -fast"},
-		"run, no config": {args: []string{"run", "-config", "/nowhere/x.toml"}, fail: "/nowhere/x.toml"},
+		"nothing":          {errs: "Usage:", fail: "no command given"},
+		"unknown":          {args: []string{"walk"}, fail: `unknown command "walk"`},
+		"version":          {args: []string{"version"}, out: version + "\n"},
+		"help":             {args: []string{"help"}, out: "Usage:"},
+		"-h":               {args: []string{"-h"}, out: "Usage:"},
+		"--help":           {args: []string{"--help"}, out: "Usage:"},
+		"run with more":    {args: []string{"run", "now"}, fail: `got "now"`},
+		"run, bad flag":    {args: []string{"run", "-fast"}, errs: "-config", fail: "not defined: -fast"},
+		"doctor with more": {args: []string{"doctor", "now"}, fail: `doctor takes no arguments, and got "now"`},
+		"run, no config":   {args: []string{"run", "-config", "/nowhere/x.toml"}, fail: "/nowhere/x.toml"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var out, errs bytes.Buffer
@@ -70,6 +71,16 @@ func TestCommands(t *testing.T) {
 	}
 }
 
+// An image that has an awman beside the runner says which.
+func TestVersionOfAnImage(t *testing.T) {
+	awmanVersion = "v0.15.3"
+	defer func() { awmanVersion = "" }()
+	var out bytes.Buffer
+	if err := run(t.Context(), []string{"version"}, &out, io.Discard, noToken); err != nil || out.String() != version+"\nawman v0.15.3\n" {
+		t.Errorf("got %q, %v", out.String(), err)
+	}
+}
+
 func TestServeRefuses(t *testing.T) {
 	d := daemontest.Start(t)
 	old := oldDaemon(t)
@@ -82,6 +93,7 @@ func TestServeRefuses(t *testing.T) {
 		"a bad config":     {write(t, d.Socket(), "max_treads = 2"), withToken, `unknown setting "max_treads"`},
 		"no daemon":        {write(t, filepath.Join(d.Home(), "none.sock"), ""), withToken, "the awman daemon did not answer"},
 		"an old daemon":    {write(t, old, ""), withToken, "awman 0.9.0 lacks what the runner needs (idempotency,"},
+		"no disk":          {write(t, d.Socket(), "disk_path = \"/nowhere/at/all\"\ndisk_min_free = \"1KiB\""), withToken, "asking how much space is free at /nowhere/at/all"},
 		"too many threads": {write(t, d.Socket(), "max_threads = 9"), withToken, "max_threads is 9, and awman runs 8 commands at once"},
 	} {
 		t.Run(name, func(t *testing.T) {

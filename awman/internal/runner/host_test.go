@@ -448,20 +448,26 @@ func TestOutputIsTooLarge(t *testing.T) {
 // the outputs all the same.
 func TestATurnThatStoresTooMuchForTheNextOne(t *testing.T) {
 	x := startHosted(t, setup{})
-	x.h.maxLogged = 4 << 20
+	// The race detector makes this ten times slower, and with outputs of a megabyte the turn
+	// then takes about as long as the tests wait for one. Half shows the same.
+	size := 1_000_000
+	if raceDetector {
+		size = 500_000
+	}
+	x.h.maxLogged = 4 * size / 1_000_000 << 20
 	const calls = 6
 	var ids []string
 	for i := range calls {
-		ids = append(ids, fmt.Sprintf("large:c%d:1000000", i))
+		ids = append(ids, fmt.Sprintf("large:c%d:%d", i, size))
 	}
-	x.says("one", strings.Join(ids, " "), "look:b:x", "large:last:1000000")
+	x.says("one", strings.Join(ids, " "), "look:b:x", fmt.Sprintf("large:last:%d", size))
 	x.dies(fakeaw.Began, "b")
 	turn := x.must("one")
 	if x.d.Starts("one") != 2 {
 		t.Errorf("%d starts", x.d.Starts("one"))
 	}
 	// The second agent got all of them back.
-	if got := strings.Count(x.lastAsked(), strings.Repeat("x", 1_000_000)); got != calls+1 {
+	if got := strings.Count(x.lastAsked(), strings.Repeat("x", size)); got != calls+1 {
 		t.Errorf("the rerun was given %d of %d outputs", got, calls)
 	}
 	logged, left, last := 0, 0, ""

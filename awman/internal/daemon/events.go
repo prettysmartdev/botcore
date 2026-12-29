@@ -28,9 +28,11 @@ const (
 // Events follows a command. An event that awman sends without an id has the
 // cursor of the one before it.
 //
-// The events of a quiet agent come late. awman passes them on once it has
+// The events come as they happen if the stream was there before the first of them.
+// A stream that is opened later gets them late: awman 0.15 passes them on once it has
 // written them to its log, which it does every 8 KiB or so and when the command
-// ends. If awman dies, those that it had not written are lost.
+// ends. It breaks such a stream off after a few seconds. If awman dies, the events that
+// it had not written are lost.
 func (c *Client) Events(ctx context.Context, id, after string) iter.Seq2[Event, error] {
 	return func(yield func(Event, error) bool) {
 		if err := c.follow(ctx, id, after, func(e Event) bool { return yield(e, nil) }); err != nil {

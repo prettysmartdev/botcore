@@ -1,0 +1,14 @@
+# The agent of the tests, for awman. The program is in the image already, see Dockerfile.
+schema = 1
+display_name = "Scripted"
+
+[run]
+command = ["scripted"]
+non_interactive = "-p"
+output_format = "claude_stream_json"
+
+[automation]
+adapter = "claude"
+
+[image]
+install = ["true"]

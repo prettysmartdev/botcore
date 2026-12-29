@@ -339,11 +339,17 @@ func (served) Run(context.Context) error { return nil }
 // the instance once, and leaves everything else to it.
 func TestServeWait(t *testing.T) {
 	db := dbtest.Postgres(t)
+	env := map[string]string{} // besides the database's
 	serve := func(ctx context.Context, url string, args ...string) (exit int, opened []time.Duration, stderr string) {
 		var errs bytes.Buffer
 		began := time.Now()
 		exit = cli.Run(ctx, cli.Env{Args: append([]string{"serve"}, args...), Stdout: io.Discard, Stderr: &errs,
-			Getenv: func(k string) string { return map[string]string{"BOTCORE_DATABASE_URL": url}[k] },
+			Getenv: func(k string) string {
+				if k == "BOTCORE_DATABASE_URL" {
+					return url
+				}
+				return env[k]
+			},
 			Open: func(_ context.Context, cfg config.Config, _ *slog.Logger) (cli.Instance, error) {
 				opened = append(opened, time.Since(began))
 				if cfg.Workers != 7 {
@@ -367,6 +373,19 @@ func TestServeWait(t *testing.T) {
 	if exit != 1 || len(opened) != 0 || !strings.Contains(errs, "refused") || strings.Contains(errs, "hunter22") {
 		t.Errorf("a database that never comes: exit %d, opened after %v: %s", exit, opened, errs)
 	}
+	// The variable does the same, and the flag wins.
+	env["BOTCORE_WAIT"] = "1500ms"
+	if exit, opened, errs = serve(t.Context(), nobody, "--workers=7"); exit != 1 || len(opened) != 0 || !strings.Contains(errs, "for=1.5s") {
+		t.Errorf("with BOTCORE_WAIT: exit %d, opened after %v: %s", exit, opened, errs)
+	}
+	if exit, opened, errs = serve(t.Context(), nobody, "--workers=7", "--wait=0s"); exit != 0 || len(opened) != 1 || opened[0] > time.Second {
+		t.Errorf("with BOTCORE_WAIT and --wait=0s: exit %d, opened after %v: %s", exit, opened, errs)
+	}
+	env["BOTCORE_WAIT"] = "soon"
+	if exit, opened, errs = serve(t.Context(), nobody); exit != 2 || len(opened) != 0 || !strings.Contains(errs, "BOTCORE_WAIT") {
+		t.Errorf("a bad BOTCORE_WAIT: exit %d, opened after %v: %s", exit, opened, errs)
+	}
+	delete(env, "BOTCORE_WAIT")
 	// What the database itself says is for the instance.
 	wrong, err := url.Parse(db.URL)
 	if err != nil {

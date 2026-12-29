@@ -39,7 +39,7 @@ func TestDefaults(t *testing.T) {
 
 func TestEverySettingFromTheEnvironment(t *testing.T) {
 	got, _, err := config.Resolve(nil, env(
-		"BOTCORE_DATABASE_URL", "postgres://db", "BOTCORE_LISTEN", ":1", "BOTCORE_TOKEN", "s3cret of 16 byte",
+		"BOTCORE_DATABASE_URL", "postgres://db", "BOTCORE_WAIT", "17s", "BOTCORE_LISTEN", ":1", "BOTCORE_TOKEN", "s3cret of 16 byte",
 		"BOTCORE_LEASE_TTL", "2m", "BOTCORE_SWEEP_INTERVAL", "50ms", "BOTCORE_WORKERS", "2",
 		"BOTCORE_MAX_ATTEMPTS", "3", "BOTCORE_MAX_QUEUED", "4", "BOTCORE_MAX_TENANT_TURNS", "11", "BOTCORE_TREE_DEPTH", "5",
 		"BOTCORE_TREE_CHILDREN", "6", "BOTCORE_TREE_THREADS", "7",
@@ -55,7 +55,7 @@ func TestEverySettingFromTheEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := config.Config{DatabaseURL: "postgres://db", Listen: ":1", Token: "s3cret of 16 byte", LeaseTTL: 2 * time.Minute,
+	want := config.Config{DatabaseURL: "postgres://db", Wait: 17 * time.Second, Listen: ":1", Token: "s3cret of 16 byte", LeaseTTL: 2 * time.Minute,
 		SweepInterval: 50 * time.Millisecond, Workers: 2, MaxAttempts: 3, MaxQueued: 4, MaxTenantTurns: 11,
 		Tree: model.TreeLimits{Depth: 5, Children: 6, Threads: 7}, AskHoldLimit: 8 * time.Minute,
 		DeletionRedelivery: 9 * time.Second, OutboxRedelivery: 10 * time.Second, Bus: "poll", PollInterval: 11 * time.Second, NoRunnerAfter: 14 * time.Second,

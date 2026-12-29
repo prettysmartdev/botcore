@@ -27,6 +27,13 @@ Local testing:
   - `make e2e-images` builds the images, and `make e2e-run` runs the tests with them. Where a container can't get at Go's modules, build them in another way under the same names, and use only the second one.
   - `KIND_IMAGE` is another image for the nodes. kind's own network enforces NetworkPolicies, but not with every kernel. Where it doesn't, the test of the policies skips and says so. `KUBE_ROUTER_IMAGE` names an image of [kube-router](https://www.kube-router.io) that enforces them there. kind can't load one that Docker has pulled for one processor of many, so build it: `echo 'FROM cloudnativelabs/kube-router:v2.12.1' | docker build -t kube-router:e2e -`.
   - `E2E_SIZING=1 make e2e E2E=TestSizing` measures what a pod does and takes.
+- `make e2e-agent-hosts` does the same for the [agent hosts](cicd.md#agent-hosts-on-kubernetes): it builds the images and makes a cluster of k3s with four nodes in Docker containers. It needs an x86-64 machine with Docker, and Go. It takes Helm from `tools/chart` unless `HELM` names one. The nodes are privileged containers, as those of kind are.
+  - With a `/dev/kvm`, awman runs a microVM for each turn. Without one, a stand-in plays awman, and the tests that need microVMs skip. `AGENT_HOSTS=kvm` or `AGENT_HOSTS=standin` chooses. Only `kvm` says anything about awman.
+  - `E2E=TestDrain` and `KEEP=1` are as above. At the end of a run with `KEEP=1`, the command that removes the cluster is printed.
+  - `make e2e-agent-hosts-images` builds the images, and `make e2e-agent-hosts-run` runs the tests with them.
+  - `make e2e-agent-hosts E2E=TestSoak SOAK_TURNS=300` runs that many turns, 40 without it, while pods and nodes go away at random. `SOAK_SEED`, which each run prints, repeats the choices of that run.
+  - `E2E_AGENT_HOSTS_TIMEOUT` is how long all tests may take, 90 minutes by default. For many turns it has to be longer.
+  - Behind a proxy with a certificate of its own, `AGENT_HOSTS_CA` names a file with the certificates that the nodes should trust.
 - `make test-all` starts Postgres, then adds the same on Postgres, and the failure tests and the conformance suite on both databases.
 - `make conformance-sqlite` is the quickest check of a change to an SDK against a real botcore. It needs Go and Node, and no container.
 - `CONFORMANCE_LEAKS=1 make conformance-sqlite` also looks for stored values in all telemetry and in botcore's log. Run it after a change to a span, a metric or a log line.
@@ -49,6 +56,8 @@ Both SDKs have a helper that gives a test a real botcore on a temporary SQLite f
 - `make test-localrun` goes from an empty directory to a first reply, with what this copy builds in place of a release: `botcore dev` with the starter of `botcore init` in Go, the same with `npx` in a new npm project, and a database of an earlier version that `botcore dev` migrates. It needs Go, Node and the network. `node tools/localrun/localrun.mjs go` runs one part.
 - `make test-release` tests the launcher of `@botcore/cli` and the scripts of a release.
 - `make dist` makes the archives of a release, `make npm-packages` the npm packages, and `make image` the container image, which `make test-image` tries. `VERSION=v0.0.0-try.1` gives them a version. `make image-archive` builds the image for both processors as a release does, after `make image-builder`, and `make image-load`, which needs skopeo, loads the one for this machine out of it.
+- `make agent-host-image` makes the image of the agent hosts, for linux/amd64 only, and `make test-agent-host-image` looks whether it has what the chart needs, without a microVM. `make verify-awman` checks the awman in it as a release does. It needs `gh`, logged in to GitHub.
+- `make chart-package VERSION=v0.0.0-try.1` packs both Helm charts into `dist/chart`.
 - `BOTCORE_TEST_CLI_RELEASE` has `@botcore/cli` take the binary from a local directory with archives and `checksums.txt`, such as `dist/release`. It is for these tests and for trying a build. It prints a line whenever it is used. The checksum always comes from the package itself, which `make npm-packages` puts there, and never from that directory.
 
 ## Against real agents and endpoints:
