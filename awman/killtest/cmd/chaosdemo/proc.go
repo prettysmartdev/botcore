@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -23,6 +24,8 @@ type proc struct {
 	env  []string
 	dir  string
 	log  string
+	// bare gives the program nothing of the demo's environment but PATH.
+	bare bool
 
 	mu    sync.Mutex
 	cmd   *exec.Cmd
@@ -46,6 +49,9 @@ func (p *proc) start() error {
 	defer f.Close()
 	cmd := exec.Command(p.path, p.args...)
 	cmd.Env, cmd.Dir = append(environ(), p.env...), p.dir
+	if p.bare {
+		cmd.Env = append([]string{"PATH=" + os.Getenv("PATH")}, p.env...)
+	}
 	cmd.Stdout, cmd.Stderr = f, f
 	// The other end of this closes when the demo ends, however it does, and the
 	// helpers that read it end then.
@@ -91,6 +97,21 @@ func (p *proc) stop(wait time.Duration) {
 	p.mu.Lock()
 	if p.cmd != nil {
 		_ = p.stdin.Close()
+		select {
+		case <-p.ended:
+		case <-time.After(wait):
+		}
+	}
+	p.mu.Unlock()
+	p.kill()
+}
+
+// term tells the process to end, as a system does that stops a service, and
+// kills it if it takes too long.
+func (p *proc) term(wait time.Duration) {
+	p.mu.Lock()
+	if p.cmd != nil {
+		_ = p.cmd.Process.Signal(syscall.SIGTERM)
 		select {
 		case <-p.ended:
 		case <-time.After(wait):

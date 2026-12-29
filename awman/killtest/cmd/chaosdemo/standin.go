@@ -27,7 +27,10 @@ const token = "token-of-the-chaos-demo"
 // processes, on SQLite, in a directory of the demo's own.
 type local struct {
 	bin string // where the programs are
-	dir string
+	// root is where the demo's directory is made. The path of a socket has to
+	// be short, and that of the system's own temporary directory isn't everywhere.
+	root string
+	dir  string
 	// lease is botcore's. A turn whose runner died ends when it has run out.
 	lease time.Duration
 
@@ -53,9 +56,7 @@ func (l *local) need(names ...string) error {
 // begin makes the directory and starts the ledger and botcore.
 func (l *local) begin(ctx context.Context, self string) error {
 	var err error
-	// The path of a socket has to be short, and that of the system's own
-	// temporary directory isn't on every system.
-	if l.dir, err = os.MkdirTemp("/tmp", "bcd"); err != nil {
+	if l.dir, err = os.MkdirTemp(l.root, "bcd"); err != nil {
 		return err
 	}
 	l.ledgerAt = freeAddr()
@@ -98,6 +99,13 @@ func (l *local) end(keep bool) {
 		l.book.kill()
 	}
 	if l.dir != "" && !keep {
+		// awman leaves directories that nobody may write to.
+		_ = filepath.WalkDir(l.dir, func(path string, d os.DirEntry, err error) error {
+			if err == nil && d.IsDir() {
+				_ = os.Chmod(path, 0o700)
+			}
+			return nil
+		})
 		_ = os.RemoveAll(l.dir)
 	}
 }

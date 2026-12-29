@@ -181,7 +181,7 @@ func run(ctx context.Context, w world, o options) (err error) {
 }
 
 func (d *demo) skipped(ctx context.Context, victim string) string {
-	if victim == awman {
+	if victim == awman || victim == machine && d.o.killAwman == "yes" {
 		switch d.o.killAwman {
 		case "yes":
 			return ""

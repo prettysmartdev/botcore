@@ -26,7 +26,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -56,12 +55,16 @@ func command(args []string, out io.Writer, o options) error {
 			return serveLedger(args[1:])
 		case "retry":
 			return retryLoop(args[1:])
+		case "git":
+			return serveGit(args[1:])
 		}
 	}
 	flags := flag.NewFlagSet("chaosdemo", flag.ContinueOnError)
 	mode := flags.String("mode", "", "standin or kvm; without it, kvm where /dev/kvm can be used and standin elsewhere")
 	bin := flags.String("bin", "", "the directory with the programs that the demo starts; by default the one of this program")
 	killAwman := flags.String("kill-awman", "auto", "auto, yes or no: whether awman is killed. auto does it where that shows something")
+	awmanPath := flags.String("awman", "", "the awman to run with -mode kvm; by default the one named awman in -bin")
+	guest := flags.String("guest", "botcore-chaos-demo-guest:latest", "the image of the guests in Docker, for -mode kvm")
 	killMachine := flags.Bool("kill-machine", false, "also kill everything at once at the end, as a machine does that loses its power")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -84,7 +87,7 @@ func command(args []string, out io.Writer, o options) error {
 		return err
 	}
 	o.out, o.killAwman, o.machine, o.self = out, *killAwman, *killMachine, self
-	w, err := choose(*mode, *bin, self)
+	w, err := choose(*mode, *bin, self, *awmanPath, *guest)
 	if err != nil {
 		return err
 	}
@@ -95,19 +98,25 @@ func command(args []string, out io.Writer, o options) error {
 
 // choose takes the world that was asked for, or the most real one that this
 // machine can have.
-func choose(mode, bin, self string) (world, error) {
+func choose(mode, bin, self, awmanPath, guest string) (world, error) {
 	why := ""
 	switch mode {
 	case "standin":
 		why = "-mode standin asks for them"
-	case "":
-		if why = noKVM(); why == "" {
-			return nil, errors.New("this machine has /dev/kvm, and the demo with real microVMs is not in this build yet: use -mode standin")
+	case "kvm", "":
+		if why = noKVM(); why != "" && mode == "kvm" {
+			return nil, fmt.Errorf("-mode kvm can't be had: %s", why)
 		}
 	default:
 		return nil, fmt.Errorf("-mode is standin or kvm, and not %q", mode)
 	}
-	return &standin{local: local{bin: bin}, why: why, self: self}, nil
+	if why != "" {
+		return &standin{local: local{bin: bin, root: "/tmp"}, why: why, self: self}, nil
+	}
+	if awmanPath == "" {
+		awmanPath = filepath.Join(bin, "awman")
+	}
+	return newKVM(bin, self, awmanPath, guest), nil
 }
 
 // noKVM says why this machine can't run awman's microVMs, or nothing.
