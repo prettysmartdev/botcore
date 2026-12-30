@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/brand/botcore-banner.svg" alt="botcore: durable persistent agent framework" width="720">
+</p>
+
 # botcore
 
 This project provides a framework for building your own durable persistent agent system. **It handles all input and output for a multi-tenant fleet of agent harnesses while guaranteeing durability and scalability**. Specifically, botcore solves:
