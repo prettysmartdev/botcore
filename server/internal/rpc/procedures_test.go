@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"testing"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/server/internal/command"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
@@ -16,6 +16,7 @@ import (
 // The list is the schema's own, so a new procedure is in it.
 func TestEveryProcedureNeedsAToken(t *testing.T) {
 	s := newServer(t, config.Config{}, command.AppOptions{})
+	c := dial(http.DefaultClient, s.url, versioned)
 	n := 0
 	for _, file := range []protoreflect.FileDescriptor{botcorev1.File_botcore_v1_runtime_proto, botcorev1.File_botcore_v1_client_proto} {
 		for i := range file.Services().Len() {
@@ -25,20 +26,19 @@ func TestEveryProcedureNeedsAToken(t *testing.T) {
 				name := "/" + string(service.FullName()) + "/" + string(method.Name())
 				n++
 				// An empty message is a message of every type.
-				c := connect.NewClient[emptypb.Empty, emptypb.Empty](http.DefaultClient, s.url+name, connect.WithInterceptors(versioned{}))
-				req := connect.NewRequest(&emptypb.Empty{})
+				spec := connect.Spec{Procedure: name, StreamType: connect.StreamTypeUnary}
 				var err error
 				if method.IsStreamingServer() {
-					stream, e := c.CallServerStream(t.Context(), req)
+					spec.StreamType = connect.StreamTypeServer
+					stream, e := c.CallServerStream(t.Context(), spec, &emptypb.Empty{})
 					if err = e; e == nil {
-						if stream.Receive() {
+						if err = stream.Receive(&emptypb.Empty{}); err == nil {
 							t.Errorf("%s sent something without a token", name)
 						}
-						err = stream.Err()
 						stream.Close()
 					}
 				} else {
-					_, err = c.CallUnary(t.Context(), req)
+					err = c.CallUnary(t.Context(), spec, &emptypb.Empty{}, &emptypb.Empty{})
 				}
 				if err == nil {
 					t.Errorf("%s was accepted without a token", name)

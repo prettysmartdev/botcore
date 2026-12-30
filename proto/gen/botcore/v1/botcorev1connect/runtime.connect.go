@@ -5,372 +5,459 @@
 package botcorev1connect
 
 import (
-	connect "connectrpc.com/connect"
+	connect "connectrpc.com/connect/v2"
 	context "context"
-	errors "errors"
 	v1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
-	http "net/http"
-	strings "strings"
+	sync "sync"
 )
-
-// This is a compile-time assertion to ensure that this generated file and the connect package are
-// compatible. If you get a compiler error that this constant is not defined, this code was
-// generated with a version of connect newer than the one compiled into your binary. You can fix the
-// problem by either regenerating this code with an older version of connect or updating the connect
-// version compiled into your binary.
-const _ = connect.IsAtLeastVersion1_13_0
 
 const (
 	// RuntimeServiceName is the fully-qualified name of the RuntimeService service.
 	RuntimeServiceName = "botcore.v1.RuntimeService"
 )
 
-// These constants are the fully-qualified names of the RPCs defined in this package. They're
-// exposed at runtime as Spec.Procedure and as the final two segments of the HTTP route.
+// These constants are the procedure names of the RPCs defined in this package. They're exposed at
+// runtime as Spec.Procedure and as the final two segments of the HTTP route.
 //
 // Note that these are different from the fully-qualified method names used by
 // google.golang.org/protobuf/reflect/protoreflect. To convert from these constants to
 // reflection-formatted method names, remove the leading slash and convert the remaining slash to a
 // period.
 const (
-	// RuntimeServiceWorkProcedure is the fully-qualified name of the RuntimeService's Work RPC.
+	// RuntimeServiceWorkProcedure is the procedure name of the RuntimeService's Work RPC.
 	RuntimeServiceWorkProcedure = "/botcore.v1.RuntimeService/Work"
-	// RuntimeServiceBeginStepProcedure is the fully-qualified name of the RuntimeService's BeginStep
-	// RPC.
+	// RuntimeServiceBeginStepProcedure is the procedure name of the RuntimeService's BeginStep RPC.
 	RuntimeServiceBeginStepProcedure = "/botcore.v1.RuntimeService/BeginStep"
-	// RuntimeServiceCommitStepProcedure is the fully-qualified name of the RuntimeService's CommitStep
-	// RPC.
+	// RuntimeServiceCommitStepProcedure is the procedure name of the RuntimeService's CommitStep RPC.
 	RuntimeServiceCommitStepProcedure = "/botcore.v1.RuntimeService/CommitStep"
-	// RuntimeServiceStreamTextProcedure is the fully-qualified name of the RuntimeService's StreamText
-	// RPC.
+	// RuntimeServiceStreamTextProcedure is the procedure name of the RuntimeService's StreamText RPC.
 	RuntimeServiceStreamTextProcedure = "/botcore.v1.RuntimeService/StreamText"
-	// RuntimeServiceEndTurnProcedure is the fully-qualified name of the RuntimeService's EndTurn RPC.
+	// RuntimeServiceEndTurnProcedure is the procedure name of the RuntimeService's EndTurn RPC.
 	RuntimeServiceEndTurnProcedure = "/botcore.v1.RuntimeService/EndTurn"
-	// RuntimeServiceHeartbeatProcedure is the fully-qualified name of the RuntimeService's Heartbeat
-	// RPC.
+	// RuntimeServiceHeartbeatProcedure is the procedure name of the RuntimeService's Heartbeat RPC.
 	RuntimeServiceHeartbeatProcedure = "/botcore.v1.RuntimeService/Heartbeat"
-	// RuntimeServiceSaveRefsProcedure is the fully-qualified name of the RuntimeService's SaveRefs RPC.
+	// RuntimeServiceSaveRefsProcedure is the procedure name of the RuntimeService's SaveRefs RPC.
 	RuntimeServiceSaveRefsProcedure = "/botcore.v1.RuntimeService/SaveRefs"
-	// RuntimeServiceAcceptTurnProcedure is the fully-qualified name of the RuntimeService's AcceptTurn
-	// RPC.
+	// RuntimeServiceAcceptTurnProcedure is the procedure name of the RuntimeService's AcceptTurn RPC.
 	RuntimeServiceAcceptTurnProcedure = "/botcore.v1.RuntimeService/AcceptTurn"
-	// RuntimeServiceNextTurnProcedure is the fully-qualified name of the RuntimeService's NextTurn RPC.
+	// RuntimeServiceNextTurnProcedure is the procedure name of the RuntimeService's NextTurn RPC.
 	RuntimeServiceNextTurnProcedure = "/botcore.v1.RuntimeService/NextTurn"
-	// RuntimeServiceDeletionDoneProcedure is the fully-qualified name of the RuntimeService's
-	// DeletionDone RPC.
+	// RuntimeServiceDeletionDoneProcedure is the procedure name of the RuntimeService's DeletionDone
+	// RPC.
 	RuntimeServiceDeletionDoneProcedure = "/botcore.v1.RuntimeService/DeletionDone"
+)
+
+var (
+	runtimeServiceWorkSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeServer,
+			Schema:     v1.File_botcore_v1_runtime_proto.Services().ByName("RuntimeService").Methods().ByName("Work"),
+			Procedure:  RuntimeServiceWorkProcedure,
+		}
+	})
+	runtimeServiceBeginStepSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_botcore_v1_runtime_proto.Services().ByName("RuntimeService").Methods().ByName("BeginStep"),
+			Procedure:  RuntimeServiceBeginStepProcedure,
+		}
+	})
+	runtimeServiceCommitStepSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_botcore_v1_runtime_proto.Services().ByName("RuntimeService").Methods().ByName("CommitStep"),
+			Procedure:  RuntimeServiceCommitStepProcedure,
+		}
+	})
+	runtimeServiceStreamTextSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_botcore_v1_runtime_proto.Services().ByName("RuntimeService").Methods().ByName("StreamText"),
+			Procedure:  RuntimeServiceStreamTextProcedure,
+		}
+	})
+	runtimeServiceEndTurnSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_botcore_v1_runtime_proto.Services().ByName("RuntimeService").Methods().ByName("EndTurn"),
+			Procedure:  RuntimeServiceEndTurnProcedure,
+		}
+	})
+	runtimeServiceHeartbeatSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_botcore_v1_runtime_proto.Services().ByName("RuntimeService").Methods().ByName("Heartbeat"),
+			Procedure:  RuntimeServiceHeartbeatProcedure,
+		}
+	})
+	runtimeServiceSaveRefsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_botcore_v1_runtime_proto.Services().ByName("RuntimeService").Methods().ByName("SaveRefs"),
+			Procedure:  RuntimeServiceSaveRefsProcedure,
+		}
+	})
+	runtimeServiceAcceptTurnSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_botcore_v1_runtime_proto.Services().ByName("RuntimeService").Methods().ByName("AcceptTurn"),
+			Procedure:  RuntimeServiceAcceptTurnProcedure,
+		}
+	})
+	runtimeServiceNextTurnSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_botcore_v1_runtime_proto.Services().ByName("RuntimeService").Methods().ByName("NextTurn"),
+			Procedure:  RuntimeServiceNextTurnProcedure,
+		}
+	})
+	runtimeServiceDeletionDoneSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_botcore_v1_runtime_proto.Services().ByName("RuntimeService").Methods().ByName("DeletionDone"),
+			Procedure:  RuntimeServiceDeletionDoneProcedure,
+		}
+	})
 )
 
 // RuntimeServiceClient is a client for the botcore.v1.RuntimeService service.
 type RuntimeServiceClient interface {
 	// The runner dials in and says what it can run.
-	Work(context.Context, *connect.Request[v1.WorkRequest]) (*connect.ServerStreamForClient[v1.WorkResponse], error)
+	Work(context.Context, *v1.WorkRequest) (RuntimeServiceWorkClientStream, error)
 	// The rest is unary, so any botcore instance can answer.
-	BeginStep(context.Context, *connect.Request[v1.BeginStepRequest]) (*connect.Response[v1.BeginStepResponse], error)
-	CommitStep(context.Context, *connect.Request[v1.CommitStepRequest]) (*connect.Response[v1.CommitStepResponse], error)
-	StreamText(context.Context, *connect.Request[v1.StreamTextRequest]) (*connect.Response[v1.StreamTextResponse], error)
-	EndTurn(context.Context, *connect.Request[v1.EndTurnRequest]) (*connect.Response[v1.EndTurnResponse], error)
-	Heartbeat(context.Context, *connect.Request[v1.HeartbeatRequest]) (*connect.Response[v1.HeartbeatResponse], error)
-	SaveRefs(context.Context, *connect.Request[v1.SaveRefsRequest]) (*connect.Response[v1.SaveRefsResponse], error)
+	BeginStep(context.Context, *v1.BeginStepRequest) (*v1.BeginStepResponse, error)
+	CommitStep(context.Context, *v1.CommitStepRequest) (*v1.CommitStepResponse, error)
+	StreamText(context.Context, *v1.StreamTextRequest) (*v1.StreamTextResponse, error)
+	EndTurn(context.Context, *v1.EndTurnRequest) (*v1.EndTurnResponse, error)
+	Heartbeat(context.Context, *v1.HeartbeatRequest) (*v1.HeartbeatResponse, error)
+	SaveRefs(context.Context, *v1.SaveRefsRequest) (*v1.SaveRefsResponse, error)
 	// Accepts a turn that was offered. Only this starts it.
-	AcceptTurn(context.Context, *connect.Request[v1.AcceptTurnRequest]) (*connect.Response[v1.AcceptTurnResponse], error)
+	AcceptTurn(context.Context, *v1.AcceptTurnRequest) (*v1.AcceptTurnResponse, error)
 	// Asks for the next turn of a thread the runner holds between turns.
-	NextTurn(context.Context, *connect.Request[v1.NextTurnRequest]) (*connect.Response[v1.NextTurnResponse], error)
+	NextTurn(context.Context, *v1.NextTurnRequest) (*v1.NextTurnResponse, error)
 	// Confirms that a deleted thread's runtime has cleaned up.
-	DeletionDone(context.Context, *connect.Request[v1.DeletionDoneRequest]) (*connect.Response[v1.DeletionDoneResponse], error)
+	DeletionDone(context.Context, *v1.DeletionDoneRequest) (*v1.DeletionDoneResponse, error)
 }
 
-// NewRuntimeServiceClient constructs a client for the botcore.v1.RuntimeService service. By
-// default, it uses the Connect protocol with the binary Protobuf Codec, asks for gzipped responses,
-// and sends uncompressed requests. To use the gRPC or gRPC-Web protocols, supply the
-// connect.WithGRPC() or connect.WithGRPCWeb() options.
-//
-// The URL supplied here should be the base URL for the Connect or gRPC server (for example,
-// http://api.acme.com or https://acme.com/grpc).
-func NewRuntimeServiceClient(httpClient connect.HTTPClient, baseURL string, opts ...connect.ClientOption) RuntimeServiceClient {
-	baseURL = strings.TrimRight(baseURL, "/")
-	runtimeServiceMethods := v1.File_botcore_v1_runtime_proto.Services().ByName("RuntimeService").Methods()
-	return &runtimeServiceClient{
-		work: connect.NewClient[v1.WorkRequest, v1.WorkResponse](
-			httpClient,
-			baseURL+RuntimeServiceWorkProcedure,
-			connect.WithSchema(runtimeServiceMethods.ByName("Work")),
-			connect.WithClientOptions(opts...),
-		),
-		beginStep: connect.NewClient[v1.BeginStepRequest, v1.BeginStepResponse](
-			httpClient,
-			baseURL+RuntimeServiceBeginStepProcedure,
-			connect.WithSchema(runtimeServiceMethods.ByName("BeginStep")),
-			connect.WithClientOptions(opts...),
-		),
-		commitStep: connect.NewClient[v1.CommitStepRequest, v1.CommitStepResponse](
-			httpClient,
-			baseURL+RuntimeServiceCommitStepProcedure,
-			connect.WithSchema(runtimeServiceMethods.ByName("CommitStep")),
-			connect.WithClientOptions(opts...),
-		),
-		streamText: connect.NewClient[v1.StreamTextRequest, v1.StreamTextResponse](
-			httpClient,
-			baseURL+RuntimeServiceStreamTextProcedure,
-			connect.WithSchema(runtimeServiceMethods.ByName("StreamText")),
-			connect.WithClientOptions(opts...),
-		),
-		endTurn: connect.NewClient[v1.EndTurnRequest, v1.EndTurnResponse](
-			httpClient,
-			baseURL+RuntimeServiceEndTurnProcedure,
-			connect.WithSchema(runtimeServiceMethods.ByName("EndTurn")),
-			connect.WithClientOptions(opts...),
-		),
-		heartbeat: connect.NewClient[v1.HeartbeatRequest, v1.HeartbeatResponse](
-			httpClient,
-			baseURL+RuntimeServiceHeartbeatProcedure,
-			connect.WithSchema(runtimeServiceMethods.ByName("Heartbeat")),
-			connect.WithClientOptions(opts...),
-		),
-		saveRefs: connect.NewClient[v1.SaveRefsRequest, v1.SaveRefsResponse](
-			httpClient,
-			baseURL+RuntimeServiceSaveRefsProcedure,
-			connect.WithSchema(runtimeServiceMethods.ByName("SaveRefs")),
-			connect.WithClientOptions(opts...),
-		),
-		acceptTurn: connect.NewClient[v1.AcceptTurnRequest, v1.AcceptTurnResponse](
-			httpClient,
-			baseURL+RuntimeServiceAcceptTurnProcedure,
-			connect.WithSchema(runtimeServiceMethods.ByName("AcceptTurn")),
-			connect.WithClientOptions(opts...),
-		),
-		nextTurn: connect.NewClient[v1.NextTurnRequest, v1.NextTurnResponse](
-			httpClient,
-			baseURL+RuntimeServiceNextTurnProcedure,
-			connect.WithSchema(runtimeServiceMethods.ByName("NextTurn")),
-			connect.WithClientOptions(opts...),
-		),
-		deletionDone: connect.NewClient[v1.DeletionDoneRequest, v1.DeletionDoneResponse](
-			httpClient,
-			baseURL+RuntimeServiceDeletionDoneProcedure,
-			connect.WithSchema(runtimeServiceMethods.ByName("DeletionDone")),
-			connect.WithClientOptions(opts...),
-		),
+// NewRuntimeServiceClient constructs a client for the botcore.v1.RuntimeService service. Multiple
+// service clients may share a single connect.Client.
+func NewRuntimeServiceClient(client *connect.Client) RuntimeServiceClient {
+	return &runtimeServiceClient{client: client}
+}
+
+// RuntimeServiceWorkClientStream is the client stream for the RuntimeService's Work RPC.
+type RuntimeServiceWorkClientStream struct {
+	stream connect.ClientStream
+}
+
+// Receive returns the next response message from the server.
+func (s RuntimeServiceWorkClientStream) Receive() (*v1.WorkResponse, error) {
+	var res v1.WorkResponse
+	if err := s.stream.Receive(&res); err != nil {
+		return nil, err
 	}
+	return &res, nil
 }
 
-// runtimeServiceClient implements RuntimeServiceClient.
-type runtimeServiceClient struct {
-	work         *connect.Client[v1.WorkRequest, v1.WorkResponse]
-	beginStep    *connect.Client[v1.BeginStepRequest, v1.BeginStepResponse]
-	commitStep   *connect.Client[v1.CommitStepRequest, v1.CommitStepResponse]
-	streamText   *connect.Client[v1.StreamTextRequest, v1.StreamTextResponse]
-	endTurn      *connect.Client[v1.EndTurnRequest, v1.EndTurnResponse]
-	heartbeat    *connect.Client[v1.HeartbeatRequest, v1.HeartbeatResponse]
-	saveRefs     *connect.Client[v1.SaveRefsRequest, v1.SaveRefsResponse]
-	acceptTurn   *connect.Client[v1.AcceptTurnRequest, v1.AcceptTurnResponse]
-	nextTurn     *connect.Client[v1.NextTurnRequest, v1.NextTurnResponse]
-	deletionDone *connect.Client[v1.DeletionDoneRequest, v1.DeletionDoneResponse]
-}
-
-// Work calls botcore.v1.RuntimeService.Work.
-func (c *runtimeServiceClient) Work(ctx context.Context, req *connect.Request[v1.WorkRequest]) (*connect.ServerStreamForClient[v1.WorkResponse], error) {
-	return c.work.CallServerStream(ctx, req)
-}
-
-// BeginStep calls botcore.v1.RuntimeService.BeginStep.
-func (c *runtimeServiceClient) BeginStep(ctx context.Context, req *connect.Request[v1.BeginStepRequest]) (*connect.Response[v1.BeginStepResponse], error) {
-	return c.beginStep.CallUnary(ctx, req)
-}
-
-// CommitStep calls botcore.v1.RuntimeService.CommitStep.
-func (c *runtimeServiceClient) CommitStep(ctx context.Context, req *connect.Request[v1.CommitStepRequest]) (*connect.Response[v1.CommitStepResponse], error) {
-	return c.commitStep.CallUnary(ctx, req)
-}
-
-// StreamText calls botcore.v1.RuntimeService.StreamText.
-func (c *runtimeServiceClient) StreamText(ctx context.Context, req *connect.Request[v1.StreamTextRequest]) (*connect.Response[v1.StreamTextResponse], error) {
-	return c.streamText.CallUnary(ctx, req)
-}
-
-// EndTurn calls botcore.v1.RuntimeService.EndTurn.
-func (c *runtimeServiceClient) EndTurn(ctx context.Context, req *connect.Request[v1.EndTurnRequest]) (*connect.Response[v1.EndTurnResponse], error) {
-	return c.endTurn.CallUnary(ctx, req)
-}
-
-// Heartbeat calls botcore.v1.RuntimeService.Heartbeat.
-func (c *runtimeServiceClient) Heartbeat(ctx context.Context, req *connect.Request[v1.HeartbeatRequest]) (*connect.Response[v1.HeartbeatResponse], error) {
-	return c.heartbeat.CallUnary(ctx, req)
-}
-
-// SaveRefs calls botcore.v1.RuntimeService.SaveRefs.
-func (c *runtimeServiceClient) SaveRefs(ctx context.Context, req *connect.Request[v1.SaveRefsRequest]) (*connect.Response[v1.SaveRefsResponse], error) {
-	return c.saveRefs.CallUnary(ctx, req)
-}
-
-// AcceptTurn calls botcore.v1.RuntimeService.AcceptTurn.
-func (c *runtimeServiceClient) AcceptTurn(ctx context.Context, req *connect.Request[v1.AcceptTurnRequest]) (*connect.Response[v1.AcceptTurnResponse], error) {
-	return c.acceptTurn.CallUnary(ctx, req)
-}
-
-// NextTurn calls botcore.v1.RuntimeService.NextTurn.
-func (c *runtimeServiceClient) NextTurn(ctx context.Context, req *connect.Request[v1.NextTurnRequest]) (*connect.Response[v1.NextTurnResponse], error) {
-	return c.nextTurn.CallUnary(ctx, req)
-}
-
-// DeletionDone calls botcore.v1.RuntimeService.DeletionDone.
-func (c *runtimeServiceClient) DeletionDone(ctx context.Context, req *connect.Request[v1.DeletionDoneRequest]) (*connect.Response[v1.DeletionDoneResponse], error) {
-	return c.deletionDone.CallUnary(ctx, req)
+// Close releases the stream's resources. It is idempotent and is typically deferred to clean up a
+// stream abandoned before io.EOF.
+func (s RuntimeServiceWorkClientStream) Close() error {
+	return s.stream.Close()
 }
 
 // RuntimeServiceHandler is an implementation of the botcore.v1.RuntimeService service.
 type RuntimeServiceHandler interface {
 	// The runner dials in and says what it can run.
-	Work(context.Context, *connect.Request[v1.WorkRequest], *connect.ServerStream[v1.WorkResponse]) error
+	Work(context.Context, *v1.WorkRequest, RuntimeServiceWorkServerStream) error
 	// The rest is unary, so any botcore instance can answer.
-	BeginStep(context.Context, *connect.Request[v1.BeginStepRequest]) (*connect.Response[v1.BeginStepResponse], error)
-	CommitStep(context.Context, *connect.Request[v1.CommitStepRequest]) (*connect.Response[v1.CommitStepResponse], error)
-	StreamText(context.Context, *connect.Request[v1.StreamTextRequest]) (*connect.Response[v1.StreamTextResponse], error)
-	EndTurn(context.Context, *connect.Request[v1.EndTurnRequest]) (*connect.Response[v1.EndTurnResponse], error)
-	Heartbeat(context.Context, *connect.Request[v1.HeartbeatRequest]) (*connect.Response[v1.HeartbeatResponse], error)
-	SaveRefs(context.Context, *connect.Request[v1.SaveRefsRequest]) (*connect.Response[v1.SaveRefsResponse], error)
+	BeginStep(context.Context, *v1.BeginStepRequest) (*v1.BeginStepResponse, error)
+	CommitStep(context.Context, *v1.CommitStepRequest) (*v1.CommitStepResponse, error)
+	StreamText(context.Context, *v1.StreamTextRequest) (*v1.StreamTextResponse, error)
+	EndTurn(context.Context, *v1.EndTurnRequest) (*v1.EndTurnResponse, error)
+	Heartbeat(context.Context, *v1.HeartbeatRequest) (*v1.HeartbeatResponse, error)
+	SaveRefs(context.Context, *v1.SaveRefsRequest) (*v1.SaveRefsResponse, error)
 	// Accepts a turn that was offered. Only this starts it.
-	AcceptTurn(context.Context, *connect.Request[v1.AcceptTurnRequest]) (*connect.Response[v1.AcceptTurnResponse], error)
+	AcceptTurn(context.Context, *v1.AcceptTurnRequest) (*v1.AcceptTurnResponse, error)
 	// Asks for the next turn of a thread the runner holds between turns.
-	NextTurn(context.Context, *connect.Request[v1.NextTurnRequest]) (*connect.Response[v1.NextTurnResponse], error)
+	NextTurn(context.Context, *v1.NextTurnRequest) (*v1.NextTurnResponse, error)
 	// Confirms that a deleted thread's runtime has cleaned up.
-	DeletionDone(context.Context, *connect.Request[v1.DeletionDoneRequest]) (*connect.Response[v1.DeletionDoneResponse], error)
+	DeletionDone(context.Context, *v1.DeletionDoneRequest) (*v1.DeletionDoneResponse, error)
 }
 
-// NewRuntimeServiceHandler builds an HTTP handler from the service implementation. It returns the
-// path on which to mount the handler and the handler itself.
-//
-// By default, handlers support the Connect, gRPC, and gRPC-Web protocols with the binary Protobuf
-// and JSON codecs. They also support gzip compression.
-func NewRuntimeServiceHandler(svc RuntimeServiceHandler, opts ...connect.HandlerOption) (string, http.Handler) {
-	runtimeServiceMethods := v1.File_botcore_v1_runtime_proto.Services().ByName("RuntimeService").Methods()
-	runtimeServiceWorkHandler := connect.NewServerStreamHandler(
-		RuntimeServiceWorkProcedure,
-		svc.Work,
-		connect.WithSchema(runtimeServiceMethods.ByName("Work")),
-		connect.WithHandlerOptions(opts...),
+// RegisterRuntimeServiceHandler registers svc as the botcore.v1.RuntimeService implementation on
+// server.
+func RegisterRuntimeServiceHandler(server *connect.Server, svc RuntimeServiceHandler) {
+	adapter := runtimeServiceHandler{svc: svc}
+	server.Register(
+		connect.Method{Spec: runtimeServiceWorkSpec(), Handler: adapter.work},
+		connect.Method{Spec: runtimeServiceBeginStepSpec(), Handler: adapter.beginStep},
+		connect.Method{Spec: runtimeServiceCommitStepSpec(), Handler: adapter.commitStep},
+		connect.Method{Spec: runtimeServiceStreamTextSpec(), Handler: adapter.streamText},
+		connect.Method{Spec: runtimeServiceEndTurnSpec(), Handler: adapter.endTurn},
+		connect.Method{Spec: runtimeServiceHeartbeatSpec(), Handler: adapter.heartbeat},
+		connect.Method{Spec: runtimeServiceSaveRefsSpec(), Handler: adapter.saveRefs},
+		connect.Method{Spec: runtimeServiceAcceptTurnSpec(), Handler: adapter.acceptTurn},
+		connect.Method{Spec: runtimeServiceNextTurnSpec(), Handler: adapter.nextTurn},
+		connect.Method{Spec: runtimeServiceDeletionDoneSpec(), Handler: adapter.deletionDone},
 	)
-	runtimeServiceBeginStepHandler := connect.NewUnaryHandler(
-		RuntimeServiceBeginStepProcedure,
-		svc.BeginStep,
-		connect.WithSchema(runtimeServiceMethods.ByName("BeginStep")),
-		connect.WithHandlerOptions(opts...),
-	)
-	runtimeServiceCommitStepHandler := connect.NewUnaryHandler(
-		RuntimeServiceCommitStepProcedure,
-		svc.CommitStep,
-		connect.WithSchema(runtimeServiceMethods.ByName("CommitStep")),
-		connect.WithHandlerOptions(opts...),
-	)
-	runtimeServiceStreamTextHandler := connect.NewUnaryHandler(
-		RuntimeServiceStreamTextProcedure,
-		svc.StreamText,
-		connect.WithSchema(runtimeServiceMethods.ByName("StreamText")),
-		connect.WithHandlerOptions(opts...),
-	)
-	runtimeServiceEndTurnHandler := connect.NewUnaryHandler(
-		RuntimeServiceEndTurnProcedure,
-		svc.EndTurn,
-		connect.WithSchema(runtimeServiceMethods.ByName("EndTurn")),
-		connect.WithHandlerOptions(opts...),
-	)
-	runtimeServiceHeartbeatHandler := connect.NewUnaryHandler(
-		RuntimeServiceHeartbeatProcedure,
-		svc.Heartbeat,
-		connect.WithSchema(runtimeServiceMethods.ByName("Heartbeat")),
-		connect.WithHandlerOptions(opts...),
-	)
-	runtimeServiceSaveRefsHandler := connect.NewUnaryHandler(
-		RuntimeServiceSaveRefsProcedure,
-		svc.SaveRefs,
-		connect.WithSchema(runtimeServiceMethods.ByName("SaveRefs")),
-		connect.WithHandlerOptions(opts...),
-	)
-	runtimeServiceAcceptTurnHandler := connect.NewUnaryHandler(
-		RuntimeServiceAcceptTurnProcedure,
-		svc.AcceptTurn,
-		connect.WithSchema(runtimeServiceMethods.ByName("AcceptTurn")),
-		connect.WithHandlerOptions(opts...),
-	)
-	runtimeServiceNextTurnHandler := connect.NewUnaryHandler(
-		RuntimeServiceNextTurnProcedure,
-		svc.NextTurn,
-		connect.WithSchema(runtimeServiceMethods.ByName("NextTurn")),
-		connect.WithHandlerOptions(opts...),
-	)
-	runtimeServiceDeletionDoneHandler := connect.NewUnaryHandler(
-		RuntimeServiceDeletionDoneProcedure,
-		svc.DeletionDone,
-		connect.WithSchema(runtimeServiceMethods.ByName("DeletionDone")),
-		connect.WithHandlerOptions(opts...),
-	)
-	return "/botcore.v1.RuntimeService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case RuntimeServiceWorkProcedure:
-			runtimeServiceWorkHandler.ServeHTTP(w, r)
-		case RuntimeServiceBeginStepProcedure:
-			runtimeServiceBeginStepHandler.ServeHTTP(w, r)
-		case RuntimeServiceCommitStepProcedure:
-			runtimeServiceCommitStepHandler.ServeHTTP(w, r)
-		case RuntimeServiceStreamTextProcedure:
-			runtimeServiceStreamTextHandler.ServeHTTP(w, r)
-		case RuntimeServiceEndTurnProcedure:
-			runtimeServiceEndTurnHandler.ServeHTTP(w, r)
-		case RuntimeServiceHeartbeatProcedure:
-			runtimeServiceHeartbeatHandler.ServeHTTP(w, r)
-		case RuntimeServiceSaveRefsProcedure:
-			runtimeServiceSaveRefsHandler.ServeHTTP(w, r)
-		case RuntimeServiceAcceptTurnProcedure:
-			runtimeServiceAcceptTurnHandler.ServeHTTP(w, r)
-		case RuntimeServiceNextTurnProcedure:
-			runtimeServiceNextTurnHandler.ServeHTTP(w, r)
-		case RuntimeServiceDeletionDoneProcedure:
-			runtimeServiceDeletionDoneHandler.ServeHTTP(w, r)
-		default:
-			http.NotFound(w, r)
-		}
-	})
+}
+
+// RuntimeServiceWorkServerStream is the server stream for the RuntimeService's Work RPC.
+type RuntimeServiceWorkServerStream struct {
+	stream connect.ServerStream
+}
+
+// SendHeaders flushes the response headers without a message. The first Send does this implicitly.
+func (s RuntimeServiceWorkServerStream) SendHeaders() error {
+	return s.stream.SendHeaders()
+}
+
+// Send sends a response message to the client.
+func (s RuntimeServiceWorkServerStream) Send(res *v1.WorkResponse) error {
+	return s.stream.Send(res)
 }
 
 // UnimplementedRuntimeServiceHandler returns CodeUnimplemented from all methods.
 type UnimplementedRuntimeServiceHandler struct{}
 
-func (UnimplementedRuntimeServiceHandler) Work(context.Context, *connect.Request[v1.WorkRequest], *connect.ServerStream[v1.WorkResponse]) error {
-	return connect.NewError(connect.CodeUnimplemented, errors.New("botcore.v1.RuntimeService.Work is not implemented"))
+func (UnimplementedRuntimeServiceHandler) Work(context.Context, *v1.WorkRequest, RuntimeServiceWorkServerStream) error {
+	return connect.NewError(connect.CodeUnimplemented, "botcore.v1.RuntimeService.Work is not implemented")
 }
 
-func (UnimplementedRuntimeServiceHandler) BeginStep(context.Context, *connect.Request[v1.BeginStepRequest]) (*connect.Response[v1.BeginStepResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("botcore.v1.RuntimeService.BeginStep is not implemented"))
+func (UnimplementedRuntimeServiceHandler) BeginStep(context.Context, *v1.BeginStepRequest) (*v1.BeginStepResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "botcore.v1.RuntimeService.BeginStep is not implemented")
 }
 
-func (UnimplementedRuntimeServiceHandler) CommitStep(context.Context, *connect.Request[v1.CommitStepRequest]) (*connect.Response[v1.CommitStepResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("botcore.v1.RuntimeService.CommitStep is not implemented"))
+func (UnimplementedRuntimeServiceHandler) CommitStep(context.Context, *v1.CommitStepRequest) (*v1.CommitStepResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "botcore.v1.RuntimeService.CommitStep is not implemented")
 }
 
-func (UnimplementedRuntimeServiceHandler) StreamText(context.Context, *connect.Request[v1.StreamTextRequest]) (*connect.Response[v1.StreamTextResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("botcore.v1.RuntimeService.StreamText is not implemented"))
+func (UnimplementedRuntimeServiceHandler) StreamText(context.Context, *v1.StreamTextRequest) (*v1.StreamTextResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "botcore.v1.RuntimeService.StreamText is not implemented")
 }
 
-func (UnimplementedRuntimeServiceHandler) EndTurn(context.Context, *connect.Request[v1.EndTurnRequest]) (*connect.Response[v1.EndTurnResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("botcore.v1.RuntimeService.EndTurn is not implemented"))
+func (UnimplementedRuntimeServiceHandler) EndTurn(context.Context, *v1.EndTurnRequest) (*v1.EndTurnResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "botcore.v1.RuntimeService.EndTurn is not implemented")
 }
 
-func (UnimplementedRuntimeServiceHandler) Heartbeat(context.Context, *connect.Request[v1.HeartbeatRequest]) (*connect.Response[v1.HeartbeatResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("botcore.v1.RuntimeService.Heartbeat is not implemented"))
+func (UnimplementedRuntimeServiceHandler) Heartbeat(context.Context, *v1.HeartbeatRequest) (*v1.HeartbeatResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "botcore.v1.RuntimeService.Heartbeat is not implemented")
 }
 
-func (UnimplementedRuntimeServiceHandler) SaveRefs(context.Context, *connect.Request[v1.SaveRefsRequest]) (*connect.Response[v1.SaveRefsResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("botcore.v1.RuntimeService.SaveRefs is not implemented"))
+func (UnimplementedRuntimeServiceHandler) SaveRefs(context.Context, *v1.SaveRefsRequest) (*v1.SaveRefsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "botcore.v1.RuntimeService.SaveRefs is not implemented")
 }
 
-func (UnimplementedRuntimeServiceHandler) AcceptTurn(context.Context, *connect.Request[v1.AcceptTurnRequest]) (*connect.Response[v1.AcceptTurnResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("botcore.v1.RuntimeService.AcceptTurn is not implemented"))
+func (UnimplementedRuntimeServiceHandler) AcceptTurn(context.Context, *v1.AcceptTurnRequest) (*v1.AcceptTurnResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "botcore.v1.RuntimeService.AcceptTurn is not implemented")
 }
 
-func (UnimplementedRuntimeServiceHandler) NextTurn(context.Context, *connect.Request[v1.NextTurnRequest]) (*connect.Response[v1.NextTurnResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("botcore.v1.RuntimeService.NextTurn is not implemented"))
+func (UnimplementedRuntimeServiceHandler) NextTurn(context.Context, *v1.NextTurnRequest) (*v1.NextTurnResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "botcore.v1.RuntimeService.NextTurn is not implemented")
 }
 
-func (UnimplementedRuntimeServiceHandler) DeletionDone(context.Context, *connect.Request[v1.DeletionDoneRequest]) (*connect.Response[v1.DeletionDoneResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("botcore.v1.RuntimeService.DeletionDone is not implemented"))
+func (UnimplementedRuntimeServiceHandler) DeletionDone(context.Context, *v1.DeletionDoneRequest) (*v1.DeletionDoneResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "botcore.v1.RuntimeService.DeletionDone is not implemented")
+}
+
+type runtimeServiceClient struct {
+	client *connect.Client
+}
+
+func (c *runtimeServiceClient) Work(ctx context.Context, req *v1.WorkRequest) (RuntimeServiceWorkClientStream, error) {
+	stream, err := c.client.CallServerStream(ctx, runtimeServiceWorkSpec(), req)
+	if err != nil {
+		return RuntimeServiceWorkClientStream{}, err
+	}
+	return RuntimeServiceWorkClientStream{stream: stream}, nil
+}
+
+func (c *runtimeServiceClient) BeginStep(ctx context.Context, req *v1.BeginStepRequest) (*v1.BeginStepResponse, error) {
+	var res v1.BeginStepResponse
+	if err := c.client.CallUnary(ctx, runtimeServiceBeginStepSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *runtimeServiceClient) CommitStep(ctx context.Context, req *v1.CommitStepRequest) (*v1.CommitStepResponse, error) {
+	var res v1.CommitStepResponse
+	if err := c.client.CallUnary(ctx, runtimeServiceCommitStepSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *runtimeServiceClient) StreamText(ctx context.Context, req *v1.StreamTextRequest) (*v1.StreamTextResponse, error) {
+	var res v1.StreamTextResponse
+	if err := c.client.CallUnary(ctx, runtimeServiceStreamTextSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *runtimeServiceClient) EndTurn(ctx context.Context, req *v1.EndTurnRequest) (*v1.EndTurnResponse, error) {
+	var res v1.EndTurnResponse
+	if err := c.client.CallUnary(ctx, runtimeServiceEndTurnSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *runtimeServiceClient) Heartbeat(ctx context.Context, req *v1.HeartbeatRequest) (*v1.HeartbeatResponse, error) {
+	var res v1.HeartbeatResponse
+	if err := c.client.CallUnary(ctx, runtimeServiceHeartbeatSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *runtimeServiceClient) SaveRefs(ctx context.Context, req *v1.SaveRefsRequest) (*v1.SaveRefsResponse, error) {
+	var res v1.SaveRefsResponse
+	if err := c.client.CallUnary(ctx, runtimeServiceSaveRefsSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *runtimeServiceClient) AcceptTurn(ctx context.Context, req *v1.AcceptTurnRequest) (*v1.AcceptTurnResponse, error) {
+	var res v1.AcceptTurnResponse
+	if err := c.client.CallUnary(ctx, runtimeServiceAcceptTurnSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *runtimeServiceClient) NextTurn(ctx context.Context, req *v1.NextTurnRequest) (*v1.NextTurnResponse, error) {
+	var res v1.NextTurnResponse
+	if err := c.client.CallUnary(ctx, runtimeServiceNextTurnSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *runtimeServiceClient) DeletionDone(ctx context.Context, req *v1.DeletionDoneRequest) (*v1.DeletionDoneResponse, error) {
+	var res v1.DeletionDoneResponse
+	if err := c.client.CallUnary(ctx, runtimeServiceDeletionDoneSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+type runtimeServiceHandler struct{ svc RuntimeServiceHandler }
+
+func (h runtimeServiceHandler) work(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.WorkRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	return h.svc.Work(ctx, &req, RuntimeServiceWorkServerStream{stream: stream})
+}
+
+func (h runtimeServiceHandler) beginStep(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.BeginStepRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.BeginStep(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h runtimeServiceHandler) commitStep(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.CommitStepRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.CommitStep(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h runtimeServiceHandler) streamText(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.StreamTextRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.StreamText(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h runtimeServiceHandler) endTurn(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.EndTurnRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.EndTurn(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h runtimeServiceHandler) heartbeat(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.HeartbeatRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.Heartbeat(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h runtimeServiceHandler) saveRefs(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.SaveRefsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.SaveRefs(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h runtimeServiceHandler) acceptTurn(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.AcceptTurnRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.AcceptTurn(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h runtimeServiceHandler) nextTurn(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.NextTurnRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.NextTurn(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h runtimeServiceHandler) deletionDone(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.DeletionDoneRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.DeletionDone(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
 }

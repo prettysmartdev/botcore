@@ -4,7 +4,6 @@ import (
 	"context"
 	"time"
 
-	"connectrpc.com/connect"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
@@ -42,9 +41,8 @@ func stamp(t time.Time) *timestamppb.Timestamp {
 	return timestamppb.New(t)
 }
 
-func (s *clientServer) ListTurns(ctx context.Context, req *connect.Request[botcorev1.ListTurnsRequest]) (*connect.Response[botcorev1.ListTurnsResponse], error) {
+func (s *clientServer) ListTurns(ctx context.Context, m *botcorev1.ListTurnsRequest) (*botcorev1.ListTurnsResponse, error) {
 	id := caller(ctx)
-	m := req.Msg
 	list, cerr := s.cmds.ListTurns(ctx, id, m.GetThreadId(), int(m.GetLimit()), m.GetPageToken())
 	if cerr != nil {
 		return nil, toConnect(cerr)
@@ -59,5 +57,5 @@ func (s *clientServer) ListTurns(ctx context.Context, req *connect.Request[botco
 		}
 		out.Turns = append(out.Turns, turn)
 	}
-	return connect.NewResponse(out), nil
+	return out, nil
 }

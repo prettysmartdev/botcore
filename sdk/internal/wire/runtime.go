@@ -8,8 +8,6 @@ import (
 	"log/slog"
 	"time"
 
-	"connectrpc.com/connect"
-
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/sdk/core"
 )
@@ -197,7 +195,7 @@ func (c *Conn) Work(ctx context.Context, h Hello, on Notices) error {
 	})
 	defer silence.Stop()
 
-	s, err := c.runtime.Work(stream, connect.NewRequest(req))
+	s, err := c.runtime.Work(ownCall(stream), req)
 	if err != nil {
 		return fromConnect(stream, err)
 	}
@@ -207,13 +205,20 @@ func (c *Conn) Work(ctx context.Context, h Hello, on Notices) error {
 		_ = s.Close()
 	}()
 	first := true
-	for s.Receive() {
+	for {
+		msg, err := s.Receive()
+		if err == io.EOF { // the end, and not an error that comes from one
+			break
+		}
+		if err != nil {
+			return fromConnect(stream, err)
+		}
 		silence.Reset(silenceLimit)
 		if first {
 			first = false
 			on.Opened()
 		}
-		switch m := s.Msg().GetMessage().(type) {
+		switch m := msg.GetMessage().(type) {
 		case *botcorev1.WorkResponse_Offer:
 			on.Offer(*fromOffer(m.Offer))
 		case *botcorev1.WorkResponse_Cancel:
@@ -230,9 +235,6 @@ func (c *Conn) Work(ctx context.Context, h Hello, on Notices) error {
 				Refs:    fromRefs(m.Deleted.GetRefs()),
 			})
 		}
-	}
-	if err := s.Err(); err != nil {
-		return fromConnect(stream, err)
 	}
 	if ctx.Err() != nil {
 		return context.Cause(ctx)

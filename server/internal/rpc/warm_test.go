@@ -9,7 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connectproto"
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/command"
@@ -19,13 +20,13 @@ import (
 )
 
 // call makes one unary call, which must succeed.
-func call[Req, Res any](t *testing.T, fn func(context.Context, *connect.Request[Req]) (*connect.Response[Res], error), req *Req) *Res {
+func call[Req, Res any](t *testing.T, fn func(context.Context, *Req) (*Res, error), req *Req) *Res {
 	t.Helper()
-	res, err := fn(t.Context(), connect.NewRequest(req))
+	res, err := fn(t.Context(), req)
 	if err != nil {
 		t.Fatalf("%T: %v", req, err)
 	}
-	return res.Msg
+	return res
 }
 
 // work dials in and hands on what the stream brings, without pings.
@@ -36,9 +37,8 @@ func (s *server) work(t *testing.T, runner string, caps *botcorev1.Capabilities)
 
 func (s *server) workWith(t *testing.T, runner string, slots int32, caps *botcorev1.Capabilities) <-chan *botcorev1.WorkResponse {
 	t.Helper()
-	req := connect.NewRequest(&botcorev1.WorkRequest{RunnerId: runner, MaxTurns: slots,
-		Runtimes: []*botcorev1.RuntimeInfo{{Name: "echo", Version: "1", Capabilities: caps}}})
-	req.Header().Set("Authorization", "Bearer "+token)
+	req := &botcorev1.WorkRequest{RunnerId: runner, MaxTurns: slots,
+		Runtimes: []*botcorev1.RuntimeInfo{{Name: "echo", Version: "1", Capabilities: caps}}}
 	stream, err := s.runtime.Work(t.Context(), req)
 	if err != nil {
 		t.Fatal(err)
@@ -46,9 +46,13 @@ func (s *server) workWith(t *testing.T, runner string, slots int32, caps *botcor
 	out := make(chan *botcorev1.WorkResponse, 1000)
 	go func() {
 		defer stream.Close()
-		for stream.Receive() {
-			if stream.Msg().GetPing() == nil {
-				out <- stream.Msg()
+		for {
+			m, err := stream.Receive()
+			if err != nil {
+				break
+			}
+			if m.GetPing() == nil {
+				out <- m
 			}
 		}
 	}()
@@ -122,7 +126,7 @@ func TestWarmThreadOverTheWire(t *testing.T) {
 	if a.GetThread().GetRefs()["model"].GetValue() != "m" {
 		t.Fatalf("the refs are %v; want the bot's", a.GetThread().GetRefs())
 	}
-	if _, err := s.client.Submit(t.Context(), connect.NewRequest(&botcorev1.SubmitRequest{ThreadId: thread, Input: said("x"), Mode: 99})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+	if _, err := s.client.Submit(t.Context(), &botcorev1.SubmitRequest{ThreadId: thread, Input: said("x"), Mode: 99}); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("an unknown submit mode: %v; want it refused", err)
 	}
 
@@ -154,13 +158,13 @@ func TestWarmThreadOverTheWire(t *testing.T) {
 	if err := json.Unmarshal(spawned.GetDone().GetValue(), &child); err != nil || child.Thread == "" {
 		t.Fatalf("spawn gave %v, %v", spawned, err)
 	}
-	_, err := s.runtime.BeginStep(t.Context(), connect.NewRequest(&botcorev1.BeginStepRequest{
+	_, err := s.runtime.BeginStep(t.Context(), &botcorev1.BeginStepRequest{
 		Lease: a.GetLease(), TurnId: a.GetTurn().GetId(), Key: "join",
-		Step: &botcorev1.BeginStepRequest_Join{Join: &botcorev1.JoinSpec{ThreadIds: []string{child.Thread}}}}))
+		Step: &botcorev1.BeginStepRequest_Join{Join: &botcorev1.JoinSpec{ThreadIds: []string{child.Thread}}}})
 	var ce *connect.Error
 	fix := ""
 	if errors.As(err, &ce) && ce.Code() == connect.CodeInvalidArgument && len(ce.Details()) == 1 {
-		if v, err := ce.Details()[0].Value(); err == nil {
+		if v, err := connectproto.UnmarshalErrorDetail(ce.Details()[0]); err == nil {
 			fix = v.(*botcorev1.ErrorDetail).GetFix()
 		}
 	}
@@ -257,7 +261,7 @@ func TestUnstartedTurnOverTheWire(t *testing.T) {
 			t.Fatalf("got %v; want the first attempt of turn %s", a, turn)
 		}
 		back := &botcorev1.SaveRefsRequest{Lease: a.GetLease(), UnstartedTurnId: turn}
-		if _, err := s.runtime.SaveRefs(t.Context(), connect.NewRequest(back)); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		if _, err := s.runtime.SaveRefs(t.Context(), back); connect.CodeOf(err) != connect.CodeInvalidArgument {
 			t.Fatalf("without release: %v; want it refused", err)
 		}
 		back.Release = true
@@ -287,7 +291,7 @@ func TestStoppedTurnOverTheWire(t *testing.T) {
 		back := &botcorev1.SaveRefsRequest{Lease: a.GetLease(), StoppedTurnId: turn}
 		for _, wrong := range []func(){func() {}, func() { back.Release, back.UnstartedTurnId = true, turn }} {
 			wrong()
-			if _, err := s.runtime.SaveRefs(t.Context(), connect.NewRequest(back)); connect.CodeOf(err) != connect.CodeInvalidArgument {
+			if _, err := s.runtime.SaveRefs(t.Context(), back); connect.CodeOf(err) != connect.CodeInvalidArgument {
 				t.Fatalf("%v: %v; want it refused", back, err)
 			}
 		}
@@ -401,7 +405,7 @@ func TestAcceptOverTheWire(t *testing.T) {
 		t.Fatalf("got %v; want nothing, for the turn was cancelled", got)
 	}
 	call(t, s.runtime.SaveRefs, &botcorev1.SaveRefsRequest{Lease: o.GetLease(), Release: true})
-	_, err := s.runtime.AcceptTurn(t.Context(), connect.NewRequest(&botcorev1.AcceptTurnRequest{Lease: o.GetLease(), TurnId: next}))
+	_, err := s.runtime.AcceptTurn(t.Context(), &botcorev1.AcceptTurnRequest{Lease: o.GetLease(), TurnId: next})
 	if connect.CodeOf(err) != connect.CodeAborted {
 		t.Fatalf("after the release: %v; want the lease lost", err)
 	}
@@ -414,9 +418,8 @@ func TestOffersOfABrokenStreamGoElsewhere(t *testing.T) {
 	s := newServer(t, config.Config{LeaseTTL: time.Hour}, command.AppOptions{})
 	const threads = 24
 	caps := &botcorev1.Capabilities{}
-	req := connect.NewRequest(&botcorev1.WorkRequest{RunnerId: "r1", MaxTurns: threads,
-		Runtimes: []*botcorev1.RuntimeInfo{{Name: "echo", Version: "1", Capabilities: caps}}})
-	req.Header().Set("Authorization", "Bearer "+token)
+	req := &botcorev1.WorkRequest{RunnerId: "r1", MaxTurns: threads,
+		Runtimes: []*botcorev1.RuntimeInfo{{Name: "echo", Version: "1", Capabilities: caps}}}
 	stream, err := s.runtime.Work(t.Context(), req)
 	if err != nil {
 		t.Fatal(err)
@@ -429,10 +432,11 @@ func TestOffersOfABrokenStreamGoElsewhere(t *testing.T) {
 	}
 	var last *botcorev1.TurnOffer
 	for n := 0; n < threads; {
-		if !stream.Receive() {
-			t.Fatal(stream.Err())
+		m, err := stream.Receive()
+		if err != nil {
+			t.Fatal(err)
 		}
-		if o := stream.Msg().GetOffer(); o != nil {
+		if o := m.GetOffer(); o != nil {
 			last = o
 			n++
 		}

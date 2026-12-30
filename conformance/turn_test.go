@@ -5,8 +5,6 @@ import (
 	"maps"
 	"testing"
 
-	"connectrpc.com/connect"
-
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 )
 
@@ -186,7 +184,7 @@ func TestConformanceProtocolVersion(t *testing.T) {
 	d := deploy(t, settings{})
 	for _, version := range []string{"1", "3", "x"} {
 		w := d.world(t)
-		_, err := apiOf(d.url, version, d.token).GetBot(w.ctx, connect.NewRequest(&botcorev1.GetBotRequest{Name: "any"}))
+		_, err := apiOf(d.url, version, d.token).GetBot(w.ctx, &botcorev1.GetBotRequest{Name: "any"})
 		if code := codeOf(err); code != botcorev1.ErrorCode_ERROR_CODE_UNSUPPORTED_VERSION {
 			t.Errorf("version %s: %v (%v)", version, err, code)
 		}

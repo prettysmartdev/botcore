@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/await"
@@ -59,7 +59,7 @@ func TestJobsOverTheWire(t *testing.T) {
 
 	end := &botcorev1.EndTurnRequest{Lease: a.GetLease(), TurnId: turn, Status: botcorev1.TurnStatus_TURN_STATUS_DONE,
 		Outbox: []*botcorev1.OutboxJob{{Data: []byte("8")}}}
-	if _, err := s.runtime.EndTurn(t.Context(), connect.NewRequest(end)); connect.CodeOf(err) != connect.CodeInvalidArgument {
+	if _, err := s.runtime.EndTurn(t.Context(), end); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("a job without a queue: %v; want it refused", err)
 	}
 	end.Outbox = []*botcorev1.OutboxJob{{Queue: "log", Data: []byte("8")}, {Queue: "mail", Kind: "bye", Data: []byte("9")}}

@@ -7,7 +7,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
+	"connectrpc.com/connect/v2/connectproto"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -63,8 +65,11 @@ type Text struct {
 // Serve serves a Backend until the test ends, and returns its URL.
 func Serve(t testing.TB, b Backend) string {
 	mux := http.NewServeMux()
-	mux.Handle(botcorev1connect.NewRuntimeServiceHandler(runtimeService{b: b}))
-	mux.Handle(botcorev1connect.NewClientServiceHandler(historyService{b: b}))
+	server := connect.NewServer()
+	botcorev1connect.RegisterRuntimeServiceHandler(server, runtimeService{b: b})
+	botcorev1connect.RegisterClientServiceHandler(server, historyService{b: b})
+	connecthttp.Mount(mux, server, connecthttp.WithReadMaxBytes(0))
+
 	return serve(t, mux)
 }
 
@@ -78,11 +83,11 @@ func serve(t testing.TB, h http.Handler) string {
 }
 
 // answer builds a handler's return values.
-func answer[T any](res *T, err error) (*connect.Response[T], error) {
+func answer[T any](res *T, err error) (*T, error) {
 	if err != nil {
 		return nil, toError(err)
 	}
-	return connect.NewResponse(res), nil
+	return res, nil
 }
 
 func toError(err error) error {
@@ -90,11 +95,11 @@ func toError(err error) error {
 		return nil
 	}
 	if errors.Is(err, ErrUnreachable) {
-		return connect.NewError(connect.CodeUnavailable, err)
+		return connect.NewError(connect.CodeUnavailable, err.Error()).WithCause(err)
 	}
 	var e *core.Error
 	if !errors.As(err, &e) {
-		return connect.NewError(connect.CodeUnknown, err)
+		return connect.NewError(connect.CodeUnknown, err.Error()).WithCause(err)
 	}
 	code := botcorev1.ErrorCode(99) // from the future
 	for c, known := range map[botcorev1.ErrorCode]core.Code{
@@ -116,13 +121,12 @@ func toError(err error) error {
 		}
 	}
 	// Unavailable on purpose: the detail has to win over the Connect code.
-	ce := connect.NewError(connect.CodeUnavailable, errors.New(e.Message))
-	d, derr := connect.NewErrorDetail(&botcorev1.ErrorDetail{Code: code, Message: e.Message, Fix: e.Fix})
+	ce := connect.NewError(connect.CodeUnavailable, e.Message)
+	d, derr := connectproto.NewErrorDetail(&botcorev1.ErrorDetail{Code: code, Message: e.Message, Fix: e.Fix})
 	if derr != nil {
 		return derr
 	}
-	ce.AddDetail(d)
-	return ce
+	return ce.WithDetail(d)
 }
 
 type runtimeService struct {
@@ -138,9 +142,9 @@ func fromRuntime(name, version string, c *botcorev1.Capabilities) wire.RuntimeIn
 	return wire.RuntimeInfo{Name: name, Version: version, Replay: c.GetReplay(), Steer: c.GetSteer(), Park: c.GetPark()}
 }
 
-func (s runtimeService) Work(ctx context.Context, req *connect.Request[botcorev1.WorkRequest], stream *connect.ServerStream[botcorev1.WorkResponse]) error {
-	h := wire.Hello{RunnerID: req.Msg.GetRunnerId(), MaxTurns: int(req.Msg.GetMaxTurns())}
-	for _, r := range req.Msg.GetRuntimes() {
+func (s runtimeService) Work(ctx context.Context, req *botcorev1.WorkRequest, stream botcorev1connect.RuntimeServiceWorkServerStream) error {
+	h := wire.Hello{RunnerID: req.GetRunnerId(), MaxTurns: int(req.GetMaxTurns())}
+	for _, r := range req.GetRuntimes() {
 		h.Runtimes = append(h.Runtimes, fromRuntime(r.GetName(), r.GetVersion(), r.GetCapabilities()))
 	}
 	return toError(s.b.Work(ctx, h, func(n Notice) error { return stream.Send(toNotice(n)) }))
@@ -166,14 +170,13 @@ func toNotice(n Notice) *botcorev1.WorkResponse {
 	}
 }
 
-func (s runtimeService) AcceptTurn(_ context.Context, req *connect.Request[botcorev1.AcceptTurnRequest]) (*connect.Response[botcorev1.AcceptTurnResponse], error) {
-	rt := fromRuntime("", req.Msg.GetRuntimeVersion(), req.Msg.GetCapabilities())
-	a, next, err := s.b.AcceptTurn(fromLease(req.Msg.GetLease()), core.TurnID(req.Msg.GetTurnId()), rt)
+func (s runtimeService) AcceptTurn(_ context.Context, req *botcorev1.AcceptTurnRequest) (*botcorev1.AcceptTurnResponse, error) {
+	rt := fromRuntime("", req.GetRuntimeVersion(), req.GetCapabilities())
+	a, next, err := s.b.AcceptTurn(fromLease(req.GetLease()), core.TurnID(req.GetTurnId()), rt)
 	return answer(&botcorev1.AcceptTurnResponse{Assignment: toAssignment(a), Offer: toOffer(next)}, err)
 }
 
-func (s runtimeService) BeginStep(_ context.Context, req *connect.Request[botcorev1.BeginStepRequest]) (*connect.Response[botcorev1.BeginStepResponse], error) {
-	m := req.Msg
+func (s runtimeService) BeginStep(_ context.Context, m *botcorev1.BeginStepRequest) (*botcorev1.BeginStepResponse, error) {
 	b := wire.Begin{
 		Turn: core.TurnID(m.GetTurnId()), Key: m.GetKey(), Effect: wire.Effect(m.GetEffect()),
 		Ask: m.GetAsk().GetQuestion(), Steer: m.GetSteer() != nil, Rerun: m.GetRerun(),
@@ -217,8 +220,7 @@ func jobs(in []*botcorev1.OutboxJob) []wire.Job {
 	return out
 }
 
-func (s runtimeService) CommitStep(_ context.Context, req *connect.Request[botcorev1.CommitStepRequest]) (*connect.Response[botcorev1.CommitStepResponse], error) {
-	m := req.Msg
+func (s runtimeService) CommitStep(_ context.Context, m *botcorev1.CommitStepRequest) (*botcorev1.CommitStepResponse, error) {
 	c := wire.Commit{Turn: core.TurnID(m.GetTurnId()), Key: m.GetKey(), Refs: m.GetRefs(), Outbox: jobs(m.GetOutbox())}
 	if e, ok := m.GetResult().GetResult().(*botcorev1.StepResult_Error); ok {
 		c.Result = wire.Result{Failed: true, Error: e.Error.GetMessage()}
@@ -231,14 +233,12 @@ func (s runtimeService) CommitStep(_ context.Context, req *connect.Request[botco
 	return answer(&botcorev1.CommitStepResponse{}, s.b.CommitStep(fromLease(m.GetLease()), c))
 }
 
-func (s runtimeService) StreamText(_ context.Context, req *connect.Request[botcorev1.StreamTextRequest]) (*connect.Response[botcorev1.StreamTextResponse], error) {
-	m := req.Msg
+func (s runtimeService) StreamText(_ context.Context, m *botcorev1.StreamTextRequest) (*botcorev1.StreamTextResponse, error) {
 	t := Text{Key: m.GetStepKey(), Offset: m.GetOffset(), Text: m.GetText(), Early: m.GetEarly()}
 	return answer(&botcorev1.StreamTextResponse{}, s.b.StreamText(fromLease(m.GetLease()), core.TurnID(m.GetTurnId()), t))
 }
 
-func (s runtimeService) EndTurn(_ context.Context, req *connect.Request[botcorev1.EndTurnRequest]) (*connect.Response[botcorev1.EndTurnResponse], error) {
-	m := req.Msg
+func (s runtimeService) EndTurn(_ context.Context, m *botcorev1.EndTurnRequest) (*botcorev1.EndTurnResponse, error) {
 	e := wire.End{Turn: core.TurnID(m.GetTurnId()), Result: m.GetResult(), Error: m.GetError(), Outbox: jobs(m.GetOutbox())}
 	switch m.GetStatus() {
 	case botcorev1.TurnStatus_TURN_STATUS_DONE:
@@ -252,20 +252,20 @@ func (s runtimeService) EndTurn(_ context.Context, req *connect.Request[botcorev
 	return answer(&botcorev1.EndTurnResponse{Offer: toOffer(next)}, err)
 }
 
-func (s runtimeService) NextTurn(_ context.Context, req *connect.Request[botcorev1.NextTurnRequest]) (*connect.Response[botcorev1.NextTurnResponse], error) {
-	next, err := s.b.NextTurn(fromLease(req.Msg.GetLease()), fromRuntime("", req.Msg.GetRuntimeVersion(), req.Msg.GetCapabilities()))
+func (s runtimeService) NextTurn(_ context.Context, req *botcorev1.NextTurnRequest) (*botcorev1.NextTurnResponse, error) {
+	next, err := s.b.NextTurn(fromLease(req.GetLease()), fromRuntime("", req.GetRuntimeVersion(), req.GetCapabilities()))
 	return answer(&botcorev1.NextTurnResponse{Offer: toOffer(next)}, err)
 }
 
-func (s runtimeService) SaveRefs(_ context.Context, req *connect.Request[botcorev1.SaveRefsRequest]) (*connect.Response[botcorev1.SaveRefsResponse], error) {
-	save := wire.Save{Refs: req.Msg.GetRefs(), Release: req.Msg.GetRelease(), Unstarted: core.TurnID(req.Msg.GetUnstartedTurnId()),
-		Stopped: core.TurnID(req.Msg.GetStoppedTurnId())}
-	return answer(&botcorev1.SaveRefsResponse{}, s.b.SaveRefs(fromLease(req.Msg.GetLease()), save))
+func (s runtimeService) SaveRefs(_ context.Context, req *botcorev1.SaveRefsRequest) (*botcorev1.SaveRefsResponse, error) {
+	save := wire.Save{Refs: req.GetRefs(), Release: req.GetRelease(), Unstarted: core.TurnID(req.GetUnstartedTurnId()),
+		Stopped: core.TurnID(req.GetStoppedTurnId())}
+	return answer(&botcorev1.SaveRefsResponse{}, s.b.SaveRefs(fromLease(req.GetLease()), save))
 }
 
-func (s runtimeService) Heartbeat(_ context.Context, req *connect.Request[botcorev1.HeartbeatRequest]) (*connect.Response[botcorev1.HeartbeatResponse], error) {
+func (s runtimeService) Heartbeat(_ context.Context, req *botcorev1.HeartbeatRequest) (*botcorev1.HeartbeatResponse, error) {
 	var leases []wire.Lease
-	for _, l := range req.Msg.GetLeases() {
+	for _, l := range req.GetLeases() {
 		leases = append(leases, fromLease(l))
 	}
 	states, err := s.b.Heartbeat(leases)
@@ -279,8 +279,8 @@ func (s runtimeService) Heartbeat(_ context.Context, req *connect.Request[botcor
 	return answer(res, err)
 }
 
-func (s runtimeService) DeletionDone(_ context.Context, req *connect.Request[botcorev1.DeletionDoneRequest]) (*connect.Response[botcorev1.DeletionDoneResponse], error) {
-	return answer(&botcorev1.DeletionDoneResponse{}, s.b.DeletionDone(req.Msg.GetRunnerId(), req.Msg.GetId(), req.Msg.GetTake()))
+func (s runtimeService) DeletionDone(_ context.Context, req *botcorev1.DeletionDoneRequest) (*botcorev1.DeletionDoneResponse, error) {
+	return answer(&botcorev1.DeletionDoneResponse{}, s.b.DeletionDone(req.GetRunnerId(), req.GetId(), req.GetTake()))
 }
 
 // historyService answers the one client call that runners make.
@@ -289,8 +289,8 @@ type historyService struct {
 	b Backend
 }
 
-func (s historyService) ListEvents(_ context.Context, req *connect.Request[botcorev1.ListEventsRequest]) (*connect.Response[botcorev1.ListEventsResponse], error) {
-	events, last, err := s.b.ListEvents(fromLease(req.Msg.GetLease()), core.ThreadID(req.Msg.GetThreadId()), req.Msg.GetAfterSeq(), int(req.Msg.GetLimit()))
+func (s historyService) ListEvents(_ context.Context, req *botcorev1.ListEventsRequest) (*botcorev1.ListEventsResponse, error) {
+	events, last, err := s.b.ListEvents(fromLease(req.GetLease()), core.ThreadID(req.GetThreadId()), req.GetAfterSeq(), int(req.GetLimit()))
 	res := &botcorev1.ListEventsResponse{LastSeq: last}
 	for _, e := range events {
 		res.Events = append(res.Events, &botcorev1.Event{

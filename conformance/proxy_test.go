@@ -16,7 +16,8 @@ import (
 	"sync"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
@@ -214,7 +215,7 @@ func (r *runner) forward(w http.ResponseWriter, req *http.Request) {
 	}
 	header := req.Header.Clone()
 	if foreign(header, r.token) {
-		_ = connect.NewErrorWriter().Write(w, req, errStranger)
+		_ = connecthttp.NewErrorWriter().Write(w, req, errStranger)
 		return
 	}
 	if got := header.Get("Authorization"); got != "Bearer "+r.token {
@@ -238,7 +239,7 @@ func (r *runner) forward(w http.ResponseWriter, req *http.Request) {
 	}
 	r.wiring.mu.Unlock()
 	if refusal != nil {
-		_ = connect.NewErrorWriter().Write(w, req, refusal)
+		_ = connecthttp.NewErrorWriter().Write(w, req, refusal)
 		return
 	}
 	if method == "Work" || method == "Heartbeat" || method == "NextTurn" || method == "AcceptTurn" {
@@ -253,7 +254,7 @@ func (r *runner) forward(w http.ResponseWriter, req *http.Request) {
 
 	if r.net.fail != nil {
 		if err := r.net.fail(method); err != nil {
-			_ = connect.NewErrorWriter().Write(w, req, err)
+			_ = connecthttp.NewErrorWriter().Write(w, req, err)
 			return
 		}
 	}

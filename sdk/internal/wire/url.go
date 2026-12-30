@@ -2,10 +2,15 @@ package wire
 
 import (
 	"fmt"
+	"net/http"
 	"net/netip"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
 
 	"github.com/prettysmartdev/botcore/sdk/core"
 )
@@ -45,4 +50,32 @@ func isBaseURL(raw string) bool {
 	}
 	ip, err := netip.ParseAddr(host + ip6)
 	return err == nil && ip.Is4() == (ip6 == "")
+}
+
+// transport calls the botcore at a base URL as it is written. connect would
+// unescape the path to join it with that of a call, and a proxy can tell %2F from a
+// slash. So connect gets the URL without its path, and below puts that back.
+// botcore has limits for what it sends, so there is none here.
+func transport(client *http.Client, base string) connect.Transport {
+	hc := marking{client}
+	base = strings.TrimRight(base, "/")
+	if at, err := url.Parse(base); err == nil {
+		root := url.URL{Scheme: at.Scheme, User: at.User, Host: at.Host}
+		return connecthttp.NewTransport(below{hc, at}, root.String(), connecthttp.WithReadMaxBytes(0))
+	}
+	return connecthttp.NewTransport(hc, base, connecthttp.WithReadMaxBytes(0)) // which says what is wrong with it
+}
+
+// below sends requests to paths below that of base.
+type below struct {
+	connecthttp.HTTPClient
+	base *url.URL
+}
+
+func (b below) Do(r *http.Request) (*http.Response, error) {
+	to := *r.URL
+	to.Path, to.RawPath = b.base.Path+r.URL.Path, b.base.EscapedPath()+r.URL.EscapedPath()
+	r = r.WithContext(r.Context())
+	r.URL = &to
+	return b.HTTPClient.Do(r)
 }

@@ -6,11 +6,14 @@ package rpc
 
 import (
 	"context"
-	"errors"
 	"net/http"
+	"strings"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connectgzip"
+	"connectrpc.com/connect/v2/connecthttp"
+	"connectrpc.com/connect/v2/connectproto"
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
 	"github.com/prettysmartdev/botcore/server/internal/command"
@@ -41,19 +44,86 @@ func NewHandler(cmds *command.Commands, access *command.Access, o Options) http.
 		o.Stopping = context.Background()
 	}
 	limits := access.Limits()
-	// net/http would only cut the call off. Its caller would take that for a lost
-	// connection, and repeat what fails each time without end.
-	caught := connect.WithRecover(func(ctx context.Context, s connect.Spec, _ http.Header, p any) error {
-		return toConnect(access.Caught(ctx, s.Procedure, p))
-	})
-	opts := connect.WithHandlerOptions(caught, connect.WithInterceptors(limiter{limits}), unpacking(limits.Request))
+	services := connect.NewServer(catching(access), challenge, limiter{limits}.intercept)
+	botcorev1connect.RegisterRuntimeServiceHandler(services, &runtimeServer{cmds: cmds, ping: o.Ping, stopping: o.Stopping})
+	botcorev1connect.RegisterClientServiceHandler(services, &clientServer{cmds: cmds, stopping: o.Stopping})
+	calls := procedures{}
+	connecthttp.Mount(calls, services, connecthttp.WithReadMaxBytes(0), // the edge has the limit
+		connecthttp.WithCompressors(unpacking{connectgzip.New(), limits.Request}))
 	mux := http.NewServeMux()
-	serve := func(path string, h http.Handler) {
-		mux.Handle(path, &edge{next: h, access: access, limits: limits, errs: connect.NewErrorWriter()})
-	}
-	serve(botcorev1connect.NewRuntimeServiceHandler(&runtimeServer{cmds: cmds, ping: o.Ping, stopping: o.Stopping}, opts))
-	serve(botcorev1connect.NewClientServiceHandler(&clientServer{cmds: cmds, stopping: o.Stopping}, opts))
+	e := &edge{next: calls, access: access, limits: limits, errs: connecthttp.NewErrorWriter()}
+	mux.Handle("/"+botcorev1connect.RuntimeServiceName+"/", e)
+	mux.Handle("/"+botcorev1connect.ClientServiceName+"/", e)
 	return mux
+}
+
+// procedures has the handler of each procedure by its path. Anything else below a
+// service is 404 in every protocol, also what looks like a call: connect would
+// answer that with 501, by the patterns that end in a slash.
+type procedures map[string]http.Handler
+
+func (p procedures) Handle(pattern string, h http.Handler) {
+	if !strings.HasSuffix(pattern, "/") {
+		p[pattern] = h
+	}
+}
+
+func (p procedures) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if h := p[r.URL.Path]; h != nil {
+		if r.Header.Get("Upgrade") != "" {
+			// botcore has no WebSockets. Without this header, connect takes a request for
+			// one as any other GET, which gets a 405, and not a 400.
+			r = r.WithContext(r.Context())
+			r.Header = r.Header.Clone()
+			r.Header.Del("Upgrade")
+		}
+		h.ServeHTTP(w, r)
+		return
+	}
+	http.NotFound(w, r)
+}
+
+// authenticate names the kind of token that botcore wants, which HTTP asks for with
+// a 401.
+const authenticate, bearer = "WWW-Authenticate", "Bearer"
+
+// challenge says so in a call that ends that way. The edge does for one that it
+// doesn't let in, but a token can also be revoked during a call. Then the headers of
+// a stream are out, and it goes where the error goes.
+func challenge(next connect.ServerFunc) connect.ServerFunc {
+	return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
+		err := next(ctx, spec, stream)
+		info, ok := connect.CallInfoForServerContext(ctx)
+		if !ok || err == nil || connect.CodeOf(err) != connect.CodeUnauthenticated {
+			return err
+		}
+		to := info.ResponseTrailer()
+		if info.Protocol == connect.ProtocolNameConnect && spec.StreamType == connect.StreamTypeUnary {
+			to = info.ResponseHeader()
+		}
+		to.Set(authenticate, bearer)
+		return err
+	}
+}
+
+// catching answers a call that panics. net/http would only cut the call off. Its
+// caller would take that for a lost connection, and repeat what fails each time
+// without end.
+func catching(access *command.Access) connect.ServerInterceptor {
+	return func(next connect.ServerFunc) connect.ServerFunc {
+		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) (err error) {
+			defer func() {
+				switch p := recover(); p {
+				case nil:
+				case http.ErrAbortHandler: // which asks net/http to cut the call off
+					panic(p)
+				default:
+					err = toConnect(access.Caught(ctx, spec.Procedure, p))
+				}
+			}()
+			return next(ctx, spec, stream)
+		}
+	}
 }
 
 type localKey struct{}
@@ -91,12 +161,9 @@ func toConnect(e *command.Error) error {
 	if !ok {
 		c = codes[command.CodeInternal]
 	}
-	ce := connect.NewError(c.connect, e)
-	if e.Code == command.CodeUnauthenticated {
-		ce.Meta().Set("WWW-Authenticate", "Bearer") // which HTTP wants with a 401
-	}
-	if d, err := connect.NewErrorDetail(&botcorev1.ErrorDetail{Code: c.proto, Message: e.Message, Fix: e.Fix}); err == nil {
-		ce.AddDetail(d)
+	ce := connect.NewError(c.connect, e.Error()).WithCause(e)
+	if d, err := connectproto.NewErrorDetail(&botcorev1.ErrorDetail{Code: c.proto, Message: e.Message, Fix: e.Fix}); err == nil {
+		ce = ce.WithDetail(d)
 	}
 	return ce
 }
@@ -104,12 +171,12 @@ func toConnect(e *command.Error) error {
 // errStopping ends a stream when the instance stops. It carries no detail, as
 // when the connection breaks: the caller connects again.
 func errStopping() error {
-	return connect.NewError(connect.CodeUnavailable, errors.New("this botcore is stopping"))
+	return connect.NewError(connect.CodeUnavailable, "this botcore is stopping")
 }
 
 func ctxErr(ctx context.Context) error {
 	if ctx.Err() != nil {
-		return connect.NewError(connect.CodeCanceled, ctx.Err())
+		return connect.NewError(connect.CodeCanceled, ctx.Err().Error())
 	}
 	return nil
 }

@@ -19,7 +19,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
+	"connectrpc.com/connect/v2/connectproto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
@@ -42,59 +44,60 @@ type botcore struct {
 	left      chan struct{} // gets a value when a subscription ends
 }
 
-func note[T any](b *botcore, req *connect.Request[T], format string, args ...any) error {
+func (b *botcore) note(ctx context.Context, format string, args ...any) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.calls = append(b.calls, fmt.Sprintf(format, args...))
-	b.grants = append(b.grants, req.Header().Get("Botcore-Grant"))
+	info, _ := connect.CallInfoForServerContext(ctx)
+	b.grants = append(b.grants, info.RequestHeader().Get("Botcore-Grant"))
 	return b.fail
 }
 
-func (b *botcore) Submit(_ context.Context, r *connect.Request[botcorev1.SubmitRequest]) (*connect.Response[botcorev1.SubmitResponse], error) {
+func (b *botcore) Submit(ctx context.Context, r *botcorev1.SubmitRequest) (*botcorev1.SubmitResponse, error) {
 	var in []string
-	for _, m := range r.Msg.GetInput() {
+	for _, m := range r.GetInput() {
 		in = append(in, m.GetRole()+": "+m.GetText())
 	}
-	steer := r.Msg.GetMode() == botcorev1.SubmitMode_SUBMIT_MODE_STEER
-	err := note(b, r, "submit %q %q key=%q steer=%t", r.Msg.GetThreadId(), in, r.Msg.GetKey(), steer)
-	return connect.NewResponse(&botcorev1.SubmitResponse{TurnId: "u", Created: true, Steered: steer}), err
+	steer := r.GetMode() == botcorev1.SubmitMode_SUBMIT_MODE_STEER
+	err := b.note(ctx, "submit %q %q key=%q steer=%t", r.GetThreadId(), in, r.GetKey(), steer)
+	return &botcorev1.SubmitResponse{TurnId: "u", Created: true, Steered: steer}, err
 }
 
-func (b *botcore) Answer(_ context.Context, r *connect.Request[botcorev1.AnswerRequest]) (*connect.Response[botcorev1.AnswerResponse], error) {
-	err := note(b, r, "answer %q %q %q %s", r.Msg.GetThreadId(), r.Msg.GetTurnId(), r.Msg.GetKey(), r.Msg.GetAnswer())
-	if string(r.Msg.GetAnswer()) == `"late"` {
-		return connect.NewResponse(&botcorev1.AnswerResponse{Refusal: botcorev1.AnswerRefusal_ANSWER_REFUSAL_EXPIRED}), err
+func (b *botcore) Answer(ctx context.Context, r *botcorev1.AnswerRequest) (*botcorev1.AnswerResponse, error) {
+	err := b.note(ctx, "answer %q %q %q %s", r.GetThreadId(), r.GetTurnId(), r.GetKey(), r.GetAnswer())
+	if string(r.GetAnswer()) == `"late"` {
+		return &botcorev1.AnswerResponse{Refusal: botcorev1.AnswerRefusal_ANSWER_REFUSAL_EXPIRED}, err
 	}
-	return connect.NewResponse(&botcorev1.AnswerResponse{Accepted: true}), err
+	return &botcorev1.AnswerResponse{Accepted: true}, err
 }
 
-func (b *botcore) Cancel(_ context.Context, r *connect.Request[botcorev1.CancelRequest]) (*connect.Response[botcorev1.CancelResponse], error) {
-	err := note(b, r, "cancel thread=%q tree=%q turn=%q", r.Msg.GetThreadId(), r.Msg.GetTreeId(), r.Msg.GetTurnId())
-	return connect.NewResponse(&botcorev1.CancelResponse{}), err
+func (b *botcore) Cancel(ctx context.Context, r *botcorev1.CancelRequest) (*botcorev1.CancelResponse, error) {
+	err := b.note(ctx, "cancel thread=%q tree=%q turn=%q", r.GetThreadId(), r.GetTreeId(), r.GetTurnId())
+	return &botcorev1.CancelResponse{}, err
 }
 
-func (b *botcore) ListEvents(_ context.Context, r *connect.Request[botcorev1.ListEventsRequest]) (*connect.Response[botcorev1.ListEventsResponse], error) {
-	err := note(b, r, "events %q after=%d limit=%d", r.Msg.GetThreadId(), r.Msg.GetAfterSeq(), r.Msg.GetLimit())
-	return connect.NewResponse(&botcorev1.ListEventsResponse{Events: []*botcorev1.Event{stored(2, "x", ` 1 `)}, LastSeq: 3}), err
+func (b *botcore) ListEvents(ctx context.Context, r *botcorev1.ListEventsRequest) (*botcorev1.ListEventsResponse, error) {
+	err := b.note(ctx, "events %q after=%d limit=%d", r.GetThreadId(), r.GetAfterSeq(), r.GetLimit())
+	return &botcorev1.ListEventsResponse{Events: []*botcorev1.Event{stored(2, "x", ` 1 `)}, LastSeq: 3}, err
 }
 
-func (b *botcore) Subscribe(ctx context.Context, r *connect.Request[botcorev1.SubscribeRequest], s *connect.ServerStream[botcorev1.SubscribeResponse]) error {
+func (b *botcore) Subscribe(ctx context.Context, r *botcorev1.SubscribeRequest, s botcorev1connect.ClientServiceSubscribeServerStream) error {
 	defer func() {
 		select {
 		case b.left <- struct{}{}:
 		default:
 		}
 	}()
-	parts := r.Msg.GetSelector().GetAnyOf().GetSelectors()
+	parts := r.GetSelector().GetAnyOf().GetSelectors()
 	if parts == nil {
-		parts = []*botcorev1.Selector{r.Msg.GetSelector()}
+		parts = []*botcorev1.Selector{r.GetSelector()}
 	}
 	var sel []string
 	for _, p := range parts {
 		sel = append(sel, fmt.Sprintf("thread=%q tree=%q under=%q", p.GetThreadId(), p.GetTreeId(), p.GetUnder().GetTiers()))
 	}
-	if err := note(b, r, "subscribe %s cursor=%q beginning=%t", strings.Join(sel, " or "), r.Msg.GetCursor(),
-		r.Msg.GetStart() == botcorev1.SubscribeStart_SUBSCRIBE_START_BEGINNING); err != nil {
+	if err := b.note(ctx, "subscribe %s cursor=%q beginning=%t", strings.Join(sel, " or "), r.GetCursor(),
+		r.GetStart() == botcorev1.SubscribeStart_SUBSCRIBE_START_BEGINNING); err != nil {
 		return err
 	}
 	send := func(m *botcorev1.SubscribeResponse) { _ = s.Send(m) }
@@ -121,19 +124,26 @@ func live(cursor string) *botcorev1.SubscribeResponse {
 }
 
 func refusal(code botcorev1.ErrorCode, message string) error {
-	e := connect.NewError(connect.CodeFailedPrecondition, errors.New(message))
-	d, err := connect.NewErrorDetail(&botcorev1.ErrorDetail{Code: code, Message: message, Fix: "a fix for developers"})
+	e := connect.NewError(connect.CodeFailedPrecondition, message)
+	d, err := connectproto.NewErrorDetail(&botcorev1.ErrorDetail{Code: code, Message: message, Fix: "a fix for developers"})
 	if err != nil {
 		panic(err)
 	}
-	e.AddDetail(d)
-	return e
+	return e.WithDetail(d)
+}
+
+// serving is the handler of a stand-in.
+func serving(b botcorev1connect.ClientServiceHandler) http.Handler {
+	service, mux := connect.NewServer(), http.NewServeMux()
+	botcorev1connect.RegisterClientServiceHandler(service, b)
+	connecthttp.Mount(mux, service)
+	return mux
 }
 
 func newHandler(t testing.TB, b *botcore, change func(*bff.Config)) *bff.Handler {
 	t.Helper()
 	b.left = make(chan struct{}, 16)
-	_, service := botcorev1connect.NewClientServiceHandler(b)
+	service := serving(b)
 	cfg := bff.Config{
 		Client: client.New(client.Config{Handler: service}),
 		Path:   "/bc/",
@@ -547,9 +557,9 @@ func TestErrorsOfBotcore(t *testing.T) {
 	submit := func() *httptest.ResponseRecorder {
 		return send(h, request("POST", "/threads/t/submit", `{"text":"x"}`))
 	}
-	b.fail = connect.NewError(connect.CodeUnknown, errors.New("a secret"))
+	b.fail = connect.NewError(connect.CodeUnknown, "a secret")
 	want(t, submit(), 500, `{"error":{"code":"internal","message":"internal error"}}`)
-	b.fail = connect.NewError(connect.CodeUnavailable, errors.New("stopping"))
+	b.fail = connect.NewError(connect.CodeUnavailable, "stopping")
 	want(t, submit(), 503, `{"error":{"code":"unavailable","message":"the service is not available right now; try again later"}}`)
 	b.fail = refusal(botcorev1.ErrorCode_ERROR_CODE_UNAVAILABLE, "botcore can't reach its database")
 	want(t, submit(), 503, `{"error":{"code":"unavailable","message":"the service is not available right now; try again later"}}`)

@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 )

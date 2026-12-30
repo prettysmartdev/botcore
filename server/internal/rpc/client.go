@@ -3,7 +3,6 @@ package rpc
 import (
 	"context"
 
-	"connectrpc.com/connect"
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/server/internal/command"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
@@ -32,19 +31,17 @@ func messagesOut(in []model.Message) []*botcorev1.Message {
 	return out
 }
 
-func (s *clientServer) CreateThread(ctx context.Context, req *connect.Request[botcorev1.CreateThreadRequest]) (*connect.Response[botcorev1.CreateThreadResponse], error) {
+func (s *clientServer) CreateThread(ctx context.Context, m *botcorev1.CreateThreadRequest) (*botcorev1.CreateThreadResponse, error) {
 	id := caller(ctx)
-	m := req.Msg
 	th, cerr := s.cmds.CreateThread(ctx, id, m.GetScope(), m.GetLabels(), m.GetRuntime(), m.GetBot())
 	if cerr != nil {
 		return nil, toConnect(cerr)
 	}
-	return connect.NewResponse(&botcorev1.CreateThreadResponse{ThreadId: th}), nil
+	return &botcorev1.CreateThreadResponse{ThreadId: th}, nil
 }
 
-func (s *clientServer) Submit(ctx context.Context, req *connect.Request[botcorev1.SubmitRequest]) (*connect.Response[botcorev1.SubmitResponse], error) {
+func (s *clientServer) Submit(ctx context.Context, m *botcorev1.SubmitRequest) (*botcorev1.SubmitResponse, error) {
 	id := caller(ctx)
-	m := req.Msg
 	var mode model.SubmitMode
 	switch m.GetMode() {
 	case botcorev1.SubmitMode_SUBMIT_MODE_UNSPECIFIED, botcorev1.SubmitMode_SUBMIT_MODE_QUEUE:
@@ -58,7 +55,7 @@ func (s *clientServer) Submit(ctx context.Context, req *connect.Request[botcorev
 	if cerr != nil {
 		return nil, toConnect(cerr)
 	}
-	return connect.NewResponse(&botcorev1.SubmitResponse{TurnId: sent.Turn, Created: sent.Created, Steered: sent.Steered}), nil
+	return &botcorev1.SubmitResponse{TurnId: sent.Turn, Created: sent.Created, Steered: sent.Steered}, nil
 }
 
 var refusals = map[model.AnswerRefusal]botcorev1.AnswerRefusal{
@@ -67,37 +64,34 @@ var refusals = map[model.AnswerRefusal]botcorev1.AnswerRefusal{
 	model.AnswerTurnEnded: botcorev1.AnswerRefusal_ANSWER_REFUSAL_TURN_ENDED,
 }
 
-func (s *clientServer) Answer(ctx context.Context, req *connect.Request[botcorev1.AnswerRequest]) (*connect.Response[botcorev1.AnswerResponse], error) {
+func (s *clientServer) Answer(ctx context.Context, m *botcorev1.AnswerRequest) (*botcorev1.AnswerResponse, error) {
 	id := caller(ctx)
-	m := req.Msg
 	refused, cerr := s.cmds.Answer(ctx, id, m.GetThreadId(), m.GetTurnId(), m.GetKey(), m.GetAnswer())
 	if cerr != nil {
 		return nil, toConnect(cerr)
 	}
-	return connect.NewResponse(&botcorev1.AnswerResponse{Accepted: refused == "", Refusal: refusals[refused]}), nil
+	return &botcorev1.AnswerResponse{Accepted: refused == "", Refusal: refusals[refused]}, nil
 }
 
-func (s *clientServer) Cancel(ctx context.Context, req *connect.Request[botcorev1.CancelRequest]) (*connect.Response[botcorev1.CancelResponse], error) {
+func (s *clientServer) Cancel(ctx context.Context, m *botcorev1.CancelRequest) (*botcorev1.CancelResponse, error) {
 	id := caller(ctx)
-	m := req.Msg
 	target := model.CancelTarget{Turn: m.GetTurnId(), Thread: m.GetThreadId(), Tree: m.GetTreeId()}
 	if cerr := s.cmds.Cancel(ctx, id, target); cerr != nil {
 		return nil, toConnect(cerr)
 	}
-	return connect.NewResponse(&botcorev1.CancelResponse{}), nil
+	return &botcorev1.CancelResponse{}, nil
 }
 
-func (s *clientServer) Delete(ctx context.Context, req *connect.Request[botcorev1.DeleteRequest]) (*connect.Response[botcorev1.DeleteResponse], error) {
+func (s *clientServer) Delete(ctx context.Context, req *botcorev1.DeleteRequest) (*botcorev1.DeleteResponse, error) {
 	id := caller(ctx)
-	if cerr := s.cmds.Delete(ctx, id, req.Msg.GetThreadId(), req.Msg.GetTree()); cerr != nil {
+	if cerr := s.cmds.Delete(ctx, id, req.GetThreadId(), req.GetTree()); cerr != nil {
 		return nil, toConnect(cerr)
 	}
-	return connect.NewResponse(&botcorev1.DeleteResponse{}), nil
+	return &botcorev1.DeleteResponse{}, nil
 }
 
-func (s *clientServer) ListEvents(ctx context.Context, req *connect.Request[botcorev1.ListEventsRequest]) (*connect.Response[botcorev1.ListEventsResponse], error) {
+func (s *clientServer) ListEvents(ctx context.Context, m *botcorev1.ListEventsRequest) (*botcorev1.ListEventsResponse, error) {
 	id := caller(ctx)
-	m := req.Msg
 	var lease *model.Lease
 	if m.GetLease() != nil {
 		l := leaseIn(m.GetLease())
@@ -111,7 +105,7 @@ func (s *clientServer) ListEvents(ctx context.Context, req *connect.Request[botc
 	for _, e := range evs {
 		out.Events = append(out.Events, eventOut(e))
 	}
-	return connect.NewResponse(out), nil
+	return out, nil
 }
 
 func eventOut(e model.Event) *botcorev1.Event {
@@ -123,20 +117,20 @@ func botOut(b model.Bot) *botcorev1.Bot {
 	return &botcorev1.Bot{Name: b.Name, Version: int32(b.Version), Runtime: b.Runtime, Refs: b.Refs}
 }
 
-func (s *clientServer) PutBot(ctx context.Context, req *connect.Request[botcorev1.PutBotRequest]) (*connect.Response[botcorev1.PutBotResponse], error) {
+func (s *clientServer) PutBot(ctx context.Context, req *botcorev1.PutBotRequest) (*botcorev1.PutBotResponse, error) {
 	id := caller(ctx)
-	bot, created, cerr := s.cmds.PutBot(ctx, id, req.Msg.GetName(), req.Msg.GetRuntime(), req.Msg.GetRefs())
+	bot, created, cerr := s.cmds.PutBot(ctx, id, req.GetName(), req.GetRuntime(), req.GetRefs())
 	if cerr != nil {
 		return nil, toConnect(cerr)
 	}
-	return connect.NewResponse(&botcorev1.PutBotResponse{Bot: botOut(bot), Created: created}), nil
+	return &botcorev1.PutBotResponse{Bot: botOut(bot), Created: created}, nil
 }
 
-func (s *clientServer) GetBot(ctx context.Context, req *connect.Request[botcorev1.GetBotRequest]) (*connect.Response[botcorev1.GetBotResponse], error) {
+func (s *clientServer) GetBot(ctx context.Context, req *botcorev1.GetBotRequest) (*botcorev1.GetBotResponse, error) {
 	id := caller(ctx)
-	bot, cerr := s.cmds.GetBot(ctx, id, req.Msg.GetName(), int(req.Msg.GetVersion()))
+	bot, cerr := s.cmds.GetBot(ctx, id, req.GetName(), int(req.GetVersion()))
 	if cerr != nil {
 		return nil, toConnect(cerr)
 	}
-	return connect.NewResponse(&botcorev1.GetBotResponse{Bot: botOut(bot)}), nil
+	return &botcorev1.GetBotResponse{Bot: botOut(bot)}, nil
 }

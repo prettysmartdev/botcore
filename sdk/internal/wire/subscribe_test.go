@@ -13,7 +13,9 @@ import (
 	"testing/iotest"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
+	"connectrpc.com/connect/v2/connectproto"
 
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
@@ -30,10 +32,10 @@ type feeds struct {
 	script []func(send func(cursor string, seq int64)) error
 }
 
-func (f *feeds) Subscribe(_ context.Context, req *connect.Request[botcorev1.SubscribeRequest], s *connect.ServerStream[botcorev1.SubscribeResponse]) error {
+func (f *feeds) Subscribe(_ context.Context, req *botcorev1.SubscribeRequest, s botcorev1connect.ClientServiceSubscribeServerStream) error {
 	f.mu.Lock()
 	n := len(f.asked)
-	f.asked = append(f.asked, req.Msg)
+	f.asked = append(f.asked, req)
 	f.mu.Unlock()
 	return f.script[min(n, len(f.script)-1)](func(cursor string, seq int64) {
 		m := &botcorev1.SubscribeResponse{Cursor: cursor}
@@ -44,16 +46,27 @@ func (f *feeds) Subscribe(_ context.Context, req *connect.Request[botcorev1.Subs
 	})
 }
 
-func serveFeeds(t *testing.T, f *feeds) *wire.Conn {
-	_, h := botcorev1connect.NewClientServiceHandler(f)
-	srv := httptest.NewServer(h)
+// listen serves a stand-in for botcore's client service, and returns its URL.
+func listen(t *testing.T, h botcorev1connect.ClientServiceHandler) string {
+	srv := httptest.NewServer(handler(h))
 	t.Cleanup(srv.Close)
-	return wire.New(wire.Options{URL: srv.URL, Token: "secret"})
+	return srv.URL
+}
+
+func handler(h botcorev1connect.ClientServiceHandler) http.Handler {
+	service, mux := connect.NewServer(), http.NewServeMux()
+	botcorev1connect.RegisterClientServiceHandler(service, h)
+	connecthttp.Mount(mux, service)
+	return mux
+}
+
+func serveFeeds(t *testing.T, f *feeds) *wire.Conn {
+	return wire.New(wire.Options{URL: listen(t, f), Token: "secret"})
 }
 
 // A subscription goes on from its last cursor, however its connection ends.
 func TestSubscribeGoesOn(t *testing.T) {
-	down := connect.NewError(connect.CodeUnavailable, errors.New("stopping"))
+	down := connect.NewError(connect.CodeUnavailable, "stopping")
 	f := &feeds{script: []func(func(string, int64)) error{
 		func(func(string, int64)) error { return down }, // before anything came
 		func(send func(string, int64)) error { send("1.1", 0); send("1.2", 1); return nil },
@@ -89,13 +102,12 @@ func TestSubscribeGoesOn(t *testing.T) {
 // refuse is botcore's own error.
 func refuse(t *testing.T, code botcorev1.ErrorCode) error {
 	t.Helper()
-	err := connect.NewError(connect.CodeUnknown, errors.New("no"))
-	d, bad := connect.NewErrorDetail(&botcorev1.ErrorDetail{Code: code})
+	err := connect.NewError(connect.CodeUnknown, "no")
+	d, bad := connectproto.NewErrorDetail(&botcorev1.ErrorDetail{Code: code})
 	if bad != nil {
 		t.Fatal(bad)
 	}
-	err.AddDetail(d)
-	return err
+	return err.WithDetail(d)
 }
 
 // All readers of an instance that stops come to the next one at once, which can
@@ -181,7 +193,7 @@ func TestSubscribeGoesOnAfterAReset(t *testing.T) {
 			return refuse(t, botcorev1.ErrorCode_ERROR_CODE_INTERNAL)
 		},
 	}}
-	_, h := botcorev1connect.NewClientServiceHandler(f)
+	h := handler(f)
 	var protocols []int
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		protocols = append(protocols, r.ProtoMajor)
