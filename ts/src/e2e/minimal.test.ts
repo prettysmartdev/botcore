@@ -1,4 +1,4 @@
-// The runner in the README is the program that this test runs.
+// The runner in docs/runners.md is the program that this test runs.
 
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
@@ -9,9 +9,9 @@ import { bin, inRepository, required, text, World } from "./harness.js";
 const world = new World("sqlite");
 after(() => world.stop());
 
-test("the README has ts/src/e2e/minimal.ts", () => {
+test("docs/runners.md has ts/src/e2e/minimal.ts", () => {
   const program = readFileSync(inRepository("ts/src/e2e/minimal.ts"), "utf8");
-  assert.ok(readFileSync(inRepository("README.md"), "utf8").includes("```ts\n" + program + "```\n"));
+  assert.ok(readFileSync(inRepository("docs/runners.md"), "utf8").includes("```ts\n" + program + "```\n"));
 });
 
 test("it answers", { skip: !existsSync(bin) && !required && `${bin} is not there` }, async () => {

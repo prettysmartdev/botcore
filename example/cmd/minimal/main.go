@@ -1,4 +1,4 @@
-// The smallest runner that is of use, and the one in the README.
+// The smallest runner that is of use, and the one in docs/runners.md.
 package main
 
 import (
