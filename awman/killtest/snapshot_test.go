@@ -585,6 +585,30 @@ func TestKillWhileDeleting(t *testing.T) {
 	}
 }
 
+// Cancellation has no step in which to store a snapshot's ref. Losing the
+// machine before the next turn commits it leaves only the branch available.
+func TestCancelledSnapshotNeedsItsRefBeforeMachineLoss(t *testing.T) {
+	s := newSnaps(t, lease)
+	h := s.addHost()
+	one := s.cancelled(s.newThread(), "one")
+	s.until("the cancelled turn's snapshot", func() bool { return len(s.stored(one.thread)) == 1 })
+	s.wantRef(one.thread, "")
+	kill, dead := h.kills()
+	h.botcore.on(arrives, commit+stepFiles, kill)
+	two := s.submit(one.thread, work("two", stuck, "one"))
+	s.recv("the kill before the snapshot ref is stored", dead)
+	s.wantRef(one.thread, "")
+	h.gone()
+	s.addHost()
+	s.wantEnd(two, "failed", lost)
+	next := s.submit(one.thread, work("next", good))
+	s.wantDone(next)
+	if b, ran := s.ran(next); !ran || b.files != "" {
+		t.Fatalf("the new machine found %q, want the branch without an uncommitted snapshot ref", b.files)
+	}
+	s.check()
+}
+
 // TestSnapshotsRandomly takes one thread through several turns that end in
 // different ways, kills the runner in some, and moves the thread. What must
 // always be so is checked at every write, and the rest after each turn.
@@ -595,8 +619,9 @@ func TestSnapshotsRandomly(t *testing.T) {
 		th := s.newThread()
 		// expect is what the next agent has to find. Nobody knows after a turn
 		// whose runner was killed: that can have ended before or after the kill.
-		expect, known := "", true
+		expect, known, cancelled := "", true, false
 		for i := range 5 {
+			previous := h
 			name := string(rune('a' + i))
 			end, notPushed := pick(r, good, good, fails, stuck), false
 			if end == good && r.IntN(4) == 0 {
@@ -674,12 +699,27 @@ func TestSnapshotsRandomly(t *testing.T) {
 			t.Logf("turn %s, which is %s (push fails: %v), kill %q (it came: %v), move: %v: it is %s (%s), and the ref went from %q to %q",
 				name, end, notPushed, what, killed, move, over.Status, over.Error, before, ref)
 			b, ran := s.ran(tn)
+			if ran && known && cancelled && killed && b.h != previous {
+				// A timer can kill the previous cancellation's recovery before
+				// this turn starts. On another machine, only the committed ref
+				// or branch supplies its files, not the dead runner's pending ref.
+				// cloned records that source before setup, and started checks it
+				// against the ref at every new session's first agent.
+				s.mu.Lock()
+				source, recorded := s.clones[b.session]
+				s.mu.Unlock()
+				if !recorded {
+					t.Fatalf("no source recorded for the new session %s", b.session)
+				}
+				expect = source.files
+			}
 			if ran && known && b.files != expect {
 				t.Errorf("the turn %s found the files %s, want %s", name, b.files, expect)
 			}
 			if known = !killed; known {
 				expect = s.left(tn)
 			}
+			cancelled = over.Status == "cancelled"
 			switch {
 			case over.Status == "done":
 				s.wantRef(th, "")
