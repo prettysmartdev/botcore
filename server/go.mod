@@ -8,8 +8,8 @@ require (
 	github.com/charmbracelet/x/ansi v0.12.2
 	github.com/go-logr/logr v1.4.4
 	github.com/mattn/go-isatty v0.0.24
-	github.com/prettysmartdev/botcore/proto v0.0.0-20261227110032-0ed9586501ef
-	github.com/prettysmartdev/botcore/sdk v0.0.0-20261227110032-0ed9586501ef
+	github.com/prettysmartdev/botcore/proto v0.0.0-20261230024436-549494a4e9a7
+	github.com/prettysmartdev/botcore/sdk v0.0.0-20261230024436-549494a4e9a7
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
 	github.com/prometheus/otlptranslator v1.0.0
@@ -27,7 +27,6 @@ require (
 )
 
 require (
-	connectrpc.com/connect v1.21.1 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/bits-and-blooms/bitset v1.30.3 // indirect
 	github.com/cenkalti/backoff/v7 v7.1.3 // indirect
