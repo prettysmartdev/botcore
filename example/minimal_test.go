@@ -12,13 +12,13 @@ import (
 	"github.com/prettysmartdev/botcore/testkit"
 )
 
-// The runner in the README is the program that this test compiles and runs.
-func TestReadmeRunner(t *testing.T) {
-	readme := must(os.ReadFile("../README.md"))(t)
+// The runner in docs/runners.md is the program that this test compiles and runs.
+func TestDocsRunner(t *testing.T) {
+	page := must(os.ReadFile("../docs/runners.md"))(t)
 	source := must(os.ReadFile("cmd/minimal/main.go"))(t)
 	_, program, _ := strings.Cut(string(source), "\npackage main\n")
-	if !strings.Contains(string(readme), "```go\npackage main\n"+program+"```\n") {
-		t.Error("the README's Go runner is not example/cmd/minimal/main.go")
+	if !strings.Contains(string(page), "```go\npackage main\n"+program+"```\n") {
+		t.Error("the Go runner in docs/runners.md is not example/cmd/minimal/main.go")
 	}
 
 	e := newEnv(t, envOptions{})

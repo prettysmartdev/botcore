@@ -10,7 +10,7 @@ From nothing to a first reply from an agent of your own. You need Go 1.26.
 go install github.com/prettysmartdev/botcore/server/cmd/botcore@latest
 ```
 
-That puts `botcore` into `$(go env GOPATH)/bin`, which has to be on your `PATH`. The [README](../README.md#install) has other ways: a binary, a container and npm.
+That puts `botcore` into `$(go env GOPATH)/bin`, which has to be on your `PATH`. [Install and run botcore](install.md) has other ways: a binary, a container and npm.
 
 ## 2. Start a project
 
