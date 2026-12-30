@@ -5,13 +5,12 @@ import (
 	"net/http"
 	"testing"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
-	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
 	"github.com/prettysmartdev/botcore/sdk/bff"
 	"github.com/prettysmartdev/botcore/sdk/client"
 )
@@ -21,9 +20,10 @@ type traces struct {
 	got []string
 }
 
-func (b *traces) Cancel(_ context.Context, r *connect.Request[botcorev1.CancelRequest]) (*connect.Response[botcorev1.CancelResponse], error) {
-	b.got = append(b.got, r.Header().Get("Traceparent")+" "+r.Header().Get("Tracestate"))
-	return connect.NewResponse(&botcorev1.CancelResponse{}), nil
+func (b *traces) Cancel(ctx context.Context, _ *botcorev1.CancelRequest) (*botcorev1.CancelResponse, error) {
+	info, _ := connect.CallInfoForServerContext(ctx)
+	b.got = append(b.got, info.RequestHeader().Get("Traceparent")+" "+info.RequestHeader().Get("Tracestate"))
+	return &botcorev1.CancelResponse{}, nil
 }
 
 // Whoever has a login can send any header, so by default none begins a trace.
@@ -47,7 +47,7 @@ func TestTraceparentOfABrowser(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := &traces{}
-			_, service := botcorev1connect.NewClientServiceHandler(b)
+			service := serving(b)
 			h := newHandler(t, &botcore{}, func(cfg *bff.Config) {
 				cfg.Client, cfg.TrustTraceparent = client.New(client.Config{Handler: service}), c.trust
 			})
@@ -72,7 +72,7 @@ func (badSpan) SpanContext() trace.SpanContext { panic("bad provider") }
 func TestRequestInASpanThatPanics(t *testing.T) {
 	for _, trust := range []bool{false, true} {
 		b := &traces{}
-		_, service := botcorev1connect.NewClientServiceHandler(b)
+		service := serving(b)
 		h := newHandler(t, &botcore{}, func(cfg *bff.Config) {
 			cfg.Client, cfg.TrustTraceparent = client.New(client.Config{Handler: service}), trust
 		})

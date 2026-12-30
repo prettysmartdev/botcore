@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	charm.land/bubbletea/v2 v2.4.1
-	connectrpc.com/connect v1.21.1
+	connectrpc.com/connect/v2 v2.2.0
 	github.com/charmbracelet/x/ansi v0.12.2
 	github.com/go-logr/logr v1.4.4
 	github.com/mattn/go-isatty v0.0.24
@@ -27,6 +27,7 @@ require (
 )
 
 require (
+	connectrpc.com/connect v1.21.1 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/bits-and-blooms/bitset v1.30.3 // indirect
 	github.com/cenkalti/backoff/v7 v7.1.3 // indirect
@@ -38,6 +39,7 @@ require (
 	github.com/charmbracelet/x/windows v0.2.2 // indirect
 	github.com/clipperhouse/displaywidth v0.11.0 // indirect
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
+	github.com/coder/websocket v1.8.15 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/google/uuid v1.6.0 // indirect

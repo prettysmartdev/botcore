@@ -2,11 +2,12 @@ package rpc
 
 import (
 	"context"
+	"errors"
 	"math"
 	"strconv"
 	"strings"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
@@ -21,36 +22,34 @@ import (
 // none. What may be more has a rule in fields.
 type limiter struct{ config.Limits }
 
-func (l limiter) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
-	return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
-		if err := l.check(req.Any()); err != nil {
-			return nil, toConnect(err)
-		}
-		return next(ctx, req)
+func (l limiter) intercept(next connect.ServerFunc) connect.ServerFunc {
+	return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
+		return next(ctx, spec, limitedStream{stream, l, ctx, spec.StreamType == connect.StreamTypeUnary})
 	}
 }
 
-func (l limiter) WrapStreamingHandler(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
-	return func(ctx context.Context, conn connect.StreamingHandlerConn) error {
-		return next(ctx, limitedConn{conn, l})
-	}
-}
-
-func (l limiter) WrapStreamingClient(next connect.StreamingClientFunc) connect.StreamingClientFunc {
-	return next
-}
-
-type limitedConn struct {
-	connect.StreamingHandlerConn
+type limitedStream struct {
+	connect.ServerStream
 	limiter
+	ctx   context.Context
+	unary bool
 }
 
-func (c limitedConn) Receive(m any) error {
-	if err := c.StreamingHandlerConn.Receive(m); err != nil {
+func (s limitedStream) Receive(m any) error {
+	if err := s.ServerStream.Receive(m); err != nil {
 		return err
 	}
-	if err := c.check(m); err != nil {
+	if err := s.check(m); err != nil {
 		return toConnect(err)
+	}
+	// A call that nobody waits for any more does nothing. A stream sees to that
+	// itself.
+	if err := s.ctx.Err(); err != nil && s.unary {
+		code := connect.CodeCanceled
+		if errors.Is(err, context.DeadlineExceeded) {
+			code = connect.CodeDeadlineExceeded
+		}
+		return connect.NewError(code, err.Error())
 	}
 	return nil
 }

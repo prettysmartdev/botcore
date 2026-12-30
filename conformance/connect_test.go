@@ -2,11 +2,10 @@ package conformance
 
 import (
 	"encoding/binary"
-	"errors"
 	"net/http"
 	"testing"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 )
@@ -19,7 +18,7 @@ func TestConformanceRunnerRefusedAtConnect(t *testing.T) {
 	denied := coded(connect.CodePermissionDenied, botcorev1.ErrorCode_ERROR_CODE_DENIED)
 	busy := coded(connect.CodeResourceExhausted, botcorev1.ErrorCode_ERROR_CODE_BUSY)
 	away := coded(connect.CodeUnavailable, botcorev1.ErrorCode_ERROR_CODE_UNAVAILABLE)
-	nobody := connect.NewError(connect.CodeUnavailable, errors.New("a proxy that finds nobody"))
+	nobody := connect.NewError(connect.CodeUnavailable, "a proxy that finds nobody")
 	eachSDK(t, func(t *testing.T, s sdk) {
 		w := d.world(t)
 		if code := w.start(s, "denied", options{net: network{refusals: []error{denied}}}).exit(); code != 1 {

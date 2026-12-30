@@ -23,7 +23,7 @@ import (
 	"sync"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2/connecthttp"
 
 	"github.com/prettysmartdev/botcore/testkit"
 )
@@ -388,7 +388,7 @@ func (w *world) relay(token string, secure bool) *relay {
 	protocols.SetUnencryptedHTTP2(true)
 	srv := &http.Server{Protocols: protocols, ConnState: r.track, Handler: http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
 		if foreign(req.Header, token) {
-			_ = connect.NewErrorWriter().Write(rw, req, errStranger)
+			_ = connecthttp.NewErrorWriter().Write(rw, req, errStranger)
 			return
 		}
 		if got := req.Header.Get("Authorization"); got != "Bearer "+token {
@@ -399,7 +399,7 @@ func (w *world) relay(token string, secure bool) *relay {
 		}
 		w.d.telemetry.secret(req.Header.Get("Botcore-Grant"))
 		if err := r.takeFault(); err != nil {
-			_ = connect.NewErrorWriter().Write(rw, req, err)
+			_ = connecthttp.NewErrorWriter().Write(rw, req, err)
 			return
 		}
 		// Without this, Go's HTTP/1 server is done with the request's body when the

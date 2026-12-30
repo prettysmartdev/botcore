@@ -11,7 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
 	"github.com/prettysmartdev/botcore/server/internal/await"
@@ -21,32 +22,36 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/rpc"
 )
 
-func authorize(h http.Header) {
-	h.Set("Authorization", "Bearer "+testToken)
-	h.Set(rpc.VersionHeader, command.ProtocolVersion)
+// authorized returns a context for one call that carries the token.
+func authorized(ctx context.Context) context.Context {
+	ctx, info := connect.NewClientContext(ctx)
+	info.RequestHeader().Set("Authorization", "Bearer "+testToken)
+	info.RequestHeader().Set(rpc.VersionHeader, command.ProtocolVersion)
+	return ctx
+}
+
+func clientOf(hc connecthttp.HTTPClient, url string) botcorev1connect.ClientServiceClient {
+	return botcorev1connect.NewClientServiceClient(connect.NewClient(connecthttp.NewTransport(hc, url)))
 }
 
 // follow opens a subscription and waits until it is there.
-func follow(t *testing.T, client connect.HTTPClient, url string) *connect.ServerStreamForClient[botcorev1.SubscribeResponse] {
+func follow(t *testing.T, client connecthttp.HTTPClient, url string) botcorev1connect.ClientServiceSubscribeClientStream {
 	t.Helper()
-	req := connect.NewRequest(&botcorev1.SubscribeRequest{Selector: &botcorev1.Selector{
+	s, err := clientOf(client, url).Subscribe(authorized(t.Context()), &botcorev1.SubscribeRequest{Selector: &botcorev1.Selector{
 		Rule: &botcorev1.Selector_Under{Under: &botcorev1.ScopePath{Tiers: []string{"acme"}}}}})
-	authorize(req.Header())
-	s, err := botcorev1connect.NewClientServiceClient(client, url).Subscribe(t.Context(), req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !s.Receive() {
-		t.Fatalf("the stream doesn't begin: %v", s.Err())
+	if _, err := s.Receive(); err != nil {
+		t.Fatalf("the stream doesn't begin: %v", err)
 	}
 	return s
 }
 
-func createOn(t *testing.T, client connect.HTTPClient, url string) error {
+func createOn(t *testing.T, client connecthttp.HTTPClient, url string) error {
 	t.Helper()
-	req := connect.NewRequest(&botcorev1.CreateThreadRequest{Scope: []string{"acme"}, Agent: &botcorev1.CreateThreadRequest_Runtime{Runtime: "rt"}})
-	authorize(req.Header())
-	_, err := botcorev1connect.NewClientServiceClient(client, url).CreateThread(t.Context(), req)
+	_, err := clientOf(client, url).CreateThread(authorized(t.Context()),
+		&botcorev1.CreateThreadRequest{Scope: []string{"acme"}, Agent: &botcorev1.CreateThreadRequest_Runtime{Runtime: "rt"}})
 	return err
 }
 
@@ -108,16 +113,18 @@ func TestDrain(t *testing.T) {
 			if r.refusesCalls() || time.Since(began) > delay {
 				t.Error("the drain was over too soon for this test")
 			}
-			for n := 0; events.Receive(); n++ {
+			var ended error
+			for n := 0; ended == nil; n++ {
 				if n > 1000 {
 					t.Fatal("the stream doesn't end")
 				}
+				_, ended = events.Receive()
 			}
 			if took := time.Since(began); took < delay {
 				t.Errorf("the stream ended after %v, in the drain", took)
 			}
-			if connect.CodeOf(events.Err()) != connect.CodeUnavailable {
-				t.Errorf("the stream ended with %v", events.Err())
+			if connect.CodeOf(ended) != connect.CodeUnavailable {
+				t.Errorf("the stream ended with %v", ended)
 			}
 			if err := r.result(); err != nil {
 				t.Error(err)
@@ -262,10 +269,12 @@ func TestOutdatedInstance(t *testing.T) {
 		events := follow(t, http.DefaultClient, r.url)
 		defer events.Close()
 		r.db.Exec(t, `UPDATE botcore_schema SET version = version + 1000 WHERE version = (SELECT max(version) FROM botcore_schema)`)
-		for events.Receive() {
+		var ended error
+		for ended == nil {
+			_, ended = events.Receive()
 		}
-		if connect.CodeOf(events.Err()) != connect.CodeUnavailable {
-			t.Errorf("the stream ended with %v", events.Err())
+		if connect.CodeOf(ended) != connect.CodeUnavailable {
+			t.Errorf("the stream ended with %v", ended)
 		}
 		await.Get(t, "the bridge to be told", r.bridge.told)
 		await.Until(t, "it to say why", func() bool { status, text := says(); return status == 503 && text == isOutdated })

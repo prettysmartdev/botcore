@@ -7,7 +7,8 @@ import (
 	"net"
 	"net/http"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connectproto"
 
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/sdk/core"
@@ -56,24 +57,25 @@ func fromConnect(ctx context.Context, err error) error {
 	case connect.CodeUnavailable, connect.CodeDeadlineExceeded:
 		return &TransportError{Err: err}
 	}
-	if !connect.IsWireError(err) && isNetwork(err) {
+	if isNetwork(ce) {
 		// The connection broke while the answer was being read.
 		return &TransportError{Err: err}
 	}
 	return &core.Error{Code: core.CodeInternal, Message: ce.Message()}
 }
 
-// transport marks what fails below the messages: the request, and reading the answer.
+// marking is a client that marks what fails below the messages: the request, and
+// reading the answer.
 // Connect gives some of these failures the code of an error that a server returns. A
 // proxy that resets an HTTP/2 stream with INTERNAL_ERROR, as Envoy does at its time
 // limit, would look like an internal error of botcore then. What botcore returns is a
 // message, and never comes from here.
-type transport struct{ *http.Client }
+type marking struct{ *http.Client }
 
-func (t transport) Do(req *http.Request) (*http.Response, error) {
+func (t marking) Do(req *http.Request) (*http.Response, error) {
 	res, err := t.Client.Do(req)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeUnavailable, err)
+		return nil, connect.NewError(connect.CodeUnavailable, err.Error()).WithCause(err)
 	}
 	res.Body = answer{res.Body}
 	return res, nil
@@ -84,7 +86,7 @@ type answer struct{ io.ReadCloser }
 func (a answer) Read(p []byte) (int, error) {
 	n, err := a.ReadCloser.Read(p)
 	if err != nil && err != io.EOF {
-		err = connect.NewError(connect.CodeUnavailable, err)
+		err = connect.NewError(connect.CodeUnavailable, err.Error()).WithCause(err)
 	}
 	return n, err
 }
@@ -97,7 +99,7 @@ func isNetwork(err error) bool {
 
 func fromDetail(ce *connect.Error) *core.Error {
 	for _, d := range ce.Details() {
-		v, err := d.Value()
+		v, err := connectproto.UnmarshalErrorDetail(d)
 		if err != nil {
 			continue
 		}

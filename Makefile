@@ -15,7 +15,7 @@ BASE ?= origin/main
 BUF_VERSION                := v1.76.0
 PROTOC_GEN_GO_VERSION      := v1.36.12
 GOVULNCHECK_VERSION        := v1.11.0
-PROTOC_GEN_CONNECT_VERSION := v1.21.1
+PROTOC_GEN_CONNECT_VERSION := v2.2.0
 CONTROLLER_GEN_VERSION     := v0.23.0
 
 # The Kubernetes API that the tests of operator/ run against: etcd and
@@ -101,7 +101,7 @@ dev:
 tools:
 	GOTOOLCHAIN=auto go install github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION)
 	GOTOOLCHAIN=auto go install google.golang.org/protobuf/cmd/protoc-gen-go@$(PROTOC_GEN_GO_VERSION)
-	GOTOOLCHAIN=auto go install connectrpc.com/connect/cmd/protoc-gen-connect-go@$(PROTOC_GEN_CONNECT_VERSION)
+	GOTOOLCHAIN=auto go install connectrpc.com/connect/v2/cmd/protoc-gen-connect-go@$(PROTOC_GEN_CONNECT_VERSION)
 
 # What the npm package needs, code generator included. It is installed again when
 # the lock file changes.

@@ -9,8 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
-
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 )
 
@@ -78,25 +76,25 @@ func (th *thread) replay() (all []*botcorev1.SubscribeResponse) {
 func (th *thread) replayed() (all []*botcorev1.SubscribeResponse) {
 	t := th.w.t
 	t.Helper()
-	req := connect.NewRequest(&botcorev1.SubscribeRequest{
+	req := &botcorev1.SubscribeRequest{
 		Selector: &botcorev1.Selector{Rule: &botcorev1.Selector_ThreadId{ThreadId: th.id}},
 		Start:    botcorev1.SubscribeStart_SUBSCRIBE_START_BEGINNING,
-	})
-	req.Header().Set("Authorization", "Bearer "+th.w.d.token)
-	req.Header().Set(versionHeader, protocolVersion)
+	}
 	stream, err := th.w.api.Subscribe(th.w.ctx, req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer stream.Close()
-	for stream.Receive() {
-		all = append(all, stream.Msg())
-		if stream.Msg().GetCheckpoint().GetLive() {
+	for {
+		m, err := stream.Receive()
+		if err != nil {
+			t.Fatalf("the stream of %s ended: %v", th.name, err)
+		}
+		all = append(all, m)
+		if m.GetCheckpoint().GetLive() {
 			return all
 		}
 	}
-	t.Fatalf("the stream of %s ended: %v", th.name, stream.Err())
-	return nil
 }
 
 // seen is what a reader made of the events of one thread.

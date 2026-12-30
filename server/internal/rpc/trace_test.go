@@ -12,6 +12,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
+	"connectrpc.com/connect/v2"
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/command"
@@ -166,11 +167,11 @@ func (e *exported) check(callers ...string) {
 func (s *server) step(ctx context.Context, t *testing.T, a *botcorev1.Assignment, req *botcorev1.BeginStepRequest) *botcorev1.BeginStepResponse {
 	t.Helper()
 	req.Lease, req.TurnId = a.GetLease(), a.GetTurn().GetId()
-	res, err := s.runtime.BeginStep(ctx, traced(req, callersTrace, runnersSpan))
+	res, err := s.runtime.BeginStep(traced(ctx, callersTrace, runnersSpan), req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return res.Msg
+	return res
 }
 
 func effect(key string, e botcorev1.Effect) *botcorev1.BeginStepRequest {
@@ -229,7 +230,7 @@ func TestTraceOfATurn(t *testing.T) {
 	if a.step(ctx, t, at, ask).GetParked() == nil {
 		t.Fatal("the turn isn't parked")
 	}
-	if _, err := a.client.Answer(ctx, traced(&botcorev1.AnswerRequest{ThreadId: thread, TurnId: turn, Key: secret + "ask", Answer: quoted}, callersTrace, callersSpan)); err != nil {
+	if _, err := a.client.Answer(traced(ctx, callersTrace, callersSpan), &botcorev1.AnswerRequest{ThreadId: thread, TurnId: turn, Key: secret + "ask", Answer: quoted}); err != nil {
 		t.Fatal(err)
 	}
 	at = a.assigned(t, work, caps)
@@ -352,11 +353,11 @@ func TestTraceOfATurn(t *testing.T) {
 // submitWith is submitTraced with input that must stay secret.
 func (s *server) submitWith(ctx context.Context, t *testing.T, thread, trace string) string {
 	t.Helper()
-	res, err := s.client.Submit(ctx, traced(&botcorev1.SubmitRequest{ThreadId: thread, Input: said(secret), Key: secret}, trace, callersSpan))
+	res, err := s.client.Submit(traced(ctx, trace, callersSpan), &botcorev1.SubmitRequest{ThreadId: thread, Input: said(secret), Key: secret})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return res.Msg.GetTurnId()
+	return res.GetTurnId()
 }
 
 // A parent that can't park hears of its child in a turn of its own, which goes on in
@@ -417,11 +418,11 @@ func TestSpansOfRefusedCalls(t *testing.T) {
 	thread := s.newThread(t)
 	long := strings.Repeat(secret, 1000) + "\n"
 	for _, id := range []string{secret, long, "00000000-0000-0000-0000-000000000000"} {
-		if _, err := s.client.Submit(ctx, traced(&botcorev1.SubmitRequest{ThreadId: id, Input: said("x")}, callersTrace, callersSpan)); err == nil {
+		if _, err := s.client.Submit(traced(ctx, callersTrace, callersSpan), &botcorev1.SubmitRequest{ThreadId: id, Input: said("x")}); err == nil {
 			t.Errorf("a submit to the thread %.20q got through", id)
 		}
 	}
-	if _, err := s.client.ListThreads(ctx, traced(&botcorev1.ListThreadsRequest{Under: &botcorev1.ScopePath{Tiers: []string{long}}, Runtime: secret}, callersTrace, callersSpan)); err == nil {
+	if _, err := s.client.ListThreads(traced(ctx, callersTrace, callersSpan), &botcorev1.ListThreadsRequest{Under: &botcorev1.ScopePath{Tiers: []string{long}}, Runtime: secret}); err == nil {
 		t.Error("a list of no scope got through")
 	}
 	// The server's own sweep ends a span now and then, which is none of these.
@@ -452,9 +453,10 @@ func TestTraceThatIsNotSampled(t *testing.T) {
 	s := newServer(t, config.Config{}, e.options())
 	caps := &botcorev1.Capabilities{Replay: true}
 	work := s.work(t, "w", caps)
-	req := traced(&botcorev1.SubmitRequest{ThreadId: s.newThread(t), Input: said("x")}, callersTrace, callersSpan)
-	req.Header().Set("traceparent", "00-"+callersTrace+"-"+callersSpan+"-00")
-	if _, err := s.client.Submit(ctx, req); err != nil {
+	unsampled := traced(ctx, callersTrace, callersSpan)
+	info, _ := connect.CallInfoForClientContext(unsampled)
+	info.RequestHeader().Set("traceparent", "00-"+callersTrace+"-"+callersSpan+"-00")
+	if _, err := s.client.Submit(unsampled, &botcorev1.SubmitRequest{ThreadId: s.newThread(t), Input: said("x")}); err != nil {
 		t.Fatal(err)
 	}
 	a := s.assigned(t, work, caps)
