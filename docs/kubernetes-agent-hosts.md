@@ -375,6 +375,7 @@ Both start again in the same pod. What becomes of a turn that ran:
 | botcore gives the thread to another runner | 30 s |
 
 - **`BOTCORE_LEASE_TTL` has to be 18 seconds or more.** With less there is no room for this, and the runner opens no thread.
+- **Don't make it shorter than the default without a reason.** awman's lease is a third of it less 4 seconds, and awman writes each renewal to its disk. With 30 seconds the disk may be stuck for up to 4 seconds before a healthy turn loses its microVM, and with 20 for less than 2. On a slow disk, make it longer.
 - It needs an awman that lives. If awman is dead, so are its microVMs, which are its child processes.
 - What the agent has already sent to somebody else can't be taken back.
 - They don't help against a microVM that hangs under a runner that lives. See [A time limit on turns](#a-time-limit-on-turns).

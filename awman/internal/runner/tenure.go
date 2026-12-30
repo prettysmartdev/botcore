@@ -419,7 +419,7 @@ func (t *tenure) keep(api daemon.API, l daemon.Lease, times lease.Times, sent ti
 		}
 		// Whoever gives the lease up doesn't wait for awman's answer to this. Should
 		// awman read it after the release, it refuses it.
-		ctx, done := context.WithTimeout(t.renewing, times.Renew)
+		ctx, done := context.WithTimeout(t.renewing, times.Answer)
 		drop := func() bool { return true }
 		if owned != nil {
 			drop = context.AfterFunc(owned, done)
@@ -428,6 +428,10 @@ func (t *tenure) keep(api daemon.API, l daemon.Lease, times lease.Times, sent ti
 		_, err := api.Claim(ctx, t.session, l)
 		drop()
 		done()
+		if now := time.Now(); max(now.Sub(at), now.Round(0).Sub(at.Round(0))) <= times.Answer+slack {
+			// The time that awman took is none in which the runner stood still.
+			last = now
+		}
 		switch c := daemon.Code(err); {
 		case err == nil:
 			until = at.Add(l.TTL)

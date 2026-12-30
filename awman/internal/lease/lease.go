@@ -18,7 +18,8 @@ const (
 	// Stopping is how long awman may take to have a sandbox gone once its lease
 	// is over.
 	Stopping = 2 * time.Second
-	// Renew is how often the runner renews awman's lease.
+	// Renew is how often the runner renews awman's lease, or more often if that is
+	// not three times in the lease's length.
 	Renew = 2 * time.Second
 	// ShortestAwman is the shortest lease that awman gives, and Longest the
 	// longest.
@@ -40,6 +41,10 @@ type Times struct {
 	Rely time.Duration
 	// Awman is the length of awman's lease, and Renew how often it is renewed.
 	Awman, Renew time.Duration
+	// Answer is how long awman may take to answer a renewal. There is time for
+	// another one after it before the lease has run out: awman writes a renewal to its
+	// disk before it answers, and a disk that is busy for a moment ends no turn.
+	Answer time.Duration
 	// Expired is when awman's lease has run out at the latest: Rely and Awman.
 	Expired time.Duration
 	// Gone is when the sandbox is gone at the latest. It is before Botcore.
@@ -75,7 +80,7 @@ func (r Rule) For(botcore time.Duration) (Times, error) {
 	// ends earlier.
 	awman := min(botcore-rely-r.Margin, Longest)
 	t := Times{
-		Botcore: botcore, Rely: rely, Awman: awman, Renew: min(r.Renew, awman/2),
+		Botcore: botcore, Rely: rely, Awman: awman, Renew: min(r.Renew, awman/3), Answer: awman / 2,
 		Expired: rely + awman, Gone: rely + awman + r.Stopping,
 	}
 	return t, nil

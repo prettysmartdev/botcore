@@ -89,6 +89,9 @@ func TestJournal(t *testing.T) {
 			without(o, "retry:aw-runner/2")
 			o.Records = append(o.Records, acts("retry:aw-runner/2")...)
 		}, "the retry loop did not repeat the action aw-runner/2"},
+		{"a call was cut off and nothing was killed", func(_ *outcome, t *turnResult) { t.Victim = "" },
+			"the action aw-runner/2 of the turn aw-runner was cut off although nothing was killed"},
+		{"nothing was killed or cut off", func(_ *outcome, t *turnResult) { t.Victim, t.Returned = "", t.Acts }, ""},
 		{"the plain thread does not go on", func(o *outcome, _ *turnResult) { o.Turns = slices.Delete(o.Turns, 2, 3) },
 			"the thread did not go on: its last turn, runner, is failed"},
 	} {

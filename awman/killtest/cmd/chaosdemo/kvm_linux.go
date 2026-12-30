@@ -76,8 +76,9 @@ func (k *kvm) start(ctx context.Context) error {
 	if _, err := os.Stat(k.awman); err != nil {
 		return fmt.Errorf("there is no awman at %s: `make chaos-demo` fetches the release that botcore is built for", k.awman)
 	}
-	// The runner wants 18 seconds or more to stop a microVM within a lease.
-	k.lease = 20 * time.Second
+	// botcore's default. awman's lease has to fit into the end of it, and with less
+	// it is so short that a disk that is busy for a second or two ends a turn.
+	k.lease = 30 * time.Second
 	if err := k.begin(ctx, k.self); err != nil {
 		return err
 	}

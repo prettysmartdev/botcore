@@ -259,7 +259,8 @@ func TestHungRunnerLosesItsSandbox(t *testing.T) {
 			events, stored := len(s.events(tn.thread)), len(s.stored(tn.thread))
 			h.runner.signal(syscall.SIGCONT)
 			s.until("the first runner to notice", func() bool {
-				return h.runner.said("ran out before the runner renewed it")
+				// Both of its leases have run out, and either one can be the first that it sees.
+				return h.runner.said("ran out before the runner renewed it") || h.runner.said("the lease could not be renewed in time")
 			})
 			time.Sleep(lease / 2) // whatever it still does, it does now
 			s.wantRef(tn.thread, ref)

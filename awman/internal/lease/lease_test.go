@@ -14,7 +14,7 @@ func TestDefault(t *testing.T) {
 	}
 	want := Times{
 		Botcore: 30 * time.Second, Rely: 20 * time.Second, Awman: 6 * time.Second,
-		Renew: 2 * time.Second, Expired: 26 * time.Second, Gone: 28 * time.Second,
+		Renew: 2 * time.Second, Answer: 3 * time.Second, Expired: 26 * time.Second, Gone: 28 * time.Second,
 	}
 	if got != want {
 		t.Errorf("got %+v, want %+v", got, want)
@@ -35,7 +35,8 @@ func TestTooShort(t *testing.T) {
 
 // For every lease that is long enough, the times nest: the sandbox is gone
 // before botcore's lease ends, awman's lease is one that awman gives, and it
-// is renewed at least twice in its length.
+// is renewed at least three times in its length, with time for a second try after one
+// that got no answer.
 func TestNesting(t *testing.T) {
 	for d := Shortest; d <= 10*time.Minute; d += 137 * time.Millisecond {
 		got, err := For(d)
@@ -47,7 +48,7 @@ func TestNesting(t *testing.T) {
 			t.Fatalf("%s: relies for %s, longer than the SDK does", d, got.Rely)
 		case got.Awman < ShortestAwman:
 			t.Fatalf("%s: awman's lease is %s", d, got.Awman)
-		case got.Renew <= 0 || got.Renew > got.Awman/2:
+		case got.Renew <= 0 || got.Renew > got.Awman/3 || got.Renew+got.Answer >= got.Awman:
 			t.Fatalf("%s: renews every %s a lease of %s", d, got.Renew, got.Awman)
 		case got.Expired != got.Rely+got.Awman:
 			t.Fatalf("%s: expired at %s", d, got.Expired)

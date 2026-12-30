@@ -224,7 +224,7 @@ func (c *cluster) start(ctx context.Context) error {
 	repository, tag := splitImage(c.o.botcoreImage)
 	err = c.helmInstall(ctx, "botcore", "botcore", object{
 		"image": object{"repository": repository, "tag": tag}, "replicas": 1, "autoscaling": object{"enabled": false}, "operator": object{"enabled": false},
-		"settings": object{"BOTCORE_LEASE_TTL": "20s"}, "resources": object{"requests": object{"cpu": "100m"}},
+		"settings": object{"BOTCORE_LEASE_TTL": "30s"}, "resources": object{"requests": object{"cpu": "100m"}},
 	}, "-f", filepath.Join(c.o.charts, "botcore", "examples", "values-in-cluster.yaml"))
 	if err != nil {
 		return fmt.Errorf("botcore: %w", err)

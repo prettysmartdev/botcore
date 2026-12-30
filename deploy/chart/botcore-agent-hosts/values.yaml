@@ -128,8 +128,9 @@ runner:
       cpu: 100m
       memory: 64Mi
     limits:
-      # null is 256Mi, and 512Mi if a runtime has a journal: the runner then holds what the
-      # agents send to the journal, up to 256 MiB of it at once.
+      # null is 256Mi. If a runtime has a journal, it is 512Mi with two slots or fewer, and
+      # 128Mi more for each further one: the runner then holds what the agents send to the
+      # journal until it is stored.
       memory: null
   # More variables for the runner's container, as in a pod.
   env: []

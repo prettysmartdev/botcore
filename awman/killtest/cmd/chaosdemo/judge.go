@@ -160,6 +160,15 @@ func problems(o outcome) []string {
 			if t.Status != "done" {
 				out = append(out, fmt.Sprintf("the turn %s has the journal, so it has to be done, and it is %s: %s", t.Name, t.Status, t.Error))
 			}
+			// The turn goes on after any loss, so only a call that was cut off shows that
+			// it lost its sandbox. Nothing may do that when nothing was killed.
+			if t.Victim == "" && t.Status == "done" {
+				for _, act := range t.Acts {
+					if slices.Contains(t.Logged, act) && t.says(act) == saysUnknown {
+						out = append(out, fmt.Sprintf("the action %s of the turn %s was cut off although nothing was killed", act, t.Name))
+					}
+				}
+			}
 			if t.Victim != "" && len(t.Acts) > 1 && loop[t.Acts[1]] < 2 {
 				out = append(out, notRepeated(t))
 			}

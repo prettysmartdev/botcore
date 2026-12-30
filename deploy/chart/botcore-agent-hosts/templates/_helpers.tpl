@@ -310,16 +310,17 @@ node's own address is in one of them.
 {{- end -}}
 
 {{/*
-The resources of the runner's container. Without a limit of its own, its memory is 256Mi, and
-512Mi if a runtime has a journal: the journal keeps what the agents send it in memory until it
-is stored, up to 256 MiB in all, and a runner that is killed for it cuts off every turn of the pod.
+The resources of the runner's container. Without a limit of its own, its memory is 256Mi. If a
+runtime has a journal, it is 512Mi for two slots or fewer and 128Mi more for each further one: the
+journal keeps what the agents send it in memory until it is stored, which grows with their number,
+and a runner that is killed for it cuts off every turn of the pod.
 */}}
 {{- define "agentHosts.runnerResources" -}}
 {{- $r := deepCopy (.Values.runner.resources | default dict) -}}
 {{- $limits := get $r "limits" | default dict -}}
 {{- if not (get $limits "memory") -}}
 {{- $memory := "256Mi" -}}
-{{- range .Values.runtimes }}{{ if .journal }}{{ $memory = "512Mi" }}{{ end }}{{ end -}}
+{{- if include "agentHosts.journal" . }}{{ $memory = printf "%dMi" (add 256 (mul 128 (max 2 (int .Values.slots)))) }}{{ end -}}
 {{- $_ := set $limits "memory" $memory -}}
 {{- end -}}
 {{- $_ := set $r "limits" $limits -}}

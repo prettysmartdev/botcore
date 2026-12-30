@@ -228,6 +228,9 @@ func TestHostsRunnerMemory(t *testing.T) {
 	for _, c := range []struct{ file, set, want string }{
 		{"plain.yaml", "", "256Mi"},
 		{"in-cluster.yaml", "", "512Mi"},
+		{"in-cluster.yaml", "slots=2", "512Mi"},
+		{"in-cluster.yaml", "slots=4", "768Mi"},
+		{"in-cluster.yaml", "slots=8", "1280Mi"},
 		{"in-cluster.yaml", "runner.resources.limits.memory=300Mi", "300Mi"},
 		{"plain.yaml", "runner.resources.limits.memory=1Gi", "1Gi"},
 	} {
