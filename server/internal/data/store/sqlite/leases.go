@@ -340,7 +340,17 @@ func (s *Store) Renew(ctx context.Context, leases []model.Lease, ttl time.Durati
 	}
 	s.clock.leases(ttl)
 	err := s.inTx(ctx, func(t *txn) error {
+		// The writer transaction sees one state for an exact lease identity.
+		// A repeated entry still gets its answer in place, without repeating
+		// the same UPDATE. Keep epochs and owners distinct, and start fresh
+		// if inTx has to run the transaction again.
+		seen := map[model.Lease]int{}
 		for i, l := range leases {
+			if previous, ok := seen[l]; ok {
+				states[i] = states[previous]
+				continue
+			}
+			seen[l] = i
 			st := model.LeaseState{Thread: l.Thread}
 			var extended bool
 			err := t.Get(ctx, []any{&st.Waiting, &extended}, `UPDATE threads SET lease_until = CASE WHEN `+extendable+` THEN :now + $4 ELSE lease_until END

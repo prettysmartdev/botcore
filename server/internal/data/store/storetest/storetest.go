@@ -1133,7 +1133,11 @@ func testRenew(t *suite) {
 
 	stale := plain
 	stale.Epoch--
-	states, err := t.s.Renew(t.ctx, []model.Lease{plain, cancelled, lost, stale, offered, between}, long)
+	foreign := plain
+	foreign.Owner = "w2"
+	// Repeated identities retain their positions and states. A different
+	// epoch or owner of the same thread must never share the live answer.
+	states, err := t.s.Renew(t.ctx, []model.Lease{plain, cancelled, lost, stale, offered, between, plain, cancelled, stale, foreign, lost}, long)
 	t.ok(err)
 	t.equal(states, []model.LeaseState{
 		{Thread: plain.Thread, RunningTurn: plainTurn},
@@ -1142,6 +1146,11 @@ func testRenew(t *suite) {
 		{Thread: plain.Thread, Lost: true},
 		{Thread: queued, NotRenewed: true},
 		{Thread: between.Thread},
+		{Thread: plain.Thread, RunningTurn: plainTurn},
+		{Thread: cancelled.Thread, CancelledTurn: turn, RunningTurn: turn},
+		{Thread: plain.Thread, Lost: true},
+		{Thread: plain.Thread, Lost: true},
+		{Thread: lost.Thread, Lost: true},
 	})
 	t.equal(t.peek(between.Thread).LeaseExpired, false) // it had run out, and is live again
 	t.claim(queued, "w2", long)

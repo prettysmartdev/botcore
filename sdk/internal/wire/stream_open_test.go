@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
 	"github.com/prettysmartdev/botcore/sdk/core"
 	"github.com/prettysmartdev/botcore/sdk/internal/wire"
 	"github.com/prettysmartdev/botcore/sdk/internal/wire/wiretest"
@@ -44,8 +43,7 @@ func TestSubscribeAbandonsStalledOpening(t *testing.T) {
 	f := &feeds{script: []func(func(string, int64)) error{
 		func(send func(string, int64)) error { send("1.1", 1); return nil },
 	}}
-	_, h := botcorev1connect.NewClientServiceHandler(f)
-	srv := httptest.NewServer(h)
+	srv := httptest.NewServer(handler(f))
 	defer srv.Close()
 	c := wire.New(wire.Options{URL: srv.URL, HTTPClient: stalledClient(t)})
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)

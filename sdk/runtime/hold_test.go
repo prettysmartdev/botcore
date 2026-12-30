@@ -304,7 +304,9 @@ func TestCancelWhileAccepting(t *testing.T) {
 	close(answer)
 	wiretest.Wait(t, "the thread to be given up", func() bool { return len(s.Saves()) == 1 })
 	equal(t, "ends", s.Ends(), []wire.End{{Turn: "t1", Status: wire.TurnCancelled}})
-	equal(t, "calls", b.noted(), []string{"deleted other", "save th map[] release=true"}) // it wasn't even opened
+	// Saves records entry into the server before the SaveRefs hook has run.
+	// Wait for the hook too before inspecting its ordered calls.
+	b.await(t, "deleted other", "save th map[] release=true") // it wasn't even opened
 }
 
 // A thread that comes back to the runner while its last instance still closes

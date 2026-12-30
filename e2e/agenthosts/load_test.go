@@ -130,6 +130,13 @@ func TestSoak(t *testing.T) {
 					now, err := p.host(h.name())
 					return err == nil && !now.isReady(), err
 				})
+				// A Ready node can still have an eviction queued from its outage.
+				// Wait for that decision before reconnecting, as TestLostNode does,
+				// so the next fault cannot target a pod about to be replaced.
+				until(t, "the lost pod is told to go", 3*time.Minute, func() (bool, error) {
+					now, err := p.host(h.name())
+					return err == nil && now.str("metadata", "deletionTimestamp") != "", err
+				})
 				gone(t, h.node(), 2*time.Minute)
 				join(t, h.node())
 			}

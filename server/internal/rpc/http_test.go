@@ -97,13 +97,19 @@ func TestOnlyPOST(t *testing.T) {
 func TestNoLimitButOurs(t *testing.T) {
 	s := newServer(t, config.Config{}, command.AppOptions{})
 	lease := `{"threadId":"00000000-0000-0000-0000-000000000000","epoch":"1","runnerId":"r"}`
-	beat := `{"runnerId":"r","leases":[` + strings.Repeat(lease+",", 6<<20/len(lease)) + lease + `]}`
-	if status, answer := s.post(t, token, botcorev1connect.RuntimeServiceHeartbeatProcedure, "application/json", strings.NewReader(beat), int64(len(beat))); status != http.StatusOK {
+	repeats := 6 << 20 / len(lease)
+	beat := `{"runnerId":"r","leases":[` + strings.Repeat(lease+",", repeats) + lease + `]}`
+	status, answer := s.post(t, token, botcorev1connect.RuntimeServiceHeartbeatProcedure, "application/json", strings.NewReader(beat), int64(len(beat)))
+	if status != http.StatusOK {
 		t.Errorf("a call of %d bytes: %d %.200s", len(beat), status, answer)
+	}
+	var heartbeat struct{ Leases []json.RawMessage }
+	if err := json.Unmarshal([]byte(answer), &heartbeat); err != nil || len(heartbeat.Leases) != repeats+1 {
+		t.Errorf("heartbeat returned %d lease states, want %d: %v", len(heartbeat.Leases), repeats+1, err)
 	}
 	// Spaces count as bytes and nothing else, so this is refused for what it lacks.
 	hello := framed(0, `{"runnerId":"r","maxTurns":1`+strings.Repeat(" ", 6<<20)+`}`)
-	_, answer := s.post(t, token, botcorev1connect.RuntimeServiceWorkProcedure, "application/connect+json", strings.NewReader(hello), int64(len(hello)))
+	_, answer = s.post(t, token, botcorev1connect.RuntimeServiceWorkProcedure, "application/connect+json", strings.NewReader(hello), int64(len(hello)))
 	if end := lastOf(t, answer); !strings.Contains(end, `"invalid_argument"`) || strings.Contains(end, "larger") {
 		t.Errorf("a stream that begins with %d bytes: %.300s", len(hello), end)
 	}
