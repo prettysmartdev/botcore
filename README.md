@@ -1,4 +1,14 @@
-# botcore
+<p align="center">
+  <img src="docs/assets/brand/botcore-banner.svg" width="640" alt="botcore: durable persistent agent framework">
+</p>
+
+<p align="center">
+  <a href="https://github.com/prettysmartdev/botcore/actions/workflows/ci.yml"><img src="https://github.com/prettysmartdev/botcore/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/prettysmartdev/botcore/releases"><img src="https://img.shields.io/badge/release-v0-orange" alt="Release: v0"></a>
+  <img src="https://img.shields.io/badge/status-alpha-yellow" alt="Status: alpha">
+</p>
+
+# botcore - durable persistent agent framework
 
 This project provides a framework for building your own durable persistent agent system. **It handles all input and output for a multi-tenant fleet of agent harnesses while guaranteeing durability and scalability**. Specifically, botcore solves:
 
