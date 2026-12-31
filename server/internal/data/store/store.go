@@ -156,6 +156,8 @@ type Store interface {
 	Beat(ctx context.Context, id, address string, alive time.Duration) ([]Instance, error)
 	// Leave deletes the row of an instance that stops.
 	Leave(ctx context.Context, id string) error
+	// Instances are those that Beat would return, and it writes nothing.
+	Instances(ctx context.Context, alive time.Duration) ([]Instance, error)
 
 	// PageKey returns the 32 bytes that seal the page tokens of this installation. They
 	// never change. A database that has none gets them.

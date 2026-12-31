@@ -247,6 +247,11 @@ func (s *Store) Beat(ctx context.Context, id, address string, alive time.Duratio
 	}); err != nil {
 		return nil, dbErr(ctx, err)
 	}
+	return s.Instances(ctx, alive)
+}
+
+// Instances implements store.Store.
+func (s *Store) Instances(ctx context.Context, alive time.Duration) ([]store.Instance, error) {
 	var out []store.Instance
 	var i store.Instance
 	var seen int64

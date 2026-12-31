@@ -348,10 +348,11 @@ func TestDoctor(t *testing.T) {
 			t.Errorf("%s: exit %d, %s", what, got, out)
 		}
 	}
-	all := func(database, schema, clock, port, client, runner string) map[string]string {
-		return map[string]string{"database": database, "schema": schema, "clock": clock, "port": port, "client": client, "runner": runner}
-	}
 	const ok, failed, skipped = command.CheckOK, command.CheckFailed, command.CheckSkipped
+	all := func(database, schema, clock, port, client, runner string) map[string]string {
+		// The database of dev mode is SQLite, which has one instance and no bus between several.
+		return map[string]string{"database": database, "schema": schema, "clock": clock, "bus": skipped, "port": port, "client": client, "runner": runner}
+	}
 	free, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

@@ -5,9 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/engine/bus/natsbus"
+	"io"
 	"io/fs"
 	"net"
 	"net/url"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
@@ -116,7 +121,7 @@ func (d *doctor) database(ctx context.Context) {
 			fix = "correct " + config.DatabaseEnv + ", or run \"botcore migrate\", which makes the file"
 		}
 		d.add("database", CheckFailed, what+" isn't there", fix)
-		skip("schema", "clock")
+		skip("schema", "clock", "bus")
 		return
 	case errors.As(err, &version):
 		d.add("database", CheckOK, what+" can be reached", "")
@@ -129,6 +134,7 @@ func (d *doctor) database(ctx context.Context) {
 		}
 		d.add("schema", CheckFailed, version.Error(), fix)
 		d.add("clock", CheckSkipped, "it needs the schema", "")
+		d.add("bus", CheckSkipped, "it needs the schema", "")
 		return
 	case err != nil:
 		fix := "look whether the database runs and can be reached from here, and whether the URL, the user and the password are right"
@@ -136,15 +142,21 @@ func (d *doctor) database(ctx context.Context) {
 			fix = "correct " + config.DatabaseEnv
 		}
 		d.add("database", CheckFailed, err.Error(), fix)
-		skip("schema", "clock")
+		skip("schema", "clock", "bus")
 		return
 	}
 	defer func() { _ = db.Close() }() // it only looked
 	d.add("database", CheckOK, what+" can be reached", "")
 	d.add("schema", CheckOK, fmt.Sprintf("the schema is at version %d, as this botcore needs it", model.SchemaVersion), "")
 
+	d.clock(ctx, db.Store)
+	d.bus(ctx, db.Store)
+}
+
+// clock compares the clock of the database with that of this host.
+func (d *doctor) clock(ctx context.Context, st store.Store) {
 	began := time.Now()
-	now, err := db.Store.Now(ctx)
+	now, err := st.Now(ctx)
 	if err != nil {
 		d.add("clock", CheckFailed, err.Error(), "look whether the database is still there")
 		return
@@ -157,6 +169,81 @@ func (d *doctor) database(ctx context.Context) {
 		return
 	}
 	d.add("clock", CheckOK, "the database's clock and this host's agree", "")
+}
+
+// busWithin is how long an instance may take to answer at its bus.
+const busWithin = 3 * time.Second
+
+// bus looks which instances are alive on the database, and tries the address of
+// each one's bus. It joins nothing: it reads what a NATS server says first to
+// whoever connects.
+func (d *doctor) bus(ctx context.Context, st store.Store) {
+	if st.Notifier() == nil {
+		d.add("bus", CheckSkipped, "a SQLite database has one instance", "")
+		return
+	}
+	alive, err := st.Instances(ctx, natsbus.Alive)
+	if err != nil {
+		d.add("bus", CheckFailed, err.Error(), "look whether the database is still there")
+		return
+	}
+	if len(alive) == 0 {
+		d.add("bus", CheckOK, "no instance of botcore is alive on this database", "")
+		return
+	}
+	type answer struct {
+		address string
+		err     error
+	}
+	answers := make(chan answer, len(alive))
+	asked, without := 0, 0
+	for _, i := range alive {
+		if i.Address == "" {
+			without++
+			continue
+		}
+		asked++
+		go func() { answers <- answer{i.Address, natsThere(ctx, i.Address)} }()
+	}
+	var away []string
+	for range asked {
+		if a := <-answers; a.err != nil {
+			away = append(away, fmt.Sprintf("%s (%v)", a.address, a.err))
+		}
+	}
+	slices.Sort(away)
+	others := ""
+	if without > 0 {
+		others = fmt.Sprintf("; %d more have no address there, because their BOTCORE_BUS is not nats or they can't listen, and their log says which", without)
+	}
+	if len(away) > 0 {
+		d.add("bus", CheckFailed, fmt.Sprintf("%d of the %d instances that are alive and say where their bus is don't answer there from here: %s%s", len(away), asked, strings.Join(away, ", "), others),
+			"let the instances reach each other at that port, which BOTCORE_BUS_LISTEN sets and a firewall or a NetworkPolicy can close, and set BOTCORE_BUS_ADVERTISE if the address is not one that the others can use; "+
+				"run this where the instances run: from another network it can fail while they hear each other, and botcore_bus_instances_connected says what each one hears")
+		return
+	}
+	d.add("bus", CheckOK, fmt.Sprintf("the %d instances that are alive and say where their bus is answer there%s", asked, others), "")
+}
+
+// natsThere reports whether a NATS server answers at the address.
+func natsThere(ctx context.Context, address string) error {
+	ctx, cancel := context.WithTimeout(ctx, busWithin)
+	defer cancel()
+	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
+	if err != nil {
+		var op *net.OpError
+		if errors.As(err, &op) && op.Err != nil {
+			err = op.Err // without the address once more
+		}
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetReadDeadline(time.Now().Add(busWithin))
+	first := make([]byte, 5)
+	if _, err := io.ReadFull(conn, first); err != nil || string(first) != "INFO " {
+		return errors.New("something else than a botcore answers there")
+	}
+	return nil
 }
 
 // address looks at where botcore listens, and connects.

@@ -283,6 +283,11 @@ func (s *Store) Beat(ctx context.Context, id, address string, alive time.Duratio
 		id, address, (store.InstancesKept * alive).Microseconds()); err != nil {
 		return nil, dbErr(ctx, err)
 	}
+	return s.Instances(ctx, alive)
+}
+
+// Instances implements store.Store.
+func (s *Store) Instances(ctx context.Context, alive time.Duration) ([]store.Instance, error) {
 	rows, err := s.pool.Query(ctx, `SELECT id, address, seen_at FROM instances
 		WHERE seen_at >= clock_timestamp() - $1::bigint * interval '1 microsecond' ORDER BY id`, alive.Microseconds())
 	if err != nil {
