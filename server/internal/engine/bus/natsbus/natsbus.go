@@ -268,8 +268,12 @@ func (c *Carrier) serve(ctx context.Context, j bus.Join) error {
 		// closes every client whose name is not in a list.
 		Users:  []*server.User{{Username: j.Name, Password: j.Secret}},
 		NoSigs: true, NoSystemAccount: true,
-		MaxPayload:   1 << 20,
-		PingInterval: 5 * time.Second, MaxPingsOut: 2,
+		MaxPayload: 1 << 20,
+		// An instance that takes nothing, with its connection open, must not hold up
+		// what goes to the others: by default NATS makes the sender wait for it. What
+		// is for that instance is dropped meanwhile, as all is that can't go out now.
+		NoFastProducerStall: true,
+		PingInterval:        5 * time.Second, MaxPingsOut: 2,
 		Cluster: server.ClusterOpts{Name: j.Name, Host: host, Port: port, Username: j.Name, Password: j.Secret, NoAdvertise: true,
 			PingInterval: 5 * time.Second, MaxPingsOut: 2},
 	}

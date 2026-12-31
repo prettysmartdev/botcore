@@ -198,6 +198,9 @@ func (b *notify) send(ctx context.Context) {
 	}
 }
 
+// Close implements Bus. Nothing goes on after Run.
+func (b *notify) Close() {}
+
 func (b *notify) Flush(ctx context.Context) {
 	k := b.take()
 	if k == 0 {

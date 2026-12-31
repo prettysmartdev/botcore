@@ -497,6 +497,12 @@ func (f *Feed) takeTexts(r *reader, sent []*item, last time.Time) ([]model.Early
 	if len(r.dirty) == 0 {
 		return nil, 0
 	}
+	// A reader that is ahead of the feed may have the end of a turn already that
+	// the feed still keeps text of. It gets early text once the feed is where it
+	// is: by then the feed has let go of what is over.
+	if f.to.Before(r.after) {
+		return nil, textGap
+	}
 	if wait := textGap - time.Since(last); wait > 0 {
 		return nil, wait
 	}
