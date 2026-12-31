@@ -21,10 +21,10 @@ func TestNameIDs(t *testing.T) {
 	ids, again, others := model.NewNameIDs(key), model.NewNameIDs(key), model.NewNameIDs(other)
 	for range 2 { // the second time from memory
 		for _, tc := range []struct{ got, again, other, want string }{
-			{ids.Tenant("acme"), again.Tenant("acme"), others.Tenant("acme"), "t_lmqmuyzth33n"},
-			{ids.Runtime("acme"), again.Runtime("acme"), others.Runtime("acme"), "r_txkeqhiinajd"},
-			{ids.Runtime("écho/1"), again.Runtime("écho/1"), others.Runtime("écho/1"), "r_jrmsrm3ssmud"},
-			{ids.Runner("acme"), again.Runner("acme"), others.Runner("acme"), "rn_vlh4rd5kl5on"},
+			{ids.Tenant("acme"), again.Tenant("acme"), others.Tenant("acme"), "t_tt6hgqjwa2hg"},
+			{ids.Runtime("acme"), again.Runtime("acme"), others.Runtime("acme"), "r_rtbswt7mhszd"},
+			{ids.Runtime("écho/1"), again.Runtime("écho/1"), others.Runtime("écho/1"), "r_etylwxfoimdr"},
+			{ids.Runner("acme"), again.Runner("acme"), others.Runner("acme"), "rn_wx7vkolxcl3l"},
 		} {
 			if tc.got != tc.want || tc.again != tc.want {
 				t.Errorf("the identifiers are %s and %s; want %s", tc.got, tc.again, tc.want)

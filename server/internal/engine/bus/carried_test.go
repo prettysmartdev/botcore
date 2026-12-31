@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/prettysmartdev/botcore/server/internal/data/instkey"
 )
 
 // listener is a carrier that only notes what it is asked to listen to.
@@ -57,7 +59,7 @@ func (l *listener) listens() map[Label]int {
 	return out
 }
 
-func carriedOver(t *testing.T, c Carrier, key func(context.Context) ([]byte, error)) *carried {
+func carriedOver(t *testing.T, c Carrier, key func(context.Context) (instkey.Bus, error)) *carried {
 	t.Helper()
 	b, err := NewCarried(Carried{Carrier: c, Key: key, Wake: func(Kind, []string, bool) {}, Text: func(Text) {},
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
@@ -74,13 +76,13 @@ func TestWantWhileStarting(t *testing.T) {
 	for range 300 {
 		l := newListener()
 		has := make(chan struct{})
-		b := carriedOver(t, l, func(ctx context.Context) ([]byte, error) {
+		b := carriedOver(t, l, func(ctx context.Context) (instkey.Bus, error) {
 			select {
 			case <-has:
 			case <-ctx.Done():
-				return nil, ctx.Err()
+				return instkey.Bus{}, ctx.Err()
 			}
-			return make([]byte, 32), nil
+			return testBus, nil
 		})
 		ctx, cancel := context.WithCancel(t.Context())
 		ran := make(chan struct{})
@@ -141,7 +143,7 @@ func TestWantWhileStarting(t *testing.T) {
 func TestCarrierOutlivesRun(t *testing.T) {
 	l := newListener()
 	var heard atomic.Int32
-	b, err := NewCarried(Carried{Carrier: l, Key: func(context.Context) ([]byte, error) { return make([]byte, 32), nil },
+	b, err := NewCarried(Carried{Carrier: l, Key: func(context.Context) (instkey.Bus, error) { return testBus, nil },
 		Wake: func(_ Kind, _ []string, here bool) {
 			if !here {
 				heard.Add(1)
@@ -151,8 +153,8 @@ func TestCarrierOutlivesRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Another instance with the same key makes the message.
-	other := carriedOver(t, newListener(), func(context.Context) ([]byte, error) { return nil, nil })
-	keys, err := NewKeys(make([]byte, 32))
+	other := carriedOver(t, newListener(), func(context.Context) (instkey.Bus, error) { return instkey.Bus{}, nil })
+	keys, err := NewKeys(testBus)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,12 +212,12 @@ func TestCarrierOutlivesRun(t *testing.T) {
 // and readers don't wait for it: they get the text from the log.
 func TestWantWithoutTheKey(t *testing.T) {
 	failed := make(chan struct{}, 1)
-	b := carriedOver(t, newListener(), func(context.Context) ([]byte, error) {
+	b := carriedOver(t, newListener(), func(context.Context) (instkey.Bus, error) {
 		select {
 		case failed <- struct{}{}:
 		default:
 		}
-		return nil, context.DeadlineExceeded
+		return instkey.Bus{}, context.DeadlineExceeded
 	})
 	need := Need{Tenants: []string{"acme"}, Roots: []Root{{ID: "root", Tenant: "other"}}}
 	_, early := b.Want(need) // before anybody knows
@@ -235,3 +237,6 @@ func TestWantWithoutTheKey(t *testing.T) {
 		}
 	}
 }
+
+// testBus are the keys of the bus of an installation of the tests.
+var testBus = instkey.New().Bus()

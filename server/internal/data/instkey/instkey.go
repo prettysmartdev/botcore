@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 )
 
@@ -157,6 +158,13 @@ func Parse(text string) (Key, error) {
 	return Key{k: [Size]byte(key), ok: true}, nil
 }
 
+// keyLike finds a key of any version in a text, also one that is not whole.
+var keyLike = regexp.MustCompile(Prefix + `[0-9]+_`)
+
+// IsText reports whether a text has a key in it, right or wrong, and so must not be
+// repeated in a message: somebody can set the key where the name of its file belongs.
+func IsText(text string) bool { return keyLike.MatchString(text) }
+
 // FromSettings reads the key that the settings name: the text itself, or a file that
 // holds it. Both at once is an error, and so is neither.
 func FromSettings(text, file string) (Key, error) {
@@ -164,6 +172,9 @@ func FromSettings(text, file string) (Key, error) {
 	case text != "" && file != "":
 		return Key{}, errors.New(Env + " and " + EnvFile + " are both set: set one of them")
 	case file != "":
+		if IsText(file) { // the error of the system would repeat it
+			return Key{}, fmt.Errorf("%s: this is an installation key and not the name of a file: a key goes into %s", EnvFile, Env)
+		}
 		b, err := os.ReadFile(file)
 		if err != nil {
 			return Key{}, fmt.Errorf("%s: read the file of the installation key: %w", EnvFile, err)

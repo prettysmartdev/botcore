@@ -105,6 +105,7 @@ func TestRunnerTokenOverTheWire(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.InstallationKey = dbtest.Key
 	cfg.DatabaseURL = db.URL
 	cfg.SweepInterval = 50 * time.Millisecond
 	log := slog.New(slog.DiscardHandler)
@@ -199,6 +200,7 @@ func TestWrongTokensOverTheWire(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.InstallationKey = dbtest.Key
 	db := dbtest.Open(t)
 	cfg.DatabaseURL, cfg.Token = db.URL, token
 	var out bytes.Buffer
@@ -253,6 +255,7 @@ func TestPanicIsAnInternalError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.InstallationKey = dbtest.Key
 	cfg.Token = token
 	var out bytes.Buffer
 	app, err := command.NewApp(db.Store, cfg, command.AppOptions{Logger: slog.New(slog.NewTextHandler(&out, nil))})

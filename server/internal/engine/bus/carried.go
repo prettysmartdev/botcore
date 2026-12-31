@@ -243,7 +243,7 @@ func (b *carried) readKey(ctx context.Context) *Keys {
 			}
 			b.mu.Unlock()
 			b.metrics.BusFellBack(ctx)
-			b.log.Warn("bus: this instance can't read the key of the installation, so it can't hear others; until it can, it looks at the database instead", "err", err)
+			b.log.Warn("bus: this instance can't make the keys of the bus, so it can't hear others; until it can, it looks at the database instead", "err", err)
 		}
 		pace.Sleep(ctx, keyRetry.After(attempt))
 	}

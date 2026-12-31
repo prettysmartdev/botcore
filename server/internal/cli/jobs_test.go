@@ -334,7 +334,7 @@ func (served) Run(context.Context) error { return nil }
 // the instance once, and leaves everything else to it.
 func TestServeWait(t *testing.T) {
 	db := dbtest.Postgres(t)
-	env := map[string]string{} // besides the database's
+	env := map[string]string{"BOTCORE_INSTALLATION_KEY": dbtest.Key.Reveal()} // besides the database's
 	serve := func(ctx context.Context, url string, args ...string) (exit int, opened []time.Duration, stderr string) {
 		var errs bytes.Buffer
 		began := time.Now()

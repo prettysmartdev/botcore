@@ -155,6 +155,9 @@ func Run(ctx context.Context, e Env) int {
 	if err == nil && len(rest) > 0 {
 		err = fmt.Errorf("unexpected argument %q", rest[0])
 	}
+	if err == nil && c.Name == "serve" {
+		err = cfg.NeedKey("botcore serve") // before it waits for the database
+	}
 	if err != nil {
 		return misused(e, c.Name, err)
 	}

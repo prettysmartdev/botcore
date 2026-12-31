@@ -349,9 +349,9 @@ func TestDoctor(t *testing.T) {
 		}
 	}
 	const ok, failed, skipped = command.CheckOK, command.CheckFailed, command.CheckSkipped
-	all := func(database, schema, clock, port, client, runner string) map[string]string {
+	all := func(database, schema, clock, key, port, client, runner string) map[string]string {
 		// The database of dev mode is SQLite, which has one instance and no bus between several.
-		return map[string]string{"database": database, "schema": schema, "clock": clock, "bus": skipped, "port": port, "client": client, "runner": runner}
+		return map[string]string{"database": database, "schema": schema, "clock": clock, "key": key, "bus": skipped, "port": port, "client": client, "runner": runner}
 	}
 	free, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -360,23 +360,23 @@ func TestDoctor(t *testing.T) {
 	nobody := free.Addr().String()
 	_ = free.Close()
 
-	check("before the first start", map[string]string{"BOTCORE_LISTEN": nobody}, 1, all(failed, skipped, skipped, ok, skipped, skipped))
+	check("before the first start", map[string]string{"BOTCORE_LISTEN": nobody}, 1, all(failed, skipped, skipped, failed, ok, skipped, skipped))
 	p, at := dev(t, dir)
-	check("while it runs", nil, 0, all(ok, ok, ok, ok, ok, ok))
-	check("a wrong token", map[string]string{"BOTCORE_TOKEN": "wrong-wrong-wrong"}, 1, all(ok, ok, ok, ok, failed, failed))
-	check("no token", map[string]string{"BOTCORE_URL": at.URL}, 1, all(ok, ok, ok, ok, failed, skipped))
-	db := map[string]string{"BOTCORE_DATABASE_URL": "sqlite:" + filepath.Join(dir, "dev.db")}
+	check("while it runs", nil, 0, all(ok, ok, ok, ok, ok, ok, ok))
+	check("a wrong token", map[string]string{"BOTCORE_TOKEN": "wrong-wrong-wrong"}, 1, all(ok, ok, ok, ok, ok, failed, failed))
+	check("no token", map[string]string{"BOTCORE_URL": at.URL}, 1, all(ok, ok, ok, ok, ok, failed, skipped))
+	db := map[string]string{"BOTCORE_DATABASE_URL": "sqlite:" + filepath.Join(dir, "dev.db"), "BOTCORE_INSTALLATION_KEY_FILE": filepath.Join(dir, "dev.key")}
 	// Also in a shell that has the variables of dev.env.
 	db["BOTCORE_URL"], db["BOTCORE_TOKEN"] = at.URL, at.Token
-	check("with the variables", db, 0, all(ok, ok, ok, ok, ok, ok))
+	check("with the variables", db, 0, all(ok, ok, ok, ok, ok, ok, ok))
 	for kind, args := range map[string][]string{"service": {"--scope=a", "--verbs=read"}, "runner": {"--runtime=a", "--tenant=a"}} {
 		exit, token, log := run(t, db, append([]string{"token", "create", kind}, args...)...)
 		if exit != 0 {
 			t.Fatal(log)
 		}
-		want := all(ok, ok, ok, ok, ok, skipped)
+		want := all(ok, ok, ok, ok, ok, ok, skipped)
 		if kind == "runner" {
-			want = all(ok, ok, ok, ok, skipped, ok)
+			want = all(ok, ok, ok, ok, ok, skipped, ok)
 		}
 		check("a token for a "+kind, map[string]string{"BOTCORE_TOKEN": strings.TrimSpace(token)}, 0, want, "--url", at.URL)
 	}
@@ -384,8 +384,8 @@ func TestDoctor(t *testing.T) {
 		t.Errorf("a bad URL: exit %d, %q", exit, log)
 	}
 	p.end(t)
-	check("after it", nil, 0, all(ok, ok, ok, ok, skipped, skipped))
-	check("a URL where nobody is", nil, 1, all(ok, ok, ok, failed, skipped, skipped), "--url", "http://"+nobody)
+	check("after it", nil, 0, all(ok, ok, ok, ok, ok, skipped, skipped))
+	check("a URL where nobody is", nil, 1, all(ok, ok, ok, ok, failed, skipped, skipped), "--url", "http://"+nobody)
 
 	page := &http.Server{Handler: http.NotFoundHandler()}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -394,7 +394,7 @@ func TestDoctor(t *testing.T) {
 	}
 	go func() { _ = page.Serve(ln) }()
 	defer page.Close()
-	check("another program", map[string]string{"BOTCORE_LISTEN": ln.Addr().String()}, 1, all(failed, skipped, skipped, failed, skipped, skipped), "--dir", t.TempDir())
+	check("another program", map[string]string{"BOTCORE_LISTEN": ln.Addr().String()}, 1, all(failed, skipped, skipped, failed, failed, skipped, skipped), "--dir", t.TempDir())
 }
 
 func TestVersion(t *testing.T) {

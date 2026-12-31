@@ -64,6 +64,7 @@ func TestOneLineForALostDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.InstallationKey = dbtest.Key
 	app, err := NewApp(st, cfg, AppOptions{Logger: out.log()})
 	if err != nil {
 		t.Fatal(err)

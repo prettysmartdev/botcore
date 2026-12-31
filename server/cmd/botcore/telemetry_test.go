@@ -28,6 +28,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/command"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
+	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 )
 
 func TestWhatIsExported(t *testing.T) {
@@ -238,7 +239,7 @@ func TestCollectorThatHangsAtAStart(t *testing.T) {
 	for what, collector := range map[string]string{"hangs": "http://" + hangs.Addr().String(), "refuses": refuses.URL} {
 		// The port is taken, by this test.
 		cmd := exec.Command(os.Args[0], "serve", "--listen", hangs.Addr().String())
-		cmd.Env = append(os.Environ(), "BOTCORE_TEST_AS_BINARY=1", "BOTCORE_DATABASE_URL="+db, "OTEL_EXPORTER_OTLP_ENDPOINT="+collector)
+		cmd.Env = append(os.Environ(), "BOTCORE_TEST_AS_BINARY=1", "BOTCORE_DATABASE_URL="+db, "BOTCORE_INSTALLATION_KEY="+dbtest.Key.Reveal(), "OTEL_EXPORTER_OTLP_ENDPOINT="+collector)
 		migrate := exec.Command(os.Args[0], "migrate")
 		migrate.Env = cmd.Env
 		if out, err := migrate.CombinedOutput(); err != nil {
@@ -275,6 +276,7 @@ func migrated(t *testing.T) config.Config {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.InstallationKey = dbtest.Key
 	if err := command.Migrate(t.Context(), cfg, io.Discard); err != nil {
 		t.Fatal(err)
 	}

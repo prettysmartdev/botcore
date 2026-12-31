@@ -55,6 +55,7 @@ func TestBridgeStartsAgainWhateverTheSweep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.InstallationKey = dbtest.Key
 	calls := make(brittle)
 	app, err := NewApp(dbtest.Open(t).Store, cfg, AppOptions{Logger: slog.New(slog.DiscardHandler),
 		Bridges: []BridgeOptions{{Bridge: calls, Receive: []string{"in"}}}})
@@ -97,6 +98,7 @@ func TestCheckBridges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.InstallationKey = dbtest.Key
 	build := func(all ...BridgeOptions) error {
 		_, err := NewApp(st, cfg, AppOptions{Bridges: all})
 		return err

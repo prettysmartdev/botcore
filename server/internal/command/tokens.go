@@ -141,7 +141,8 @@ func (t *Tokens) Add(ctx context.Context, id Identity, n NewToken, tokenID, hash
 // RuntimeIDs returns the identifiers that the metrics and the traces have for runtimes
 // with these names, in the same order. A runtime needs no thread for that. They are made
 // with the installation key: without one there are none, and with another one than the
-// database's it fails.
+// database's it fails with an error that is ErrWrongKey. It stores nothing, so a command
+// asks before it changes anything.
 func (t *Tokens) RuntimeIDs(ctx context.Context, id Identity, names []string) ([]string, *Error) {
 	if e := id.admin("asking for the identifiers of any runtime"); e != nil {
 		return nil, e
@@ -151,7 +152,7 @@ func (t *Tokens) RuntimeIDs(ctx context.Context, id Identity, names []string) ([
 	}
 	if err := t.install.compare(ctx, t.st); err != nil {
 		if errors.Is(err, ErrWrongKey) {
-			return nil, &Error{Code: CodeInvalid, Message: err.Error()}
+			return nil, &Error{Code: CodeInvalid, Message: err.Error(), wrongKey: true}
 		}
 		return nil, errorFrom(ctx, t.log, "read the identifiers of runtimes", err)
 	}

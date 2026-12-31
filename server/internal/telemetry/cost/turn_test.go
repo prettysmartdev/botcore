@@ -80,6 +80,7 @@ func newHotRig(t testing.TB, at string, metrics, traces, sampled bool) *hotRig {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.InstallationKey = dbtest.Key
 	o := command.AppOptions{Logger: slog.New(slog.DiscardHandler), MetricsInterval: time.Hour}
 	r := &hotRig{TB: t, in: make(mail, 100)}
 	if metrics {

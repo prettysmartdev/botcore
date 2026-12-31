@@ -7,6 +7,8 @@
 package installation
 
 import (
+	"fmt"
+
 	"github.com/prettysmartdev/botcore/server/internal/data/instkey"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
@@ -35,6 +37,10 @@ func (k Key) String() string { return k.k.String() }
 
 // GoString is the same placeholder.
 func (k Key) GoString() string { return k.k.String() }
+
+// Format prints the placeholder for every verb: without it, one for numbers would print
+// the bytes.
+func (k Key) Format(f fmt.State, verb rune) { k.k.Format(f, verb) }
 
 // Reveal is the text of the key, for the program that made it to store.
 func (k Key) Reveal() string { return k.k.Reveal() }

@@ -28,8 +28,8 @@ const nextTransaction = "\n-- next transaction\n"
 // transaction. Any other gets each version in its own, or in several if the
 // migration says so, and the version is written down with the last. So a migration
 // that fails leaves the version that was reached, which is whole, and the next call
-// goes on from there. After them, the key for page tokens is made if it isn't
-// there, then known_names is made right, and then an index that is no longer used
+// goes on from there. After them the table of the installation is made if it isn't
+// there, without a key, then known_names is made right, and then an index that is no longer used
 // goes, each in another transaction. Several instances may call it at once: one
 // migrates and the others wait and find nothing to do. A database that is newer than
 // Version, or has a layout from before the first migration, is a model.SchemaError and

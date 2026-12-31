@@ -389,7 +389,7 @@ func resolve(args []string, getenv func(string) string) (Config, []string, error
 			continue
 		}
 		if err := s.set(&c, v); err != nil {
-			if s.Secret {
+			if s.Secret || instkey.IsText(v) {
 				return c, nil, fmt.Errorf("%s: %v", from, err)
 			}
 			return c, nil, fmt.Errorf("%s: %q: %v", from, v, err)

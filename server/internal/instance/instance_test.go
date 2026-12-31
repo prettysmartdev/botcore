@@ -116,6 +116,7 @@ func newRigWith(t *testing.T, listen bool, o command.AppOptions, prepare func(*r
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.InstallationKey = dbtest.Key
 	o.Logger = r.out.log()
 	o.Bridges = []command.BridgeOptions{{Bridge: r.bridge, Receive: []string{"in"}}}
 	if r.in, err = Open(t.Context(), cfg, Options{App: o, Listen: listen}); err != nil {
@@ -566,6 +567,7 @@ func TestOpenFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.InstallationKey = dbtest.Key
 	if _, err := Open(t.Context(), cfg, Options{Listen: true}); err == nil || !strings.Contains(err.Error(), ln.Addr().String()) {
 		t.Errorf("on an address that is taken: %v; want an error that names it", err)
 	}

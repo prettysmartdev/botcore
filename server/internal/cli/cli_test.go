@@ -16,6 +16,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/cli"
 	"github.com/prettysmartdev/botcore/server/internal/command"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
+	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 )
 
 func run(t *testing.T, args ...string) (exit int, stdout, stderr string) {
@@ -36,12 +37,15 @@ func open(ctx context.Context, cfg config.Config, log *slog.Logger) (cli.Instanc
 	return nil, errors.New("these tests have no whole instance")
 }
 
-// with is run with a database that has botcore's tables.
+// with is run with a database that has botcore's tables, and with the key of its
+// installation.
 func with(t *testing.T, url string, args ...string) (exit int, stdout, stderr string) {
 	t.Helper()
 	var out, errs bytes.Buffer
-	getenv := func(k string) string { return map[string]string{"BOTCORE_DATABASE_URL": url}[k] }
-	exit = cli.Run(t.Context(), cli.Env{Args: args, Getenv: getenv, Stdout: &out, Stderr: &errs})
+	getenv := func(k string) string {
+		return map[string]string{"BOTCORE_DATABASE_URL": url, "BOTCORE_INSTALLATION_KEY": dbtest.Key.Reveal()}[k]
+	}
+	exit = cli.Run(t.Context(), cli.Env{Args: args, Getenv: getenv, Stdout: &out, Stderr: &errs, Open: open})
 	return exit, out.String(), errs.String()
 }
 
@@ -162,8 +166,13 @@ func TestHelpOfACommand(t *testing.T) {
 					t.Errorf("%q lists %q: %v", args, other.Name, !inside)
 				}
 			}
+			// What the command does can have the name of a setting in it, so only the list counts.
+			_, listed, _ := strings.Cut(out, "\nEnvironment:\n")
+			if c.Flags {
+				_, listed, _ = strings.Cut(out, "\nSettings (")
+			}
 			for _, s := range command.Settings() {
-				if want := c.Flags || s.Env == "BOTCORE_DATABASE_URL" && !c.NoDatabase; strings.Contains(out, " "+s.Env+" ") != want {
+				if want := c.Flags || s.Env == "BOTCORE_DATABASE_URL" && !c.NoDatabase; strings.Contains(listed, " "+s.Env+" ") != want {
 					t.Errorf("%q shows %s: %v", args, s.Env, !want)
 				}
 				if s.Flag == "wait" && strings.HasPrefix(c.Name, "token") {
@@ -241,7 +250,7 @@ func TestUsageErrors(t *testing.T) {
 
 func TestNoDatabase(t *testing.T) {
 	for _, name := range []string{"migrate", "serve", "generation raise", "token list", "token create admin", "tenants", "runtimes"} {
-		exit, out, errs := run(t, strings.Fields(name)...)
+		exit, out, errs := with(t, "", strings.Fields(name)...)
 		if exit != 1 || out != "" || !strings.Contains(errs, "BOTCORE_DATABASE_URL") {
 			t.Errorf("%s: exit %d, stdout %q, stderr %q; want 1 and BOTCORE_DATABASE_URL named", name, exit, out, errs)
 		}
@@ -263,6 +272,7 @@ func TestNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.InstallationKey = dbtest.Key
 	app, err := command.OpenApp(t.Context(), cfg, command.AppOptions{Logger: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)

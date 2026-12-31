@@ -55,6 +55,7 @@ func newMetricsRig(t *testing.T, db *dbtest.DB, change func(*config.Config, *App
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.InstallationKey = dbtest.Key
 	reader := sdkmetric.NewManualReader()
 	log := slog.New(slog.DiscardHandler)
 	o := AppOptions{Logger: log, MeterProvider: sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)), MetricsInterval: 10 * time.Millisecond}

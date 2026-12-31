@@ -2,11 +2,12 @@ package instkey
 
 import (
 	"bytes"
-	"crypto/x509"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -107,6 +108,7 @@ func TestFromSettings(t *testing.T) {
 		{"a file that isn't there", "", filepath.Join(dir, "none"), "read the file"},
 		{"a file that is cut off", "", cut, "not whole"},
 		{"a password", "hunter2hunter2hunter2", "", "not an installation key"},
+		{"the key in the place of the file", "", fixedText, "not the name of a file"},
 	} {
 		_, err := FromSettings(c.text, c.file)
 		if err == nil || !strings.Contains(err.Error(), c.want) {
@@ -183,37 +185,102 @@ func TestAuthority(t *testing.T) {
 	if !bytes.Equal(a.Raw, b.Raw) {
 		t.Error("the certificate of the authority is not the same each time")
 	}
-	_, other, _ := New().authority()
-	now := time.Now()
-	// Two instances whose clocks are 12 hours apart, in both directions.
-	for _, apart := range []time.Duration{0, 12 * time.Hour, -12 * time.Hour} {
-		cfg, err := k.BusTLS(now.Add(apart))
-		if err != nil {
-			t.Fatal(err)
-		}
-		leaf, err := x509.ParseCertificate(cfg.Certificates[0].Certificate[0])
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, use := range []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth} {
-			pool := x509.NewCertPool()
-			pool.AddCert(a)
-			if _, err := leaf.Verify(x509.VerifyOptions{Roots: pool, CurrentTime: now, DNSName: BusServerName, KeyUsages: []x509.ExtKeyUsage{use}}); err != nil {
-				t.Errorf("clocks %v apart: %v", apart, err)
-			}
-			pool = x509.NewCertPool()
-			pool.AddCert(other)
-			if _, err := leaf.Verify(x509.VerifyOptions{Roots: pool, CurrentTime: now, DNSName: BusServerName, KeyUsages: []x509.ExtKeyUsage{use}}); err == nil {
-				t.Error("the authority of another installation accepts the certificate")
-			}
-		}
-		if cfg.MinVersion != 0x0304 || cfg.ClientAuth.String() != "RequireAndVerifyClientCert" {
-			t.Errorf("TLS config: %x %v", cfg.MinVersion, cfg.ClientAuth)
-		}
-	}
-	one, _ := k.BusTLS(now)
-	two, _ := k.BusTLS(now)
+	one, _ := k.BusTLS(nil)
+	two, _ := k.BusTLS(nil)
 	if bytes.Equal(one.Certificates[0].Certificate[0], two.Certificates[0].Certificate[0]) {
 		t.Error("two starts have the same certificate")
+	}
+	if one.MinVersion != tls.VersionTLS13 || one.ClientAuth < tls.RequireAnyClientCert || one.VerifyConnection == nil {
+		t.Errorf("the configuration lets more in than it should: %x %v", one.MinVersion, one.ClientAuth)
+	}
+}
+
+// handshake connects two configurations over a pipe, the first as the side that dials.
+func handshake(t *testing.T, dials, accepts *tls.Config) (dialErr, acceptErr error) {
+	t.Helper()
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	_ = a.SetDeadline(time.Now().Add(5 * time.Second))
+	_ = b.SetDeadline(time.Now().Add(5 * time.Second))
+	done := make(chan error, 1)
+	go func() {
+		srv := tls.Server(b, accepts)
+		err := srv.Handshake()
+		if err == nil {
+			_, err = srv.Write([]byte("x")) // a client learns of a refused certificate with the first read
+		}
+		done <- err
+	}()
+	client := tls.Client(a, dials)
+	dialErr = client.Handshake()
+	if dialErr == nil {
+		_, dialErr = client.Read(make([]byte, 1))
+	}
+	_ = a.Close()
+	return dialErr, <-done
+}
+
+// Instances of one installation take each other, in both directions, whatever name the
+// one that dials asks for, and nobody else: not without a certificate, not with one of
+// another installation or of an authority that the system trusts, and not over TLS 1.2.
+func TestBusTLS(t *testing.T) {
+	k, other := fixed(), New()
+	mine := func() *tls.Config {
+		c, err := k.BusTLS(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	theirs, _ := other.BusTLS(nil)
+	for _, name := range []string{"", "10.0.0.7", "bus.example", BusServerName} {
+		dials := mine()
+		dials.ServerName = name
+		if d, a := handshake(t, dials, mine()); d != nil || a != nil {
+			t.Errorf("two instances don't connect when %q is asked for: %v, %v", name, d, a)
+		}
+	}
+	bare := mine()
+	bare.Certificates = nil
+	old := mine()
+	old.MinVersion, old.MaxVersion = tls.VersionTLS12, tls.VersionTLS12
+	plain := &tls.Config{InsecureSkipVerify: true}
+	for name, c := range map[string]struct{ dials, accepts *tls.Config }{
+		"another installation dials":   {theirs, mine()},
+		"another installation accepts": {mine(), theirs},
+		"no certificate":               {bare, mine()},
+		"TLS 1.2 dials":                {old, mine()},
+		"TLS 1.2 accepts":              {mine(), old},
+		"any TLS client":               {plain, mine()},
+	} {
+		if d, a := handshake(t, c.dials, c.accepts); d == nil && a == nil {
+			t.Errorf("%s: the connection was made", name)
+		}
+	}
+}
+
+// Two instances whose clocks are 12 hours apart connect, whichever is ahead, because a
+// certificate is valid from a day before the clock of the instance that made it.
+func TestBusTLSWithOtherClocks(t *testing.T) {
+	k := fixed()
+	at := func(off time.Duration) *tls.Config {
+		c, err := k.BusTLS(func() time.Time { return time.Now().Add(off) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	for _, off := range []time.Duration{12 * time.Hour, -12 * time.Hour, 23 * time.Hour} {
+		if d, a := handshake(t, at(0), at(off)); d != nil || a != nil {
+			t.Errorf("an instance whose clock is %v off is not taken, or doesn't take: %v, %v", off, d, a)
+		}
+		if d, a := handshake(t, at(off), at(0)); d != nil || a != nil {
+			t.Errorf("an instance whose clock is %v off doesn't connect: %v, %v", off, d, a)
+		}
+	}
+	// Two days are more than anything keeps apart.
+	if d, a := handshake(t, at(0), at(-49*time.Hour)); d == nil && a == nil {
+		t.Error("a clock that is two days behind is taken")
 	}
 }
