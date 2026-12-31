@@ -3248,7 +3248,7 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 8,
+        "w": 6,
         "x": 0,
         "y": 99
       },
@@ -3312,7 +3312,7 @@
     {
       "id": 45,
       "type": "timeseries",
-      "title": "Instances that hear the others",
+      "title": "Instances: listening, heard and alive",
       "description": "1 if the instance does, and 0 if it polls. Always 0 with BOTCORE_BUS=poll.",
       "datasource": {
         "type": "prometheus",
@@ -3320,8 +3320,8 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 8,
-        "x": 8,
+        "w": 6,
+        "x": 6,
         "y": 99
       },
       "targets": [
@@ -3333,7 +3333,29 @@
           },
           "editorMode": "code",
           "expr": "min by (instance) (botcore_bus_listening{job=~\"$job\"})",
-          "legendFormat": "{{instance}}",
+          "legendFormat": "{{instance}} listens",
+          "range": true
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "min by (instance) (botcore_bus_instances_connected{job=~\"$job\"})",
+          "legendFormat": "{{instance}} hears",
+          "range": true
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "max by (instance) (botcore_bus_instances_alive{job=~\"$job\"})",
+          "legendFormat": "{{instance}} sees alive",
           "range": true
         }
       ],
@@ -3373,7 +3395,7 @@
     {
       "id": 46,
       "type": "timeseries",
-      "title": "Fallbacks and reconnects",
+      "title": "Fallbacks, reconnects and dropped messages",
       "description": "How often an instance began to poll, and how often it heard the others again.",
       "datasource": {
         "type": "prometheus",
@@ -3381,8 +3403,8 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 8,
-        "x": 16,
+        "w": 6,
+        "x": 12,
         "y": 99
       },
       "targets": [
@@ -3407,11 +3429,94 @@
           "expr": "sum(increase(botcore_bus_reconnects_total{job=~\"$job\"}[$__rate_interval]))",
           "legendFormat": "Reconnects",
           "range": true
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (reason) (increase(botcore_bus_dropped_total{job=~\"$job\"}[$__rate_interval]))",
+          "legendFormat": "Dropped: {{reason}}",
+          "range": true
         }
       ],
       "fieldConfig": {
         "defaults": {
           "unit": "short",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 64,
+      "type": "timeseries",
+      "title": "Bytes between instances",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 18,
+        "y": 99
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum(rate(botcore_bus_sent_bytes_total{job=~\"$job\"}[$__rate_interval]))",
+          "legendFormat": "Sent",
+          "range": true
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum(rate(botcore_bus_received_bytes_total{job=~\"$job\"}[$__rate_interval]))",
+          "legendFormat": "Received",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps",
           "color": {
             "mode": "palette-classic"
           },

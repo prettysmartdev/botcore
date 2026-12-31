@@ -46,8 +46,8 @@ database:
   # The Postgres schema for botcore's tables, which has to exist. Empty is what the role
   # and the URL say, usually "public". It is for several installations in one database.
   schema: ""
-  # Connections that each pod's pool for calls may have. With it, live readers and the
-  # bus, a pod has 15 at most.
+  # Connections that each pod's pool for calls may have. With it and live
+  # readers, a pod has 13 at most, and 15 with the bus "postgres".
   poolSize: 8
   # How many live readers that are behind may read at once in a pod, with a connection
   # each. null is half of poolSize.
@@ -58,9 +58,10 @@ database:
   # 3 by default), backups, monitoring and people.
   reservedConnections: 5
 
-# How the pods tell each other of news: "postgres" (LISTEN and NOTIFY) or "poll" (they
-# look every BOTCORE_POLL_INTERVAL). Empty is postgres, or poll behind a pooler whose
-# mode is "transaction", where postgres can't work.
+# How the pods tell each other of news: "nats" (they connect to each other at port 6222),
+# "postgres" (LISTEN and NOTIFY) or "poll" (they look every BOTCORE_POLL_INTERVAL). Empty is
+# nats. Only that brings live text from another pod at once, and with the others it comes
+# about a second later. postgres can't work behind a pooler whose mode is "transaction".
 bus: ""
 
 # PgBouncer between botcore and Postgres. It lets many pods share few connections.

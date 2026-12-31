@@ -163,6 +163,7 @@
       "type": "string",
       "enum": [
         "",
+        "nats",
         "postgres",
         "poll"
       ]
@@ -522,6 +523,8 @@
             "not": {
               "enum": [
                 "BOTCORE_BUS",
+                "BOTCORE_BUS_ADVERTISE",
+                "BOTCORE_BUS_LISTEN",
                 "BOTCORE_CATCH_UPS",
                 "BOTCORE_DATABASE_URL",
                 "BOTCORE_DB_POOL_SIZE",
@@ -533,7 +536,8 @@
                 "BOTCORE_TLS_CERT",
                 "BOTCORE_TLS_KEY",
                 "PGOPTIONS",
-                "PGSSLROOTCERT"
+                "PGSSLROOTCERT",
+                "POD_IP"
               ]
             }
           },

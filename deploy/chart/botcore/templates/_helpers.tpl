@@ -43,13 +43,7 @@ helm.sh/chart: {{ printf "%s-%s" $root.Chart.Name $root.Chart.Version | replace 
 {{- end -}}
 
 {{- define "botcore.bus" -}}
-{{- if .Values.bus -}}
-{{- .Values.bus -}}
-{{- else if and .Values.pooler.enabled (eq .Values.pooler.mode "transaction") -}}
-poll
-{{- else -}}
-postgres
-{{- end -}}
+{{- default "nats" .Values.bus -}}
 {{- end -}}
 
 {{- define "botcore.serviceAccountName" -}}
@@ -93,7 +87,7 @@ postgres
 
 {{/*
 The connections that one pod has at most: its pool, those of live readers and one more
-for them, and two for the bus. aspec/devops/operations.md says the same.
+for them, and two for the bus "postgres". aspec/devops/operations.md says the same.
 */}}
 {{- define "botcore.connectionsPerPod" -}}
 {{- $pool := int .Values.database.poolSize -}}

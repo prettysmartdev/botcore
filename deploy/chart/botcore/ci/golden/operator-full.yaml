@@ -42,6 +42,16 @@ spec:
               app.kubernetes.io/name: botcore
               app.kubernetes.io/instance: botcore
               app.kubernetes.io/component: pooler
+    # The other instances.
+    - ports:
+        - port: 6222
+          protocol: TCP
+      to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: botcore
+              app.kubernetes.io/instance: botcore
+              app.kubernetes.io/component: server
     # The collector of telemetry.endpoint.
     - ports:
         - port: 4318
@@ -800,7 +810,7 @@ spec:
     reservedConnections: 5
   migration:
     activeDeadlineSeconds: 1800
-  bus: poll
+  bus: nats
   autoscaling:
     minReplicas: 2
     maxReplicas: 4

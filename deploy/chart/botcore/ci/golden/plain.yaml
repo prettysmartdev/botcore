@@ -31,6 +31,15 @@ spec:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: monitoring
+    - ports:
+        - port: bus
+          protocol: TCP
+      from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: botcore
+              app.kubernetes.io/instance: botcore
+              app.kubernetes.io/component: server
 
 ---
 # Source: botcore/templates/networkpolicy.yaml
@@ -67,6 +76,16 @@ spec:
     - ports:
         - port: 5432
           protocol: TCP
+    # The other instances.
+    - ports:
+        - port: 6222
+          protocol: TCP
+      to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: botcore
+              app.kubernetes.io/instance: botcore
+              app.kubernetes.io/component: server
 
 ---
 # Source: botcore/templates/networkpolicy.yaml
@@ -245,7 +264,15 @@ spec:
             - name: BOTCORE_DB_POOL_SIZE
               value: "8"
             - name: BOTCORE_BUS
-              value: postgres
+              value: nats
+            - name: BOTCORE_BUS_LISTEN
+              value: ":6222"
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: BOTCORE_BUS_ADVERTISE
+              value: $(POD_IP):6222
             - name: BOTCORE_LISTEN
               value: ":8080"
             - name: BOTCORE_OPS_LISTEN
@@ -262,6 +289,9 @@ spec:
               protocol: TCP
             - name: ops
               containerPort: 9090
+              protocol: TCP
+            - name: bus
+              containerPort: 6222
               protocol: TCP
           # botcore opens its ports once it has reached the database. It waits 30 seconds for
           # that. After them the process ends with an error and is started again.

@@ -269,7 +269,7 @@ func TestPortOfTheDatabase(t *testing.T) {
 		{[]string{"--set", "pooler.port=6543,networkPolicy.databasePorts={6543}"}, []int{6543}},
 	} {
 		got := ports(c.args...)
-		for name, want := range map[string][]int{"botcore-pooler": c.want, "botcore-migrate": c.want, "botcore-egress": append(slices.Clone(c.want), 6432)} {
+		for name, want := range map[string][]int{"botcore-pooler": c.want, "botcore-migrate": c.want, "botcore-egress": append(slices.Clone(c.want), 6432, 6222)} {
 			if !slices.Equal(got[name], want) {
 				t.Errorf("with %v, %s lets pods get to %v and not to %v", c.args, name, got[name], want)
 			}
@@ -301,6 +301,8 @@ func TestRefused(t *testing.T) {
 		{"an unknown setting", "settings.BOTCORE_WORKER=3", "BOTCORE_WORKER"},
 		{"a setting that another value has", "settings.BOTCORE_LISTEN=:1", "BOTCORE_LISTEN"},
 		{"a variable that another value has", "extraEnv[0].name=BOTCORE_DATABASE_URL,extraEnv[0].value=x", "extraEnv"},
+		{"the address on the bus", "extraEnv[0].name=BOTCORE_BUS_ADVERTISE,extraEnv[0].value=x", "extraEnv"},
+		{"the address of the pod", "extraEnv[0].name=POD_IP,extraEnv[0].value=x", "extraEnv"},
 		{"a variable that telemetry has", "telemetry.endpoint=http://c:4318,extraEnv[0].name=OTEL_EXPORTER_OTLP_ENDPOINT,extraEnv[0].value=x", "extraEnv has OTEL_EXPORTER_OTLP_ENDPOINT"},
 		{"the headers of telemetry", "telemetry.endpoint=http://c:4318,telemetry.headersSecret.name=a,telemetry.headersSecret.key=b,extraEnv[0].name=OTEL_EXPORTER_OTLP_HEADERS,extraEnv[0].value=x", "extraEnv has OTEL_EXPORTER_OTLP_HEADERS"},
 		{"a variable of another value of telemetry", "telemetry.endpoint=http://c:4318,telemetry.traces=false,extraEnv[0].name=OTEL_TRACES_EXPORTER,extraEnv[0].value=x", "extraEnv has OTEL_TRACES_EXPORTER"},
@@ -308,9 +310,10 @@ func TestRefused(t *testing.T) {
 		{"a variable twice", "extraEnv[0].name=A,extraEnv[0].value=x,extraEnv[1].name=A,extraEnv[1].value=y", "extraEnv has A,"},
 		{"a label that finds the pods", "podLabels.app\\.kubernetes\\.io/name=x", "podLabels has app.kubernetes.io/name"},
 		{"half a digest", "image.digest=sha256:12", "digest"},
-		// 9 at most, 1 more, 1 that stops: 11 pods with 8+4+1+2. And 2+5.
+		// 9 at most, 1 more, 1 that stops: 11 pods with 8+4+1. And 2+5.
 		{"too many pods", "autoscaling.maxReplicas=9", "but database.maxConnections is 100"},
-		{"too many pods, without autoscaling", "autoscaling.enabled=false,replicas=5", "are 105. With 2 for migrations and the command line, and 5 that are reserved (database.reservedConnections), that is 112"},
+		{"too many pods, without autoscaling", "autoscaling.enabled=false,replicas=6", "are 104. With 2 for migrations and the command line, and 5 that are reserved (database.reservedConnections), that is 111"},
+		{"too many pods with notifications, which take two connections each", "bus=postgres,autoscaling.enabled=false,replicas=5", "are 105. With 2 for migrations and the command line, and 5 that are reserved (database.reservedConnections), that is 112"},
 		{"a pool that is too large", "database.poolSize=20", "database.poolSize is 20"},
 		{"more at least than at most", "autoscaling.minReplicas=5", "autoscaling.minReplicas (5) is greater"},
 		{"nothing to scale by", "autoscaling.targetCPU=null", "nothing to scale by"},
@@ -348,6 +351,8 @@ func TestNotRefused(t *testing.T) {
 		"extraEnv[0].name=OTEL_EXPORTER_OTLP_ENDPOINT,extraEnv[0].value=x",
 		"telemetry.endpoint=http://c:4318,extraEnv[0].name=OTEL_EXPORTER_OTLP_HEADERS,extraEnv[0].value=x",
 		"podLabels.app=x",
+		"autoscaling.enabled=false,replicas=5",
+		"pooler.enabled=true,pooler.host=db,bus=nats",
 		"operator.watchNamespaces={team-a,botcore}",
 		"operator.watchNamespaces={*}",
 		"operator.watchNamespaces={team-a},operator.install=false",
@@ -399,7 +404,7 @@ func TestCopies(t *testing.T) {
 }
 
 // ownSettings are those that the chart sets from other values.
-var ownSettings = []string{"BOTCORE_BUS", "BOTCORE_CATCH_UPS", "BOTCORE_DATABASE_URL", "BOTCORE_DB_POOL_SIZE", "BOTCORE_DRAIN_DELAY",
+var ownSettings = []string{"BOTCORE_BUS", "BOTCORE_BUS_ADVERTISE", "BOTCORE_BUS_LISTEN", "BOTCORE_CATCH_UPS", "BOTCORE_DATABASE_URL", "BOTCORE_DB_POOL_SIZE", "BOTCORE_DRAIN_DELAY",
 	"BOTCORE_LISTEN", "BOTCORE_METRICS_TENANT_LABELS", "BOTCORE_OPS_LISTEN", "BOTCORE_STOP_TIMEOUT", "BOTCORE_TLS_CERT", "BOTCORE_TLS_KEY",
 	"BOTCORE_WAIT",  // --wait in the pod's command
 	"BOTCORE_TOKEN"} // a secret, so it belongs in extraEnv
