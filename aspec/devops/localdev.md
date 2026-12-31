@@ -15,7 +15,7 @@ Developer Loop:
 - `make build` builds everything. It runs `npm ci` in `ts/` when the lock file has changed.
 - `botcore dev` is for an app's own project, see [`cli.md`](../uxui/cli.md). `make botcore` builds it as `bin/botcore`. Each project has a usual port between 8080 and 8179, from the path of its directory, so several can run at once. Read the URL from what it prints or from `.botcore/dev.env`. In a terminal it shows a view of the threads, `--no-tui` prints the log. A program that starts it can add `--stop-with-stdin`, so that it never outlives that program. In this repository, `make dev` runs botcore on SQLite with the memory bus and an example runner, in one process. It needs no containers. It keeps its data in `botcore.db`. If it refuses that file because its layout is from before the first release, stop it, delete `botcore.db`, `botcore.db-wal` and `botcore.db-shm`, and start again. It takes orders for the example agent from the terminal, and runners and clients on `127.0.0.1:8080` with the token `dev-token-for-this-machine`.
 
-- What `botcore init` writes is in `server/internal/command/starter/`. The files end in `.tmpl`, so that Go doesn't build them there. `example/starter_test.go` and `ts/src/e2e/starter.test.ts` compile and run them with the SDKs of your copy.
+- What `botcore new` writes is in `server/internal/command/starter/`. The files end in `.tmpl`, so that Go doesn't build them there. `example/starter_test.go` and `ts/src/e2e/starter.test.ts` compile and run them with the SDKs of your copy.
 
 - The view in the terminal is `server/internal/tui`, on [Bubble Tea](https://github.com/charmbracelet/bubbletea). Its tests run the model without a terminal, on an embedded botcore with a runner, and draw every part at many sizes. `BOTCORE_URL=http://127.0.0.1:8080 BOTCORE_TOKEN=dev-token-for-this-machine bin/botcore tui` shows the botcore of `make dev`.
 
@@ -53,7 +53,7 @@ Both SDKs have a helper that gives a test a real botcore on a temporary SQLite f
 
 ## What a developer outside gets:
 
-- `make test-localrun` goes from an empty directory to a first reply, with what this copy builds in place of a release: `botcore dev` with the starter of `botcore init` in Go, the same with `npx` in a new npm project, and a database of an earlier version that `botcore dev` migrates. It needs Go, Node and the network. `node tools/localrun/localrun.mjs go` runs one part.
+- `make test-localrun` goes from an empty directory to a first reply, with what this copy builds in place of a release: `botcore dev` with the starter of `botcore new` in Go, the same with `npx` in a new npm project, and a database of an earlier version that `botcore dev` migrates. It needs Go, Node and the network. `node tools/localrun/localrun.mjs go` runs one part.
 - `make test-release` tests the launcher of `@botcore/cli` and the scripts of a release.
 - `make dist` makes the archives of a release, `make npm-packages` the npm packages, and `make image` the container image, which `make test-image` tries. `VERSION=v0.0.0-try.1` gives them a version. `make image-archive` builds the image for both processors as a release does, after `make image-builder`, and `make image-load`, which needs skopeo, loads the one for this machine out of it.
 - `make agent-host-image` makes the image of the agent hosts, for linux/amd64 only, and `make test-agent-host-image` looks whether it has what the chart needs, without a microVM. `make verify-awman` checks the awman in it as a release does. It needs `gh`, logged in to GitHub.

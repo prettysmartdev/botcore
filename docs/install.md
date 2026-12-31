@@ -11,7 +11,7 @@
 
 The SDKs are `go get github.com/prettysmartdev/botcore/sdk` and `npm install @botcore/sdk`.
 
-From an empty directory to a first reply: the quickstarts for [Go](quickstart-go.md) and for [TypeScript](quickstart-typescript.md). In short, `botcore init` writes a small agent and a client, and `botcore dev` runs botcore for a project, without a database or any set-up.
+From an empty directory to a first reply: the quickstarts for [Go](quickstart-go.md) and for [TypeScript](quickstart-typescript.md). In short, `botcore new` writes a small agent and a client, and `botcore dev` runs botcore for a project, without a database or any set-up.
 
 [Setup](../aspec/uxui/setup.md) has the container, and how to run it for more than development.
 
@@ -21,7 +21,7 @@ In a directory of your own, with the `bin/botcore` that `make botcore` builds:
 
 ```sh
 botcore dev                  # a botcore for this project, with a view of its threads; its data is in .botcore/
-botcore init --lang go       # or ts: writes a runner and a client, and says how to start them
+botcore new --lang go        # or ts: writes a runner and a client, and says how to start them
 botcore doctor               # if something doesn't work
 ```
 

@@ -16,11 +16,11 @@ That puts `botcore` into `$(go env GOPATH)/bin`, which has to be on your `PATH`.
 
 ```sh
 mkdir my-agent && cd my-agent
-botcore init --lang go
+botcore new --lang go
 go mod tidy
 ```
 
-`botcore init` writes a small starter into the directory `starter/`: a runner, which has the agent, and a client, which talks to it. In a project that has a `go.mod` already, it leaves the rest as it is.
+`botcore new` writes a small starter into the directory `starter/`: a runner, which has the agent, and a client, which talks to it. In a project that has a `go.mod` already, it leaves the rest as it is.
 
 ## 3. Run it
 
@@ -90,7 +90,7 @@ Each turn is one trace of OpenTelemetry, from the submit to the last step. [Trac
 
 ## Before the first release
 
-In a clone of this repository, `make botcore` builds `bin/botcore`. Put that directory on your `PATH`. After `botcore init`, have the project use the modules of the clone, and go on with `go mod tidy`:
+In a clone of this repository, `make botcore` builds `bin/botcore`. Put that directory on your `PATH`. After `botcore new`, have the project use the modules of the clone, and go on with `go mod tidy`:
 
 ```sh
 go mod edit -replace github.com/prettysmartdev/botcore/proto=/path/to/botcore/proto \

@@ -11,12 +11,12 @@ mkdir my-agent && cd my-agent
 npm init -y
 npm install @botcore/sdk
 npm install --save-dev @botcore/cli
-npx botcore init --lang ts
+npx botcore new --lang ts
 ```
 
 [`@botcore/cli`](../npm/cli/README.md) has the `botcore` binary for your machine. It fetches it from the release and checks it against the checksum in the package. The npm package that is called just `botcore` is not ours.
 
-`botcore init` writes a small starter into the directory `starter/`: a runner, which has the agent, and a client, which talks to it. It also adds scripts to `package.json`.
+`botcore new` writes a small starter into the directory `starter/`: a runner, which has the agent, and a client, which talks to it. It also adds scripts to `package.json`.
 
 ## 2. Run it
 

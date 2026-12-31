@@ -46,7 +46,7 @@ In a container:
 On a developer's machine:
 - Run `botcore dev` in the project. It needs no configuration. In a terminal it shows the threads, the runners and the log.
 - `botcore tui` shows the same for a botcore that runs elsewhere, such as one in a container or on a server: set `BOTCORE_URL` and `BOTCORE_TOKEN`.
-- Run `botcore init` for a runner and a client to start with, and start them as it says.
+- Run `botcore new` for a runner and a client to start with, and start them as it says.
 - If something doesn't work, run `botcore doctor`.
 - [`cli.md`](cli.md) has the details of all three.
 

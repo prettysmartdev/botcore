@@ -2,7 +2,7 @@
 // Linux, macOS and Windows. The binary and the packages are built from this copy and take the place
 // of a release's.
 //
-//   go       botcore dev and the starter of botcore init, in a Go project
+//   go       botcore dev and the starter of botcore new, in a Go project
 //   npm      the same in a new npm project, with npx and the packed packages, and the test helper
 //   upgrade  botcore dev on the database that an earlier version left: testdata/schema-100.db.gz
 //            has a thread for the runtime "echo", with one turn that is done and one that waits.
@@ -144,7 +144,7 @@ function goStarter(binary) {
   if (starter) return starter;
   const project = join(work, "go-app");
   mkdirSync(project);
-  run(project, binary, ["init", "--lang", "go"]);
+  run(project, binary, ["new", "--lang", "go"]);
   const module = "github.com/prettysmartdev/botcore";
   const here = ["proto", "sdk"].flatMap((name) => ["-replace", `${module}/${name}=${join(root, name)}`]);
   run(project, "go", ["mod", "edit", ...here], { GOWORK: "off" });
@@ -186,7 +186,7 @@ async function inNPM() {
   run(project, "npm", ["install", sdk]);
   run(project, "npm", ["install", "--save-dev", cli], env);
   // From here on there is no release to fetch from: the install has done it.
-  run(project, "npx", ["botcore", "init", "--lang", "ts"]);
+  run(project, "npx", ["botcore", "new", "--lang", "ts"]);
   const { program: botcore } = await dev(project, "npx", ["botcore", "dev"]);
   const runner = new Program(project, "npm", ["run", "starter:runner"]);
   assert.match(run(project, "npm", ["run", "starter:client", "--", "Hello there"]), /You said: Hello there/);

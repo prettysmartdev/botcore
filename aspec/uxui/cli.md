@@ -11,7 +11,8 @@ Top level command groups:
 - `botcore serve`: run an instance. With `--wait DURATION`, such as `--wait 30s`, it goes on trying to reach a database that it can't reach at the start, as the commands below do, and then ends with 1. That is for a new pod, whose first connections can be refused. By default it tries once. `BOTCORE_WAIT` is its environment variable.
 - `botcore dev`: run a botcore for the project in this directory, see below
 - `botcore tui`: show the threads and the runners of any botcore in the terminal, see below
-- `botcore init`: write a small runner and a client into a project
+- `botcore new`: write a small runner and a client into a project
+- `botcore init`: set up an installation, see below
 - `botcore doctor`: check the database, the clock, the port and whether a runner and a client can connect
 - `botcore version`, or `botcore --version`: the version, the commit, and the versions of the schema and of the protocol
 - `botcore migrate`: bring botcore's own tables to this version. It says which versions it applied, or that there was nothing to do. It refuses tables that are newer than it, and those from before the first release, and changes nothing in them. With `--check` it only looks, see below.
@@ -108,12 +109,12 @@ It is a client like any other: it shows and does what the token allows. The runn
 - A small terminal shows less, and one without colours (`NO_COLOR`) the same without them. Whatever a colour says, the text says too.
 - Without a terminal, or with `TERM=dumb`, it refuses with the exit code 1. A missing or wrong URL and a missing token are mistakes in the command line, with the exit code 2.
 
-### `botcore init`
-`botcore init [--lang go|ts] [--dir DIR] [--force]` writes `starter/`: a runner with an agent that repeats what it is told, and a client that sends it a message and prints the reply as it comes. It says which commands to go on with.
+### `botcore new`
+`botcore new [--lang go|ts] [--dir DIR] [--force]` writes `starter/`: a runner with an agent that repeats what it is told, and a client that sends it a message and prints the reply as it comes. It says which commands to go on with.
 - The language is that of the project's `go.mod` or `package.json`. With both or neither, `--lang` has to say it.
 - The programs read `BOTCORE_URL` and `BOTCORE_TOKEN` from the environment, or else from `.botcore/dev.env`.
 - If one of the files is there already, nothing is written, unless `--force` is given. `go.mod` and `package.json` are made if the project has none. An existing `package.json` only gets the scripts `botcore`, `starter:runner` and `starter:client`, and one of these that is there already stays.
-- If a file can't be written, those before it are taken back, so the next `init` starts from where this one did. Each file gets into its place whole. `--force` refuses a symbolic link in the place of `starter/` or of one of its files. A `package.json` that is a link stays as it is, and `init` prints the scripts to add.
+- If a file can't be written, those before it are taken back, so the next `new` starts from where this one did. Each file gets into its place whole. `--force` refuses a symbolic link in the place of `starter/` or of one of its files. A `package.json` that is a link stays as it is, and `new` prints the scripts to add.
 - The TypeScript files run without a build step, on Node 22.18 or later.
 
 ### `botcore doctor`
@@ -132,7 +133,7 @@ The address is `--url`, else `BOTCORE_URL`, else that of `botcore dev` in `DIR`,
 
 ### Flag structure
 Flag guidance:
-- Every setting has an environment variable and a flag of the same name. The flag wins. Only `serve` has these flags. That includes `--wait`, as `BOTCORE_WAIT`. The `--wait` of `migrate` and `token` is a flag only. `migrate`, `token`, `generation` and `doctor` take the URL of the database from the environment, because it is a secret. `dev`, `tui`, `init`, `doctor` and `version` have a few flags of their own.
+- Every setting has an environment variable and a flag of the same name. The flag wins. Only `serve` has these flags. That includes `--wait`, as `BOTCORE_WAIT`. The `--wait` of `migrate` and `token` is a flag only. `migrate`, `token`, `generation` and `doctor` take the URL of the database from the environment, because it is a secret. `dev`, `tui`, `new`, `doctor` and `version` have a few flags of their own.
 - Secrets are read from the environment only, so they don't show up in process lists. `botcore dev --postgres` and `botcore tui --token` are the exceptions, and both can be left out: Postgres reads `PGPASSWORD`, and `tui` reads `BOTCORE_TOKEN`.
 
 ### Inputs and outputs

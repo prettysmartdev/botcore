@@ -137,7 +137,7 @@ func TestAddScripts(t *testing.T) {
 	}
 }
 
-// If one file can't be written, the project is as it was, and init can be run again.
+// If one file can't be written, the project is as it was, and new can be run again.
 func TestStarterTakesBack(t *testing.T) {
 	const pkg = "{\n  \"name\": \"x\"\n}\n"
 	dir, read := project(t, map[string]string{"package.json": pkg})
@@ -167,7 +167,7 @@ func TestStarterTakesBack(t *testing.T) {
 	}
 }
 
-// An init that fails at package.json leaves no files that the next one would trip
+// A new that fails at package.json leaves no files that the next one would trip
 // over.
 func TestStarterFailsAtTheEnd(t *testing.T) {
 	dir, _ := project(t, nil)

@@ -30,7 +30,7 @@ const (
 	starterTS = "ts"
 )
 
-// StarterOptions are what "botcore init" is told.
+// StarterOptions are what "botcore new" is told.
 type StarterOptions struct {
 	// Lang is "go" or "ts". Empty means that of the project.
 	Lang string

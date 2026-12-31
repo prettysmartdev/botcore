@@ -74,7 +74,7 @@ func startLogged(t *testing.T, name string, cmd *exec.Cmd) *testkit.Process {
 	return p
 }
 
-// The files that "botcore init" writes compile, and work with a "botcore dev" in the
+// The files that "botcore new" writes compile, and work with a "botcore dev" in the
 // same directory. The modules are the ones of this repository, not released ones.
 func TestStarter(t *testing.T) {
 	botcore, _ := binaries(t)
@@ -88,7 +88,7 @@ func TestStarter(t *testing.T) {
 		c.Env = append(os.Environ(), "BOTCORE_URL=", "BOTCORE_TOKEN=")
 		return c
 	}
-	if out, err := command(botcore, "init", "--lang", "go").CombinedOutput(); err != nil {
+	if out, err := command(botcore, "new", "--lang", "go").CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	repository := must(filepath.Abs(".."))(t)
