@@ -104,6 +104,9 @@ func startWith(t *testing.T, id string, o Options, r bus.Receiver, beat func(con
 	if o.Every == 0 {
 		o.Every = 100 * time.Millisecond
 	}
+	if o.TLS == nil {
+		o.TLS = busTLS(t, testKey, 0)
+	}
 	c, err := New(o)
 	if err != nil {
 		t.Fatal(err)
@@ -327,7 +330,7 @@ func TestStrangerCannotJoin(t *testing.T) {
 }
 
 func TestAddresses(t *testing.T) {
-	ok := Options{ID: "a", Beat: newTable().beat("a"), Leave: newTable().leave("a"), Logger: slog.New(slog.DiscardHandler)}
+	ok := Options{ID: "a", Beat: newTable().beat("a"), Leave: newTable().leave("a"), Logger: slog.New(slog.DiscardHandler), TLS: busTLS(t, testKey, 0)}
 	for _, tc := range []struct {
 		listen, advertise string
 		bad               string
@@ -342,6 +345,11 @@ func TestAddresses(t *testing.T) {
 		if (err == nil) != (tc.bad == "") || err != nil && !strings.Contains(err.Error(), tc.bad) {
 			t.Errorf("listen %q, advertise %q: %v", tc.listen, tc.advertise, err)
 		}
+	}
+	plain := ok
+	plain.TLS = nil
+	if _, err := New(plain); err == nil || !strings.Contains(err.Error(), "mutual TLS") {
+		t.Errorf("New without a certificate: %v", err)
 	}
 	if _, err := New(Options{}); err == nil {
 		t.Error("New without options worked")

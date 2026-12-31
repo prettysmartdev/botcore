@@ -33,8 +33,16 @@ func (e *Engine) newBus() (err error) {
 			if !e.shared() {
 				return errors.New("the bus \"nats\" connects the instances on a PostgreSQL database; with SQLite there is one instance, and the bus is \"memory\"")
 			}
+			if e.o.Key.IsZero() {
+				return errors.New("the bus \"nats\" needs the key of the installation")
+			}
+			// A new key pair and certificate at each start, in memory only.
+			certified, err := e.o.Key.BusTLS(nil)
+			if err != nil {
+				return fmt.Errorf("make the certificate of this instance for the bus: %w", err)
+			}
 			beat := e.verifying()
-			carrier, err = natsbus.New(natsbus.Options{ID: e.instance(), Listen: cmpOr(e.o.BusListen, "127.0.0.1:0"), Advertise: e.o.BusAdvertise,
+			carrier, err = natsbus.New(natsbus.Options{ID: e.instance(), Listen: cmpOr(e.o.BusListen, "127.0.0.1:0"), Advertise: e.o.BusAdvertise, TLS: certified,
 				Beat:   func(ctx context.Context, address string) ([]store.Instance, error) { return beat(ctx, address) },
 				Leave:  func(ctx context.Context) error { return e.st.Leave(ctx, e.instance()) },
 				Logger: e.log})

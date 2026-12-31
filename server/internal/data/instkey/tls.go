@@ -6,9 +6,15 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
+	"fmt"
 	"math/big"
 	"time"
 )
+
+// ErrNotOurs means that the other side of a connection of the bus showed a
+// certificate that the authority of this installation didn't sign.
+var ErrNotOurs = errors.New("the other side of the bus is no instance of this installation")
 
 // BusServerName is the name in the certificate of every instance. They reach each
 // other by address, so the name is a constant, and each side asks for it.
@@ -52,11 +58,21 @@ func (k Key) authority() (ed25519.PrivateKey, *x509.Certificate, error) {
 // BusTLS is what an instance needs for the connections of the bus, in both directions:
 // a certificate of its own that the installation's authority signed just now, for a key
 // pair that is made here and kept in memory, and the rule that the other side must show
-// one of the same authority, over TLS 1.3. now is this instance's clock. The certificate
-// is valid from a day before it, so that an instance whose clock is behind takes it.
+// one of the same authority, over TLS 1.3. clock is this instance's clock, and nil is
+// time.Now. The certificate is valid from a day before it, so that an instance whose
+// clock is behind takes it.
+//
+// Each side checks the other's certificate itself, in VerifyConnection, against the
+// authority and the one name that every instance has. So it doesn't matter which name
+// or address the side that connects asked for, and nothing but the authority is trusted:
+// no certificate of the system, and none of another installation.
 //
 // Nothing is written anywhere, and the authority's private key is gone when this returns.
-func (k Key) BusTLS(now time.Time) (*tls.Config, error) {
+func (k Key) BusTLS(clock func() time.Time) (*tls.Config, error) {
+	if clock == nil {
+		clock = time.Now
+	}
+	now := clock()
 	caKey, ca, err := k.authority()
 	if err != nil {
 		return nil, err
@@ -84,12 +100,34 @@ func (k Key) BusTLS(now time.Time) (*tls.Config, error) {
 	}
 	pool := x509.NewCertPool()
 	pool.AddCert(ca)
+	verify := func(cs tls.ConnectionState) error {
+		if cs.Version != tls.VersionTLS13 {
+			return errors.New("the bus takes TLS 1.3 only")
+		}
+		if len(cs.PeerCertificates) == 0 {
+			return errors.New("the other side of the bus shows no certificate")
+		}
+		inter := x509.NewCertPool()
+		for _, c := range cs.PeerCertificates[1:] {
+			inter.AddCert(c)
+		}
+		_, err := cs.PeerCertificates[0].Verify(x509.VerifyOptions{Roots: pool, Intermediates: inter, DNSName: BusServerName,
+			CurrentTime: clock(), KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}})
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrNotOurs, err)
+		}
+		return nil
+	}
 	return &tls.Config{
 		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: priv}},
-		RootCAs:      pool,
-		ClientCAs:    pool,
-		ClientAuth:   tls.RequireAndVerifyClientCert,
-		ServerName:   BusServerName,
-		MinVersion:   tls.VersionTLS13,
+		// The side that accepts asks for a certificate, and the side that connects
+		// leaves the check to VerifyConnection, which both sides run: Go's own check
+		// would compare the name with the address that was dialled.
+		ClientAuth:         tls.RequireAnyClientCert,
+		InsecureSkipVerify: true,
+		VerifyConnection:   verify,
+		ServerName:         BusServerName,
+		MinVersion:         tls.VersionTLS13,
+		MaxVersion:         tls.VersionTLS13,
 	}, nil
 }

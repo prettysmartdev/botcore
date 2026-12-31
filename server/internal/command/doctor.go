@@ -3,6 +3,7 @@ package command
 import (
 	"cmp"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -235,11 +236,20 @@ func (d *doctor) clock(ctx context.Context, st store.Store) {
 const busWithin = 3 * time.Second
 
 // bus looks which instances are alive on the database, and tries the address of
-// each one's bus. It joins nothing: it reads what a NATS server says first to
-// whoever connects.
+// each one's bus. It joins nothing: it does the TLS handshake as an instance of this
+// installation, and reads what a NATS server says first.
 func (d *doctor) bus(ctx context.Context, st store.Store) {
 	if st.Notifier() == nil {
 		d.add("bus", CheckSkipped, "a SQLite database has one instance", "")
+		return
+	}
+	if d.keyErr != nil || d.key.IsZero() {
+		d.add("bus", CheckSkipped, "instances speak to each other with certificates made from the installation key, and there is none here", "")
+		return
+	}
+	certified, err := d.key.BusTLS(nil)
+	if err != nil {
+		d.add("bus", CheckFailed, err.Error(), "")
 		return
 	}
 	alive, err := st.Instances(ctx, natsbus.Alive)
@@ -263,7 +273,7 @@ func (d *doctor) bus(ctx context.Context, st store.Store) {
 			continue
 		}
 		asked++
-		go func() { answers <- answer{i.Address, natsThere(ctx, i.Address)} }()
+		go func() { answers <- answer{i.Address, natsThere(ctx, i.Address, certified)} }()
 	}
 	var away []string
 	for range asked {
@@ -285,11 +295,14 @@ func (d *doctor) bus(ctx context.Context, st store.Store) {
 	d.add("bus", CheckOK, fmt.Sprintf("the %d instances that are alive and say where their bus is answer there%s", asked, others), "")
 }
 
-// natsThere reports whether a NATS server answers at the address.
-func natsThere(ctx context.Context, address string) error {
+// natsThere reports whether an instance of this installation answers at the address.
+// Instances speak mutual TLS 1.3 there before anything else, so it does that
+// handshake with a certificate made from the key, and only then reads what a NATS
+// server says first.
+func natsThere(ctx context.Context, address string, certified *tls.Config) error {
 	ctx, cancel := context.WithTimeout(ctx, busWithin)
 	defer cancel()
-	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
+	raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
 	if err != nil {
 		var op *net.OpError
 		if errors.As(err, &op) && op.Err != nil {
@@ -297,10 +310,25 @@ func natsThere(ctx context.Context, address string) error {
 		}
 		return err
 	}
-	defer func() { _ = conn.Close() }()
-	_ = conn.SetReadDeadline(time.Now().Add(busWithin))
+	defer func() { _ = raw.Close() }()
+	_ = raw.SetDeadline(time.Now().Add(busWithin))
+	conn := tls.Client(raw, certified)
+	if err := conn.HandshakeContext(ctx); err != nil {
+		if errors.Is(err, instkey.ErrNotOurs) {
+			return errors.New("an instance with another installation key answers there")
+		}
+		return errors.New("something else than a botcore answers there")
+	}
 	first := make([]byte, 5)
-	if _, err := io.ReadFull(conn, first); err != nil || string(first) != "INFO " {
+	if _, err := io.ReadFull(conn, first); err != nil {
+		// In TLS 1.3 the other side refuses a certificate after the handshake.
+		var alert tls.AlertError
+		if errors.As(err, &alert) {
+			return errors.New("an instance with another installation key answers there")
+		}
+		return errors.New("something else than a botcore answers there")
+	}
+	if string(first) != "INFO " {
 		return errors.New("something else than a botcore answers there")
 	}
 	return nil
