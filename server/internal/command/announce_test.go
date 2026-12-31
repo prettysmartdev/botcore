@@ -49,7 +49,7 @@ func TestOperationsAnnounce(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg, _, err := config.Resolve(nil, func(k string) string {
-		return map[string]string{"BOTCORE_TOKEN": testToken, "BOTCORE_LEASE_TTL": "10m"}[k]
+		return map[string]string{"BOTCORE_TOKEN": testToken, "BOTCORE_LEASE_TTL": "10m", "BOTCORE_BUS": "postgres"}[k]
 	})
 	if err != nil {
 		t.Fatal(err)

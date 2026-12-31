@@ -92,7 +92,9 @@ func tryDeploy(t *testing.T, s settings) (*deployment, error) {
 // command is what starts its botcore.
 func (d *deployment) command(listen string) *exec.Cmd {
 	cmd := exec.Command(d.programs.botcore, "serve", "--listen", listen, "--lease-ttl", d.lease.String(),
-		"--sweep-interval", "100ms", "--max-attempts", fmt.Sprint(d.attempts))
+		"--sweep-interval", "100ms", "--max-attempts", fmt.Sprint(d.attempts),
+		// Several of them are on this machine, and each wants a port for the bus.
+		"--bus-listen", "127.0.0.1:0")
 	cmd.Env = d.env
 	return cmd
 }
