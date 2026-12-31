@@ -259,12 +259,12 @@ func TestOpenCallsFinish(t *testing.T) {
 // The bus stops with the engine, and what the last calls do comes after that. The
 // other instances hear of it all the same.
 func TestLastCallsAreAnnounced(t *testing.T) {
+	if dbtest.Open(t).Pool() == nil {
+		t.Skip("only Postgres has notifications")
+	}
 	r := newRigWith(t, false, command.AppOptions{}, nil, "--bus=postgres")
 	if r.db.Pool() == nil {
-		r.free()
-		r.stop()
-		_ = r.result()
-		t.Skip("only Postgres has notifications")
+		t.Fatal("the database is another one now")
 	}
 	heard, listening := make(chan string, 100), make(chan struct{})
 	ctx, cancel := context.WithCancel(context.Background())
