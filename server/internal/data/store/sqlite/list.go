@@ -234,3 +234,33 @@ func (s *Store) PurgeRunners(ctx context.Context) error {
 		return err
 	})
 }
+
+// Beat implements store.Store.
+func (s *Store) Beat(ctx context.Context, id, address string, alive time.Duration) ([]store.Instance, error) {
+	if err := s.inTx(ctx, func(t *txn) error {
+		if _, err := t.Do(ctx, `DELETE FROM instances WHERE seen_at < :now - $2 AND id <> $1`, id, (store.InstancesKept * alive).Microseconds()); err != nil {
+			return err
+		}
+		_, err := t.Do(ctx, `INSERT INTO instances (id, address, seen_at) VALUES ($1, $2, :now)
+			ON CONFLICT (id) DO UPDATE SET address = excluded.address, seen_at = excluded.seen_at`, id, address)
+		return err
+	}); err != nil {
+		return nil, dbErr(ctx, err)
+	}
+	var out []store.Instance
+	var i store.Instance
+	var seen int64
+	err := s.reader().Each(ctx, []any{&i.ID, &i.Address, &seen}, func() {
+		i.Seen = time.UnixMicro(seen)
+		out = append(out, i)
+	}, `SELECT id, address, seen_at FROM instances WHERE seen_at >= :now - $1 ORDER BY id`, alive.Microseconds())
+	return out, dbErr(ctx, err)
+}
+
+// Leave implements store.Store.
+func (s *Store) Leave(ctx context.Context, id string) error {
+	return dbErr(ctx, s.inTx(ctx, func(t *txn) error {
+		_, err := t.Do(ctx, `DELETE FROM instances WHERE id = $1`, id)
+		return err
+	}))
+}

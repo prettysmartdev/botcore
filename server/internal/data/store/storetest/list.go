@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"slices"
 	"strings"
 	"sync"
@@ -471,5 +472,80 @@ func testPageKey(t *suite) {
 			}
 		}
 		key = keys[0]
+	}
+}
+
+// The instances on a database find each other in a table. One that starts sees all
+// that wrote their row before, so of any two that start at once, one finds the other.
+func testInstances(t *suite) {
+	beat := func(id, address string, alive time.Duration) map[string]string {
+		t.Helper()
+		got, err := t.s.Beat(t.ctx, id, address, alive)
+		t.ok(err)
+		out := map[string]string{}
+		for _, i := range got {
+			if time.Since(i.Seen).Abs() > time.Minute {
+				t.Errorf("instance %s was seen at %v", i.ID, i.Seen)
+			}
+			out[i.ID] = i.Address
+		}
+		return out
+	}
+	t.ok(t.s.Leave(t.ctx, "nobody"))
+	t.equal(beat("a", "10.0.0.1:6222", time.Minute), map[string]string{"a": "10.0.0.1:6222"})
+	t.equal(beat("b", "", time.Minute), map[string]string{"a": "10.0.0.1:6222", "b": ""})
+	// Another address, and a later sign of life.
+	first, err := t.s.Beat(t.ctx, "a", "10.0.0.1:6222", time.Minute)
+	t.ok(err)
+	t.equal(beat("a", "10.0.0.9:7000", time.Minute), map[string]string{"a": "10.0.0.9:7000", "b": ""})
+	again, err := t.s.Beat(t.ctx, "a", "10.0.0.9:7000", time.Minute)
+	t.ok(err)
+	if !again[0].Seen.After(first[0].Seen) {
+		t.Errorf("a was seen at %v and then at %v", first[0].Seen, again[0].Seen)
+	}
+	t.equal(again[1].Seen, first[1].Seen)
+
+	// One that says nothing any more counts for nothing after a while, and its row
+	// goes later. Whoever asks is always there.
+	await.Until(t, "b to count for nothing", func() bool { return len(beat("a", "x:1", 20*time.Millisecond)) == 1 })
+	t.equal(beat("c", "y:2", time.Minute), map[string]string{"a": "x:1", "b": "", "c": "y:2"})
+	await.Until(t, "the row of b to go", func() bool {
+		beat("a", "x:1", time.Millisecond)
+		_, there := beat("c", "y:2", time.Minute)["b"]
+		return !there
+	})
+	t.ok(t.s.Leave(t.ctx, "c"))
+	t.ok(t.s.Leave(t.ctx, "c"))
+	t.equal(beat("a", "x:1", time.Minute), map[string]string{"a": "x:1"})
+
+	if !t.concurrent() {
+		return
+	}
+	// Many that start at the same moment: for every two, at least one sees the
+	// other with its first look.
+	const n = 20
+	saw := make([]map[string]string, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() {
+			got, err := t.s.Beat(t.ctx, fmt.Sprintf("many-%02d", i), "", time.Minute)
+			if err != nil {
+				t.Error(err)
+			}
+			saw[i] = map[string]string{}
+			for _, o := range got {
+				saw[i][o.ID] = o.Address
+			}
+		})
+	}
+	wg.Wait()
+	for i := range n {
+		for j := range i {
+			_, a := saw[i][fmt.Sprintf("many-%02d", j)]
+			_, b := saw[j][fmt.Sprintf("many-%02d", i)]
+			if !a && !b {
+				t.Errorf("neither of the instances %d and %d saw the other", i, j)
+			}
+		}
 	}
 }

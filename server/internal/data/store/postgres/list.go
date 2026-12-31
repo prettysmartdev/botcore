@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -267,5 +268,34 @@ func (s *Store) ConnectedRunners(ctx context.Context, after string, limit int) (
 func (s *Store) PurgeRunners(ctx context.Context) error {
 	_, err := s.pool.Exec(ctx, `DELETE FROM runners WHERE owner IN (SELECT owner FROM runners
 		WHERE NOT (`+seenLately+`) FOR UPDATE SKIP LOCKED)`, runnerGone)
+	return dbErr(ctx, err)
+}
+
+// Beat implements store.Store. The two statements are two transactions, so the
+// second sees the rows of everybody who wrote theirs before it began.
+func (s *Store) Beat(ctx context.Context, id, address string, alive time.Duration) ([]store.Instance, error) {
+	if _, err := s.pool.Exec(ctx, `WITH old AS (
+			DELETE FROM instances WHERE id IN (SELECT id FROM instances
+				WHERE seen_at < clock_timestamp() - $3::bigint * interval '1 microsecond' AND id <> $1 FOR UPDATE SKIP LOCKED)
+		)
+		INSERT INTO instances (id, address, seen_at) VALUES ($1, $2, clock_timestamp())
+		ON CONFLICT (id) DO UPDATE SET address = excluded.address, seen_at = excluded.seen_at`,
+		id, address, (store.InstancesKept * alive).Microseconds()); err != nil {
+		return nil, dbErr(ctx, err)
+	}
+	rows, err := s.pool.Query(ctx, `SELECT id, address, seen_at FROM instances
+		WHERE seen_at >= clock_timestamp() - $1::bigint * interval '1 microsecond' ORDER BY id`, alive.Microseconds())
+	if err != nil {
+		return nil, dbErr(ctx, err)
+	}
+	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (i store.Instance, err error) {
+		return i, row.Scan(&i.ID, &i.Address, &i.Seen)
+	})
+	return out, dbErr(ctx, err)
+}
+
+// Leave implements store.Store.
+func (s *Store) Leave(ctx context.Context, id string) error {
+	_, err := s.pool.Exec(ctx, `DELETE FROM instances WHERE id = $1`, id)
 	return dbErr(ctx, err)
 }

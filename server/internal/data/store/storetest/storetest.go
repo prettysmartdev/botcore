@@ -173,6 +173,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"ListTurnsPages", testListTurnsPages},
 		{"ListTurnsLongKeys", testListTurnsLongKeys},
 		{"Runners", testRunners},
+		{"Instances", testInstances},
 		{"StressSharedDatabase", stressShared},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

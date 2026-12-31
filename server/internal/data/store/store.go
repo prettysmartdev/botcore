@@ -147,6 +147,16 @@ type Store interface {
 	// what it returns stays true.
 	Locate(ctx context.Context, thread, turn string) (Place, error)
 
+	// Beat writes down that an instance of botcore is alive, and where the others
+	// reach its bus, which is empty if it has none. Then it lists the instances that
+	// were seen within alive, by the database's clock, the caller among them. The
+	// list is read after the row is written and committed, so of two instances that
+	// start at the same moment, at least one finds the other. Rows that are much
+	// older are deleted.
+	Beat(ctx context.Context, id, address string, alive time.Duration) ([]Instance, error)
+	// Leave deletes the row of an instance that stops.
+	Leave(ctx context.Context, id string) error
+
 	// PageKey returns the 32 bytes that seal the page tokens of this installation. They
 	// never change. A database that has none gets them.
 	PageKey(ctx context.Context) ([]byte, error)
@@ -857,6 +867,20 @@ type TextState struct {
 	// Seen is what the read knew of the store, if the thread is held.
 	Seen Seen
 }
+
+// Instance is a running instance of botcore, as the table of instances has it.
+type Instance struct {
+	ID string
+	// Address is where others reach its bus, or empty.
+	Address string
+	// Seen is its last sign of life, by the database's clock. It is only good for
+	// telling one sign from the next.
+	Seen time.Time
+}
+
+// InstancesKept is how many times the time that an instance counts as alive its
+// row is kept, for whoever looks at the table by hand.
+const InstancesKept = 20
 
 // Seen is how much of the store a read that found a step running had before it.
 // Whoever gets the step's text later, at any instance, can tell by it whether that
