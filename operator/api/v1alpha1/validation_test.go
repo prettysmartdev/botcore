@@ -19,6 +19,7 @@ kind: Botcore
 metadata: {name: b}
 spec:
   image: botcore:1
+  installationKeySecret: {name: installation-key}
   database: {urlSecret: {name: db}}
 `
 
@@ -82,6 +83,11 @@ func TestWhatIsRefused(t *testing.T) {
 		"name with a dot":         {botcore, `{metadata: {name: a.b}}`, "at most 43"},
 		"no image":                {botcore, `{spec: {image: null}}`, "image"},
 		"no database":             {botcore, `{spec: {database: null}}`, "database"},
+		"no installation key":     {botcore, `{spec: {installationKeySecret: null}}`, "installationKeySecret"},
+		"key without a Secret":    {botcore, `{spec: {installationKeySecret: {name: null, key: a}}}`, "installationKeySecret.name"},
+		"another key in a Secret": {botcore, `{metadata: {name: k}, spec: {installationKeySecret: {name: a, key: b}}}`, ""},
+		"key as a variable":       {botcore, `{spec: {env: [{name: BOTCORE_INSTALLATION_KEY, value: x}]}}`, "another field sets"},
+		"another file of the key": {botcore, `{spec: {env: [{name: BOTCORE_INSTALLATION_KEY_FILE, value: x}]}}`, "another field sets"},
 		"replicas and scaling":    {botcore, `{spec: {replicas: 1, autoscaling: {maxReplicas: 3}}}`, "not both"},
 		"min over max":            {botcore, `{spec: {autoscaling: {minReplicas: 4, maxReplicas: 3}}}`, "minReplicas"},
 		"default min over max":    {botcore, `{spec: {autoscaling: {maxReplicas: 1}}}`, "minReplicas"},

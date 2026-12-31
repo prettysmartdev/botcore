@@ -17,7 +17,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -26,6 +25,7 @@ import (
 	"github.com/prettysmartdev/botcore/operator/api/v1alpha1"
 	"github.com/prettysmartdev/botcore/operator/internal/render"
 	"github.com/prettysmartdev/botcore/operator/internal/scaling"
+	"github.com/prettysmartdev/botcore/server/installation"
 )
 
 func (w *world) pool(name string, change func(*v1alpha1.RunnerPool)) {
@@ -62,7 +62,6 @@ func (w *world) poolRuns(name string) func() bool {
 func TestPool(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	w.names["support"] = "r_1"
 	w.botcore("b", nil)
 	w.pool("p", nil)
 	w.run(false, w.poolRuns("p"))
@@ -128,7 +127,6 @@ func TestPool(t *testing.T) {
 func TestPoolIsScaled(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	w.names["support"] = "r_1"
 	w.botcore("b", nil)
 	w.pool("p", func(p *v1alpha1.RunnerPool) { p.Spec.Scaling = v1alpha1.PoolScaling{Min: ptr.To[int32](0), Max: 4} })
 	w.run(false, w.poolRuns("p"))
@@ -137,7 +135,7 @@ func TestPoolIsScaled(t *testing.T) {
 
 	// Up at once: one look is enough.
 	o := w.operator()
-	w.runtimes = map[string]scaling.Load{"r_1": {Ready: 25, Oldest: time.Second}, "r_2": {Ready: 1000}}
+	w.runtimes = map[string]scaling.Load{w.id("support"): {Ready: 25, Oldest: time.Second}, w.id("other"): {Ready: 1000}}
 	o.round()
 	if n := w.replicas("p-runner"); n != 3 {
 		t.Errorf("%d pods for 25 turns", n)
@@ -148,7 +146,7 @@ func TestPoolIsScaled(t *testing.T) {
 	w.play()
 
 	// The turns run now, and less and less of them. The pods go only after the window.
-	w.runtimes = map[string]scaling.Load{"r_1": {Running: 2}}
+	w.runtimes = map[string]scaling.Load{w.id("support"): {Running: 2}}
 	began := w.clock.Now()
 	w.run(true, size(1))
 	if took := w.clock.Now().Sub(began); took < 290*time.Second || took > 330*time.Second {
@@ -168,18 +166,17 @@ func TestPoolIsScaled(t *testing.T) {
 	w.loadErr = nil
 
 	// A runtime that has nothing to do.
-	w.runtimes = map[string]scaling.Load{"r_2": {Ready: 5}}
+	w.runtimes = map[string]scaling.Load{w.id("other"): {Ready: 5}}
 	w.run(false, size(0))
 }
 
-// Another database calls the runtimes something else. Until the token is stored there, the
-// operator doesn't know what waits, so the pool keeps its size. The same goes for a runtime
-// that the metrics don't have.
+// The installation is given another key, and the instances go on with the one that they have:
+// their metrics call the runtimes something else than that key does. And a database that was
+// restored may not have the token. Until the operator knows what waits, the pool keeps its size.
 func TestPoolWhoseRuntimesAreUnknown(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	w.names["support"] = "r_1"
-	w.runtimes = map[string]scaling.Load{"r_1": {Ready: 25}}
+	w.runtimes = map[string]scaling.Load{w.id("support"): {Ready: 25}}
 	w.botcore("b", nil)
 	w.pool("p", func(p *v1alpha1.RunnerPool) {
 		p.Spec.Scaling = v1alpha1.PoolScaling{Min: ptr.To[int32](0), Max: 9, ScaleDownAfterSeconds: ptr.To[int32](60)}
@@ -201,117 +198,125 @@ func TestPoolWhoseRuntimesAreUnknown(t *testing.T) {
 		}
 	}
 
-	// The database has the same token, and botcore lists it by the other name.
-	w.names["support"] = "r_2"
-	w.runtimes = map[string]scaling.Load{"r_2": {Ready: 35}}
-	stays("don't have the runtime r_1")
+	other := installation.NewKey()
+	w.giveKey(other)
+	w.run(false, func() bool {
+		return slices.Equal(w.theToken("p-runner").Status.Active.RuntimeIDs, []string{other.RuntimeID("support")})
+	})
+	w.runtimes = map[string]scaling.Load{w.id("support"): {Ready: 35}}
+	stays("don't have the runtime " + other.RuntimeID("support"))
+	w.giveKey(w.installation)
+	w.run(false, func() bool { return w.replicas("p-runner") == 4 && w.running("b", "botcore:1")() })
+	w.runtimes = map[string]scaling.Load{w.id("support"): {Ready: 25}}
+	w.run(false, func() bool { return w.replicas("p-runner") == 3 })
 
-	// The generation says it as well, also where both names are the same.
-	w.names["support"] = "r_1"
-	w.runtimes = map[string]scaling.Load{"r_1": {}}
+	w.runtimes = map[string]scaling.Load{w.id("support"): {}}
 	w.databases["db"].generation *= 2
 	w.hold["p-runner-token"] = "Pending"
 	stays("isn't stored there again yet")
 
-	w.runtimes = map[string]scaling.Load{"r_1": {Ready: 35}}
+	w.runtimes = map[string]scaling.Load{w.id("support"): {Ready: 35}}
 	clear(w.hold)
 	w.must(w.c.Client.Delete(w.ctx(), &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: w.ns, Name: "p-runner-token"}}, client.PropagationPolicy(metav1.DeletePropagationBackground)))
 	w.run(false, func() bool { return w.replicas("p-runner") == 4 })
 }
 
-// The pod of the Job that stores the token is gone before anybody has read what it said. The
-// pool starts all the same, and the Job runs again, because only its answer has what the
-// metrics call the runtimes.
+// The pod of the Job that stores the token is gone before anybody has read what it said. That
+// it ended well is enough: the pool starts and is scaled, and no Job runs again.
 func TestPoolWhoseTokenJobLostItsAnswer(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	w.names["support"] = "r_1"
-	w.runtimes = map[string]scaling.Load{"r_1": {Ready: 25}}
+	w.runtimes = map[string]scaling.Load{w.id("support"): {Ready: 25}}
 	w.botcore("b", nil)
 	w.run(false, w.running("b", "botcore:1"))
+	commands := w.commands
 	w.pool("p", func(p *v1alpha1.RunnerPool) { p.Spec.Scaling = v1alpha1.PoolScaling{Min: ptr.To[int32](0), Max: 9} })
-	lose := func() func() bool { // reports whether an answer was lost
-		var lost types.UID
-		return func() bool {
-			j := &batchv1.Job{}
-			if lost == "" && w.has("p-runner-token", j) && jobEnded(j) {
-				for _, p := range w.pods(map[string]string{"batch.kubernetes.io/controller-uid": string(j.UID)}) {
-					w.kill(&p)
-				}
-				lost = j.UID
-			}
-			return lost != ""
-		}
-	}
-	lost := lose()
+	lost := false
 	// All of it with one operator, because another one would begin with a new token.
-	w.run(false, func() bool { return lost() && w.has("p-runner", &appsv1.Deployment{}) && w.replicas("p-runner") == 3 })
-	if a := w.theToken("p-runner").Status.Active; !slices.Equal(a.RuntimeIDs, []string{"r_1"}) {
-		t.Errorf("the token is %+v", a)
-	}
-
-	// The same when the database is another one, which calls them something else.
-	first := w.theToken("p-runner").Status.Active.ID
-	w.names["support"] = "r_2"
-	w.runtimes = map[string]scaling.Load{"r_2": {Ready: 35}}
-	w.databases["db"].generation *= 2
-	lost = lose()
-	w.run(true, func() bool { return lost() && w.replicas("p-runner") == 4 })
-	if a := w.theToken("p-runner").Status.Active; a.ID != first || !slices.Equal(a.RuntimeIDs, []string{"r_2"}) {
-		t.Errorf("the token is %+v, and it was %s", a, first)
+	w.run(false, func() bool {
+		if j := (&batchv1.Job{}); !lost && w.has("p-runner-token", j) && jobEnded(j) {
+			for _, p := range w.pods(map[string]string{"batch.kubernetes.io/controller-uid": string(j.UID)}) {
+				w.kill(&p)
+			}
+			lost = true
+		}
+		return lost && w.has("p-runner", &appsv1.Deployment{}) && w.replicas("p-runner") == 3
+	})
+	if a := w.theToken("p-runner").Status.Active; !slices.Equal(a.RuntimeIDs, []string{w.id("support")}) || w.commands != commands+1 {
+		t.Errorf("%d Jobs, and the token is %+v", w.commands-commands, a)
 	}
 }
 
-// The operator knows the runtimes by what botcore says when it stores the token of the
-// pool. It asks again when it doesn't know, and when there is another database.
-func TestPoolLearnsItsRuntimes(t *testing.T) {
+// The operator works out what the metrics call the runtimes, from their names and the
+// installation key. Without the key it doesn't know. With another key they are others, and
+// the token stays.
+func TestRuntimesFollowTheInstallationKey(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	w.names = nil
-	w.runtimes = map[string]scaling.Load{"r_1": {Ready: 25}, "r_2": {Ready: 35}}
+	w.runtimes = map[string]scaling.Load{w.id("support"): {Ready: 25}}
 	w.botcore("b", nil)
-	w.pool("p", func(p *v1alpha1.RunnerPool) { p.Spec.Scaling = v1alpha1.PoolScaling{Min: ptr.To[int32](0), Max: 9} })
-	w.run(false, func() bool {
-		var active *v1alpha1.IssuedToken
-		if t := (&v1alpha1.BotcoreToken{}); w.has("p-runner", t) {
-			active = t.Status.Active
-		}
-		return active != nil && reason(w.thePool("p").Status.Conditions, v1alpha1.Ready) == "Idle"
+	w.pool("p", func(p *v1alpha1.RunnerPool) {
+		p.Spec.Runtimes = []string{"support", "sales"}
+		p.Spec.Scaling = v1alpha1.PoolScaling{Min: ptr.To[int32](0), Max: 9}
 	})
+	size := func(n int32) func() bool {
+		return func() bool { return w.has("p-runner", &appsv1.Deployment{}) && w.replicas("p-runner") == n }
+	}
+	w.run(false, size(3))
+	w.run(false, w.running("b", "botcore:1"))
+	first := w.theToken("p-runner").Status.Active
+	if !slices.Equal(first.RuntimeIDs, []string{w.id("support"), w.id("sales")}) { // in the order of the spec
+		t.Errorf("the token is %+v", first)
+	}
 	commands := w.commands
+
+	// No key: the pool keeps its size, and both say why.
+	w.must(w.c.Client.Delete(w.ctx(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: w.ns, Name: "installation-key"}}))
+	w.run(false, func() bool {
+		return reason(w.thePool("p").Status.Conditions, v1alpha1.Scaling) == "NumbersMissing"
+	})
+	w.runtimes[w.id("support")] = scaling.Load{Ready: 85}
 	o := w.operator()
-	for range 5 {
+	for range 10 {
 		o.round()
 		w.play()
-		w.pass(5 * time.Second)
+		w.pass(time.Minute)
 	}
-	p := w.thePool("p")
-	if w.commands > commands+1 {
-		t.Errorf("%d Jobs, one after the other", w.commands-commands)
+	now := w.theToken("p-runner")
+	if c := meta.FindStatusCondition(now.Status.Conditions, v1alpha1.Ready); len(now.Status.Active.RuntimeIDs) != 0 || c.Status != metav1.ConditionTrue ||
+		!strings.Contains(c.Message, "no pool can be scaled by them: there is no Secret installation-key") {
+		t.Errorf("the token is %+v, and the condition %+v", now.Status.Active, c)
 	}
-	if w.replicas("p-runner") != 0 || reason(p.Status.Conditions, v1alpha1.Scaling) != "NumbersMissing" {
-		t.Errorf("%d pods, %+v", w.replicas("p-runner"), p.Status)
+	if c := meta.FindStatusCondition(w.thePool("p").Status.Conditions, v1alpha1.Scaling); !strings.Contains(c.Message, "BotcoreToken p-runner says why") {
+		t.Errorf("the condition of the pool is %+v", c)
+	}
+	if !size(3)() {
+		t.Errorf("%d pods", w.replicas("p-runner"))
 	}
 
-	first := w.theToken("p-runner").Status.Active.ID
-	w.names = map[string]string{"support": "r_1"}
-	w.must(w.c.Client.Delete(w.ctx(), &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: w.ns, Name: "p-runner-token"}}, client.PropagationPolicy(metav1.DeletePropagationBackground)))
-	size := func(n int32) func() bool { return func() bool { return w.replicas("p-runner") == n } }
-	w.run(true, size(3))
-
-	w.names["support"] = "r_2"
-	w.databases["db"].generation *= 2
-	w.run(true, size(4))
-	if now := w.theToken("p-runner").Status.Active; now.ID != first || !slices.Equal(now.RuntimeIDs, []string{"r_2"}) {
-		t.Errorf("the token is %+v, and it was %s", now, first)
+	// The key is replaced, as "botcore key replace" does it while nothing runs.
+	w.change("b", func(b *v1alpha1.Botcore) { b.Spec.Suspend = true })
+	w.run(true, func() bool { return w.status("b").Phase == phaseSuspended })
+	w.installation = installation.NewKey()
+	w.databases["db"].key = w.installation.Reveal()
+	w.giveKey(w.installation)
+	w.runtimes = map[string]scaling.Load{w.id("sales"): {Ready: 45}}
+	w.change("b", func(b *v1alpha1.Botcore) { b.Spec.Suspend = false })
+	w.run(true, func() bool { return size(5)() && w.running("b", "botcore:1")() })
+	if a := w.theToken("p-runner").Status.Active; a.ID != first.ID || !slices.Equal(a.RuntimeIDs, []string{w.id("support"), w.id("sales")}) {
+		t.Errorf("the token is %+v, and it was %+v", a, first)
 	}
+	// Only the check of the tables, and none for the token.
+	if w.commands > commands+2 {
+		t.Errorf("%d Jobs", w.commands-commands)
+	}
+	w.noSecrets()
 }
 
 // A new image that never gets ready keeps the old pods, whose token has to go on working.
 func TestTokenOfPodsThatStay(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	w.names["support"] = "r_1"
 	w.botcore("b", nil)
 	w.pool("p", nil)
 	w.run(false, w.poolRuns("p"))
@@ -346,7 +351,6 @@ func TestTokenOfPodsThatStay(t *testing.T) {
 func TestTokenOfPodsThatStartLate(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	w.names["support"] = "r_1"
 	w.botcore("b", nil)
 	w.pool("p", nil)
 	w.run(false, w.poolRuns("p"))
@@ -365,7 +369,7 @@ func TestTokenOfPodsThatStartLate(t *testing.T) {
 		ids = append(ids, w.theToken("p-runner").Status.Active.ID)
 	}
 	rotate("x")
-	w.runtimes = map[string]scaling.Load{"r_1": {Ready: 25}}
+	w.runtimes = map[string]scaling.Load{w.id("support"): {Ready: 25}}
 	w.run(false, func() bool { return len(w.pods(render.PoolSelector("p"))) == 3 })
 	rotate("y")
 	o := w.operator()
@@ -393,7 +397,6 @@ func TestTokenOfPodsThatStartLate(t *testing.T) {
 func TestPoolIsDeleted(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	w.names["support"] = "r_1"
 	w.botcore("b", nil)
 	w.pool("p", nil)
 	w.run(false, w.poolRuns("p"))
@@ -434,7 +437,6 @@ func TestPoolIsDeleted(t *testing.T) {
 func TestPoolThatIsRefused(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	w.names["support"] = "r_1"
 	w.botcore("b", nil)
 	w.pool("p", nil)
 	w.run(false, w.poolRuns("p"))
@@ -450,7 +452,7 @@ func TestPoolThatIsRefused(t *testing.T) {
 	}
 	w.run(false, refused)
 	// The runners that are there are still scaled.
-	w.runtimes = map[string]scaling.Load{"r_1": {Ready: 25, Oldest: time.Second}}
+	w.runtimes = map[string]scaling.Load{w.id("support"): {Ready: 25, Oldest: time.Second}}
 	w.run(false, func() bool { return w.replicas("p-runner") == 3 })
 	o := w.operator()
 	for range 5 {
@@ -485,7 +487,6 @@ func TestPoolWhoseBotcoreIsMissing(t *testing.T) {
 	w := newWorld(t)
 	w.pool("p", nil)
 	w.run(false, func() bool { return reason(w.thePool("p").Status.Conditions, v1alpha1.Degraded) == "BotcoreMissing" })
-	w.names["support"] = "r_1"
 	w.botcore("b", nil)
 	w.run(false, w.poolRuns("p"))
 }
@@ -493,7 +494,6 @@ func TestPoolWhoseBotcoreIsMissing(t *testing.T) {
 func TestPoolOfAnotherAutoscaler(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	w.names["support"] = "r_1"
 	w.botcore("b", nil)
 	w.pool("p", func(p *v1alpha1.RunnerPool) { p.Spec.Scaling = v1alpha1.PoolScaling{Mode: v1alpha1.ScaleByHPA, Max: 7} })
 	delegated := func() bool {
@@ -502,10 +502,10 @@ func TestPoolOfAnotherAutoscaler(t *testing.T) {
 	w.run(false, delegated)
 	hpa := &autoscalingv2.HorizontalPodAutoscaler{}
 	w.get("p-runner", hpa)
-	if m := hpa.Spec.Metrics[0].External; hpa.Spec.MaxReplicas != 7 || !slices.Equal(m.Metric.Selector.MatchExpressions[0].Values, []string{"r_1"}) {
+	if m := hpa.Spec.Metrics[0].External; hpa.Spec.MaxReplicas != 7 || !slices.Equal(m.Metric.Selector.MatchExpressions[0].Values, []string{w.id("support")}) {
 		t.Errorf("the autoscaler is %+v", hpa.Spec)
 	}
-	w.runtimes = map[string]scaling.Load{"r_1": {Ready: 1000}}
+	w.runtimes = map[string]scaling.Load{w.id("support"): {Ready: 1000}}
 	d := &appsv1.Deployment{}
 	w.get("p-runner", d)
 	d.Spec.Replicas = ptr.To[int32](5)
@@ -535,7 +535,7 @@ func TestPoolOfAnotherAutoscaler(t *testing.T) {
 	so.SetKind("ScaledObject")
 	w.get("p-runner", so)
 	query, _, _ := unstructured.NestedSlice(so.Object, "spec", "triggers")
-	if q := query[0].(map[string]any)["metadata"].(map[string]any)["query"].(string); !strings.Contains(q, `runtime_id=~"r_1"`) {
+	if q := query[0].(map[string]any)["metadata"].(map[string]any)["query"].(string); !strings.Contains(q, `runtime_id=~"`+w.id("support")+`"`) {
 		t.Errorf("the query is %q", q)
 	}
 	if w.has("p-runner", hpa) {

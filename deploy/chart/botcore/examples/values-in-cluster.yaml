@@ -1,4 +1,8 @@
 # With the Postgres of postgres.yaml, in the same namespace. For trying botcore out.
+# "botcore init" makes the Secret with the installation key.
+installationKey:
+  existingSecret:
+    name: botcore-installation-key
 database:
   existingSecret:
     name: botcore-database

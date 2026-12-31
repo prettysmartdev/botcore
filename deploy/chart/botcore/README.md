@@ -8,14 +8,24 @@ It needs Kubernetes 1.30 or newer, and Helm 3 or 4.
 
 ```sh
 kubectl create namespace botcore
+botcore init # makes the installation key, and the Secret botcore-installation-key with it
 kubectl -n botcore create secret generic botcore-database \
   --from-literal=url='postgres://botcore:PASSWORD@db.example.com/botcore?sslmode=verify-full'
 helm install botcore oci://ghcr.io/prettysmartdev/charts/botcore --version VERSION \
-  -n botcore --set database.existingSecret.name=botcore-database
+  -n botcore --set installationKey.existingSecret.name=botcore-installation-key \
+  --set database.existingSecret.name=botcore-database
 ```
 
-The URL of the database is never a value, because values can be read by everybody who may
-read the release.
+The installation key and the URL of the database are never values, because values can be
+read by everybody who may read the release. In a script, `botcore init` is these two:
+
+```sh
+botcore key create --output FILE
+kubectl -n botcore create secret generic botcore-installation-key --from-file=key=FILE
+```
+
+Only the pods of botcore get the key, as a file that they can only read. The Job for the
+migration and the pooler don't.
 
 | Example | For |
 |---|---|
@@ -80,6 +90,8 @@ has the numbers.
 | `autoscaling.targetCPU` | `70` | Percent of `resources.requests.cpu`. `null` leaves CPU out. |
 | `autoscaling.metrics` | `[]` | More metrics, as in `spec.metrics`. |
 | `autoscaling.behavior` | `{}` | As in `spec.behavior`. |
+| `installationKey.existingSecret.name` | `""` | **Required.** The Secret with the key of this installation. |
+| `installationKey.existingSecret.key` | `"key"` | |
 | `database.existingSecret.name` | `""` | **Required.** The Secret with the URL. |
 | `database.existingSecret.key` | `"url"` | |
 | `database.caSecret.name` | `""` | A Secret with the certificate authority of the database. |

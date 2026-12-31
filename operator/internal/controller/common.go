@@ -193,8 +193,6 @@ type answer struct {
 	Version    string `json:"version"`
 	Message    string `json:"message"`
 	Fix        string `json:"fix"`
-	// RuntimeIDs are the runtime_id of the runtimes of a token that was stored.
-	RuntimeIDs []string `json:"runtime_ids"`
 }
 
 // text says why it isn't 0.

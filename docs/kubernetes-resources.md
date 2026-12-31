@@ -52,6 +52,9 @@ Short name: `bc`.
 | `imagePullPolicy` | `Always`, `IfNotPresent`, `Never` | `IfNotPresent` | ImagePullPolicy of the instances and of the operator's Jobs. |
 | `imagePullSecrets` | list of objects |  | ImagePullSecrets for the image. |
 | `imagePullSecrets[].name` | text |  | Name of the referent. This field is effectively required, but due to backwards compatibility is allowed to be empty. Instances of this type with an empty value here are almost certainly wrong. More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names |
+| `installationKeySecret` | object, required |  | InstallationKeySecret names the key of a Secret that has the installation key, which "botcore init" makes. The key is key by default. Every instance gets it as a file, and none starts without it. The operator never makes one. If another one is there, the instances are replaced one after the other, and those with a key that isn't the database's don't start. |
+| `installationKeySecret.key` | text |  | Key in the Secret. What it is by default is said where the reference is. |
+| `installationKeySecret.name` | text, required |  | Name of the Secret. |
 | `migration` | object |  | Migration bounds the Job that changes the tables. |
 | `migration.activeDeadlineSeconds` | integer | `1800` | ActiveDeadlineSeconds is how long the Job may take before it is stopped and tried again. No instance runs meanwhile. The versions of the tables that it has finished stay, and of the one that it was at, only the transaction that was going on is undone. So one transaction alone must take less. |
 | `networkPolicy` | object |  | NetworkPolicy limits who may connect to the instances. |
@@ -143,7 +146,7 @@ Short name: `bct`.
 | `active.grant` | text, required |  | Grant is a checksum of what the token may do. |
 | `active.id` | text, required |  | ID of the token, which is no secret. "botcore token list" shows it. |
 | `active.rotation` | text |  | Rotation is the one in the spec that the token was made for. |
-| `active.runtimeIDs` | list of texts |  | RuntimeIDs are the runtime_id that botcore's metrics have for the runtimes of a runner token. The pools are scaled by them. |
+| `active.runtimeIDs` | list of texts |  | RuntimeIDs are the runtime_id that botcore's metrics have for the runtimes of a runner token. The operator makes them from the names with the installation key, and the pools are scaled by them. |
 | `active.sha256` | text, required |  | SHA256 of the token, in hexadecimal, as botcore stores it. |
 | `active.since` | text, required |  | Since is when it was made or, for the active one, when it came into the Secret. |
 | `active.storeGeneration` | text |  | StoreGeneration is that of the database that is known to have the token. When it changes, the operator stores the same token again, because a restored database may not have it. |
@@ -166,7 +169,7 @@ Short name: `bct`.
 | `pending.grant` | text, required |  | Grant is a checksum of what the token may do. |
 | `pending.id` | text, required |  | ID of the token, which is no secret. "botcore token list" shows it. |
 | `pending.rotation` | text |  | Rotation is the one in the spec that the token was made for. |
-| `pending.runtimeIDs` | list of texts |  | RuntimeIDs are the runtime_id that botcore's metrics have for the runtimes of a runner token. The pools are scaled by them. |
+| `pending.runtimeIDs` | list of texts |  | RuntimeIDs are the runtime_id that botcore's metrics have for the runtimes of a runner token. The operator makes them from the names with the installation key, and the pools are scaled by them. |
 | `pending.sha256` | text, required |  | SHA256 of the token, in hexadecimal, as botcore stores it. |
 | `pending.since` | text, required |  | Since is when it was made or, for the active one, when it came into the Secret. |
 | `pending.storeGeneration` | text |  | StoreGeneration is that of the database that is known to have the token. When it changes, the operator stores the same token again, because a restored database may not have it. |

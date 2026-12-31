@@ -24,6 +24,7 @@ func TestInstall(t *testing.T) {
 	both(t, func(t *testing.T, mode string) {
 		o := usual()
 		o.typed = mode == operator
+		o.init = true // as the guide says: the installation begins with "botcore init"
 		s := install(t, mode, o)
 		s.connected(2)
 		s.load("steady=2&fragile=2&long=1&longms=2000" + typed(mode, 2))
@@ -31,6 +32,40 @@ func TestInstall(t *testing.T) {
 		if n := restarts(s.pods.list("server")); n != 0 {
 			t.Errorf("botcore was started again %d times", n)
 		}
+	})
+}
+
+// Without a name for the Secret of the installation key, the chart says how to make one. While
+// the Secret isn't there, nothing starts, and the operator says why. Once it is, all starts by
+// itself.
+func TestNoInstallationKey(t *testing.T) {
+	both(t, func(t *testing.T, mode string) {
+		needCluster(t)
+		s := prepare(t, "testnoinstallationkey-"+mode, mode)
+		s.database()
+		_, err := s.tryHelm("install", "installationKey.existingSecret.name=")
+		if err == nil || !strings.Contains(err.Error(), "botcore init") || !strings.Contains(err.Error(), "create secret generic "+keySecret+" --from-file=key=FILE") {
+			t.Fatalf("Helm doesn't say how to make the key: %v", err)
+		}
+		s.helm("install")
+		if mode == operator {
+			until(t, "the operator says that the Secret is missing", 2*time.Minute, func() (bool, error) {
+				o, err := s.tryGet("botcore/" + s.name)
+				if err != nil {
+					return false, err
+				}
+				status, reason := o.condition("Degraded")
+				return status == "True" && reason == "SecretMissing", fmt.Errorf("Degraded is %s (%s)", status, reason)
+			})
+		} else {
+			s.steady(10 * time.Second)
+		}
+		if n := s.pods.ready("server"); n != 0 {
+			t.Errorf("%d pods are ready without a key", n)
+		}
+		s.installationKey(keySecret)
+		s.ready()
+		s.connected(2)
 	})
 }
 
@@ -504,7 +539,8 @@ func TestTwoInstallations(t *testing.T) {
 		b.kubectl("exec", "botcore-postgres-0", "--", "psql", "-h", "127.0.0.1", "-U", "botcore", "-c", "CREATE SCHEMA third")
 		c := *b
 		c.name = "third-botcore"
-		c.sets = append(slices.Clone(small.sets), "database.schema=third")
+		c.sets = append(slices.Clone(small.sets), "database.schema=third", "installationKey.existingSecret.name=third-key")
+		c.installationKey("third-key")
 		c.helm("install")
 		c.ready()
 
@@ -595,6 +631,7 @@ func TestUninstall(t *testing.T) {
 	both(t, func(t *testing.T, mode string) {
 		needCluster(t)
 		s := prepare(t, "testuninstall-"+mode, mode)
+		s.installationKey(keySecret)
 		s.database()
 		before := s.everything()
 		s.helm("install")

@@ -15,10 +15,31 @@ You need Kubernetes 1.30 or newer, Helm 3 or 4, and a Postgres. The chart brings
 
 ## Install
 
-Make a namespace, and a Secret with the URL of the database:
+Make a namespace, and then the installation key:
 
 ```sh
 kubectl create namespace botcore
+botcore init
+```
+
+`botcore init` makes the key and shows it once. **Save it in a password manager or an encrypted vault.** Then it
+offers to make the Secret `botcore-installation-key` with your own `kubectl`: answer with the namespace `botcore`.
+If you don't want that, or may not make Secrets, it writes the key to a file and prints the command that makes the
+Secret from it. In a script, these two do the same:
+
+```sh
+botcore key create --output FILE
+kubectl -n botcore create secret generic botcore-installation-key --from-file=key=FILE
+```
+
+Every instance gets the key as a file that it can only read, and none starts without it. The database never has
+it. If you lose it, no thread, message or token is lost. But you then need a new one, and
+[replacing it](#another-installation-key) stops all instances, changes the identifiers in metrics and traces and
+ends the page tokens that are in use.
+
+Then make a Secret with the URL of the database:
+
+```sh
 kubectl -n botcore create secret generic botcore-database \
   --from-literal=url='postgres://botcore:PASSWORD@db.example.com/botcore?sslmode=verify-full'
 ```
@@ -36,8 +57,11 @@ Then install the chart:
 
 ```sh
 helm install botcore oci://ghcr.io/prettysmartdev/charts/botcore --version VERSION \
-  -n botcore --set database.existingSecret.name=botcore-database
+  -n botcore --set installationKey.existingSecret.name=botcore-installation-key \
+  --set database.existingSecret.name=botcore-database
 ```
+
+Without the name of the key's Secret, the chart fails and says how to make it.
 
 The namespace can have the label `pod-security.kubernetes.io/enforce=restricted`. Every pod of the
 chart keeps to that.
@@ -112,6 +136,8 @@ A container reads the URL when it starts, and the operator can only compare the 
 
 `suspend: true` stops all instances and keeps the operator away from the database. Set it before you restore a database or move it, and set it back when the database and its URL are as they should be. [Then look at the tokens](#after-a-restore).
 
+A changed installation key replaces the instances one after the other too. A new instance whose key isn't the one that the database knows ends before it serves anything, so with a wrong key the update stops at its first pod and the old instances go on. Put the right key back, or [replace it for good](#another-installation-key). If the Secret is gone or has no key that can be used, nothing is changed and what runs goes on, but a pod that has to start again can't.
+
 ### Without the operator
 
 If the tables stay as they are, `helm upgrade` is all. It replaces the pods one after the other, and
@@ -151,6 +177,29 @@ only if the upgrade left the tables alone, or restore a backup from before it.
   pods never get ready, and the pods that run stay. Then go forward again, with `helm upgrade` to the newer version.
 
 Helm never changes the definitions of the resources, also not back. The newer ones do for an older operator.
+
+### Another installation key
+
+If the key is lost, or somebody has seen it who shouldn't, give the installation a new one. That is a downtime. No
+thread, message or token is lost, but the identifiers in metrics and traces change, and page tokens that are in use
+stop working.
+
+1. Stop all instances and wait until none runs: with the operator, `kubectl -n botcore patch botcore
+   botcore --type merge -p '{"spec":{"suspend":true}}'`. Without it, scale the Deployment to 0 as
+   [above](#without-the-operator).
+2. Make a new key with `botcore key create --output FILE`, and save it as you did the first one.
+3. Run `botcore key replace` with that file in `BOTCORE_INSTALLATION_KEY_FILE` and the URL of the database in
+   `BOTCORE_DATABASE_URL`, from where the database can be reached. It refuses while an instance is alive.
+4. Put the key into the Secret:
+
+   ```sh
+   kubectl -n botcore create secret generic botcore-installation-key --from-file=key=FILE \
+     --dry-run=client -o yaml | kubectl replace -f -
+   ```
+
+5. Start the instances again, with `"suspend":false` or with the number that there was, and delete the file.
+
+The operator then works out anew what botcore's metrics call the runtimes of each `RunnerPool`.
 
 ### Turns that run in a downtime
 
@@ -387,6 +436,9 @@ refuses the variable in `settings`. A
 setting that is wrong, such as a password or a certificate of Postgres that the URL doesn't accept, isn't waited
 for: the log says it at once.
 
+**Keep the policy on port 6222, the one for the other instances.** The instances let nobody in there who doesn't
+have the installation key. But whoever has the key and reaches the port can join them.
+
 ## Several installations
 
 - In several namespaces: install the chart in each. Each has its own operator, which looks after its
@@ -410,8 +462,8 @@ The operator installs botcore, migrates its database, makes tokens and runs runn
 
 ### Installations
 
-The chart makes this resource from its values. Without the chart, you write it yourself, with the URL of the database
-in a Secret as [above](#install):
+The chart makes this resource from its values. Without the chart, you write it yourself, with the installation key
+and the URL of the database in Secrets as [above](#install):
 
 ```yaml
 apiVersion: botcore.prettysmart.dev/v1alpha1
@@ -421,6 +473,7 @@ metadata:
 spec:
   image: ghcr.io/prettysmartdev/botcore:1.2.3
   replicas: 2
+  installationKeySecret: {name: botcore-installation-key}   # from "botcore init"
   database:
     urlSecret: {name: botcore-db}
 ```
@@ -430,7 +483,7 @@ kubectl get botcore,botcoretoken,runnerpool
 kubectl describe botcore botcore   # the conditions, and the Events of what happened
 ```
 
-The operator makes a Deployment, a Service, a ServiceAccount, a PodDisruptionBudget, a NetworkPolicy and, with `autoscaling`, a HorizontalPodAutoscaler, all with the name of the resource. The Secret `NAME-fingerprint` has a random key, with which the operator sees whether the database's URL has changed. They go with it when it is deleted. The database stays. If there is something with that name already that the operator hasn't made, it leaves it alone and says so.
+The operator makes a Deployment, a Service, a ServiceAccount, a PodDisruptionBudget, a NetworkPolicy and, with `autoscaling`, a HorizontalPodAutoscaler, all with the name of the resource. The Secret `NAME-fingerprint` has a random key, with which the operator sees whether the database's URL or the installation key has changed, without writing down either. They go with it when it is deleted. The database stays. If there is something with that name already that the operator hasn't made, it leaves it alone and says so.
 
 To upgrade, change `spec.image`. [What happens then](#with-the-operator) depends on the tables.
 
@@ -447,7 +500,7 @@ Each instance has `poolSize` connections, up to `catchUps` and one more for live
 | `Progressing` | Something is going on. The reason says what |
 | `Degraded` | Something is wrong. The reason and the message say what |
 
-Reasons of `Degraded`: `SecretMissing`, `CheckFailed`, `DowngradeRefused`, `OldLayout`, `InstanceSurvives`, `MigrationFailed`, `TooFewConnections`, `ConnectionBound`, `TablesNewer`, `NameTaken`, `ObjectRefused`. The last two come at a `BotcoreToken` and a `RunnerPool` as well. While a pool or its token is refused, its pods stay as they were and are still scaled.
+Reasons of `Degraded`: `SecretMissing`, `InstallationKeyInvalid`, `CheckFailed`, `DowngradeRefused`, `OldLayout`, `InstanceSurvives`, `MigrationFailed`, `TooFewConnections`, `ConnectionBound`, `TablesNewer`, `NameTaken`, `ObjectRefused`. The last two come at a `BotcoreToken` and a `RunnerPool` as well. `SecretMissing` and `InstallationKeyInvalid` say which Secret and which key of it, and never what is in it. While a pool or its token is refused, its pods stay as they were and are still scaled.
 
 Events: `RollingUpdate`, `Stopping`, `MigrationStarted`, `Migrated`, `GenerationRaised`, `UpgradeRefused`, and one with the reason of `Degraded` whenever that begins.
 
@@ -566,7 +619,7 @@ In the mode `HPA`, the adapter has to make the metric `botcore_runtime_turns_wan
 max by (runtime_id) (botcore_runtime_turns_ready) + max by (runtime_id) (botcore_runtime_turns_running)
 ```
 
-The metrics have an identifier in place of a runtime's name. The operator gets those of a pool's runtimes from botcore when it stores the token of the pool, and keeps them in the status of the `BotcoreToken` `NAME-runner`. So it has no token of its own, and a runtime needs no thread before its pool can be scaled. Until that token is stored, also in another database after a change or a restore, the condition `Scaling` is false with the reason `NumbersMissing`.
+The metrics have an identifier in place of a runtime's name. The operator works out those of a pool's runtimes from their names and the installation key, and keeps them in the status of the `BotcoreToken` `NAME-runner`. They follow the key when it changes. So it has no token of its own, and a runtime needs no thread before its pool can be scaled. Until the token of the pool is stored, also in another database after a change or a restore, and while the installation key can't be read, the condition `Scaling` is false with the reason `NumbersMissing`.
 
 ### The program
 

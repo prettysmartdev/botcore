@@ -54,6 +54,8 @@ spec:
           args: [serve, --wait, 30s]
           env:
             {{- include "botcore.databaseEnv" (list . (ternary .Values.pooler.urlKey .Values.database.existingSecret.key .Values.pooler.enabled)) | nindent 12 }}
+            - name: BOTCORE_INSTALLATION_KEY_FILE
+              value: /etc/botcore/installation-key/key
             - name: BOTCORE_DB_POOL_SIZE
               value: {{ int .Values.database.poolSize | quote }}
             {{- if not (kindIs "invalid" .Values.database.catchUps) }}
@@ -148,8 +150,10 @@ spec:
           securityContext:
             {{- include "botcore.securityContext" . | nindent 12 }}
           terminationMessagePolicy: FallbackToLogsOnError
-          {{- if or $tls .Values.database.caSecret.name }}
           volumeMounts:
+            - name: installation-key
+              mountPath: /etc/botcore/installation-key
+              readOnly: true
             {{- if $tls }}
             - name: tls
               mountPath: /etc/botcore/tls
@@ -160,16 +164,23 @@ spec:
               mountPath: /etc/botcore/database-ca
               readOnly: true
             {{- end }}
-          {{- end }}
-      {{- if or $tls .Values.database.caSecret.name }}
       volumes:
+        - name: installation-key
+          secret:
+            secretName: {{ .Values.installationKey.existingSecret.name }}
+            # For the group of the pod, which botcore runs with.
+            defaultMode: 0440
+            items:
+              - key: {{ .Values.installationKey.existingSecret.key }}
+                path: key
         {{- if $tls }}
         - name: tls
           secret:
             secretName: {{ $tls }}
         {{- end }}
+        {{- if .Values.database.caSecret.name }}
         {{- include "botcore.databaseVolume" . | nindent 8 }}
-      {{- end }}
+        {{- end }}
       topologySpreadConstraints:
         {{- if kindIs "invalid" .Values.topologySpreadConstraints }}
         {{- range list "kubernetes.io/hostname" "topology.kubernetes.io/zone" }}

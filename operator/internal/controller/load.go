@@ -152,18 +152,19 @@ func (r *PoolReconciler) readLoad(ctx context.Context, b *v1alpha1.Botcore) (map
 }
 
 // runtimeIDs are what the metrics call the runtimes of a pool. t is the token of its
-// runners, and botcore said them when it stored that. So the operator needs no token of
-// its own, and no thread has to be there. They change only with the database, and then
-// the token is stored again. Until that is done, those of the old one say nothing.
+// runners, whose status has them: see nameRuntimes. So the operator needs no token of its
+// own, and no thread has to be there. botcore lists a runtime once a token for it is
+// stored. So until the token is stored, also in a database that was restored, the numbers
+// don't have to be there.
 func runtimeIDs(p *v1alpha1.RunnerPool, b *v1alpha1.Botcore, t *v1alpha1.BotcoreToken) ([]string, error) {
 	a := t.Status.Active
 	switch {
 	case a == nil || a.Grant != grantOf(render.PoolToken(p)):
-		return nil, errors.New("the token of the runners isn't stored yet, and with that the operator learns what the metrics call the runtimes")
+		return nil, errors.New("the token of the runners isn't stored yet, and before that the metrics don't list their runtimes")
 	case b.Status.StoreGeneration != "" && !sameGeneration(a.StoreGeneration, b.Status.StoreGeneration):
 		return nil, errors.New("the database was restored, failed over or is another one, and the token of the runners isn't stored there again yet")
 	case len(a.RuntimeIDs) == 0:
-		return nil, errors.New("botcore hasn't said yet what its metrics call the runtimes")
+		return nil, errors.New("it isn't known what botcore's metrics call the runtimes, which takes the installation key. The BotcoreToken " + t.Name + " says why")
 	}
 	return slices.Sorted(slices.Values(a.RuntimeIDs)), nil
 }

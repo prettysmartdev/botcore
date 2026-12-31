@@ -48,6 +48,9 @@ func installRest(t *testing.T) error {
 		return err
 	}
 	must(t, apply(ctx, "default", namespace(botcoreNS, "restricted"), namespace(kitNS, "restricted")))
+	if err := installationKey(ctx); err != nil {
+		return err
+	}
 	if err := database(ctx); err != nil {
 		return err
 	}
@@ -149,6 +152,24 @@ func database(ctx context.Context) error {
 	}
 	_, err = kubectl(ctx, "rollout", "status", "-n", botcoreNS, "statefulset/botcore-postgres", "--timeout=300s")
 	return err
+}
+
+// keySecret is the Secret with the installation key that the values of the chart's examples
+// name.
+const keySecret = "botcore-installation-key"
+
+// installationKey makes a key as the guide says for a script, and a Secret with it. One that is
+// there stays: a cluster that was kept has a database that only takes that key.
+func installationKey(ctx context.Context) error {
+	there, err := kubectl(ctx, "get", "secret", "-n", botcoreNS, keySecret, "--ignore-not-found", "-o", "name")
+	if err != nil || there != "" {
+		return err
+	}
+	key, err := command(ctx, nil, "docker", "run", "--rm", "--network", "none", serverImage+":v1", "key", "create")
+	if err != nil {
+		return err
+	}
+	return apply(ctx, botcoreNS, object{"apiVersion": "v1", "kind": "Secret", "metadata": object{"name": keySecret}, "stringData": object{"key": key}})
 }
 
 // installBotcore installs or upgrades botcore, without its operator, and waits until it is

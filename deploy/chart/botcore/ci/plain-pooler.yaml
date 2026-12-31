@@ -1,6 +1,9 @@
 # Without the operator, behind the pooler.
 operator:
   enabled: false
+installationKey:
+  existingSecret:
+    name: botcore-installation-key
 database:
   existingSecret:
     name: botcore-database

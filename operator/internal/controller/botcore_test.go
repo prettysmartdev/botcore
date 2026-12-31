@@ -24,6 +24,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/operator/api/v1alpha1"
 	"github.com/prettysmartdev/botcore/operator/internal/render"
+	"github.com/prettysmartdev/botcore/server/installation"
 )
 
 func (w *world) image(name, image string) {
@@ -479,6 +480,103 @@ func TestURLChangesWhileAnotherSecretIsMissing(t *testing.T) {
 	w.run(true, func() bool { return w.replicas("b") == 2 && w.running("b", "botcore:1")() })
 }
 
+// Without the installation key, or with something else in its place, nothing is started and
+// what runs goes on. The operator never makes a key, and doesn't repeat what it has read.
+func TestSecretOfTheInstallationKey(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	const password = "hunter2-hunter2"
+	remove := func() {
+		w.must(w.c.Client.Delete(w.ctx(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: w.ns, Name: "installation-key"}}))
+	}
+	remove()
+	w.botcore("b", nil)
+	w.token("t", nil)
+	w.run(false, w.says("b", v1alpha1.Degraded, "SecretMissing"))
+	if s := w.status("b"); !strings.Contains(s.LastError, "there is no Secret installation-key") || !strings.Contains(s.LastError, "botcore init") {
+		t.Errorf("the last error is %q", s.LastError)
+	}
+	w.secretWith("installation-key", map[string]string{"another": w.installation.Reveal()})
+	w.run(true, func() bool { return strings.Contains(w.status("b").LastError, "nothing under the key key") })
+	w.secretWith("installation-key", map[string]string{"key": password})
+	w.run(true, w.says("b", v1alpha1.Degraded, "InstallationKeyInvalid"))
+	if w.has("b", &appsv1.Deployment{}) || w.commands != 0 || w.has("b-fingerprint", &corev1.Secret{}) {
+		t.Errorf("something was begun without a key: %d Jobs", w.commands)
+	}
+	w.giveKey(w.installation)
+	w.run(true, w.running("b", "botcore:1"))
+	w.run(false, w.active("t"))
+
+	// It is gone or wrong while instances run. The Jobs for tokens don't need it.
+	d := &appsv1.Deployment{}
+	w.get("b", d)
+	remove()
+	w.run(false, w.says("b", v1alpha1.Degraded, "SecretMissing"))
+	first := w.theToken("t").Status.Active.ID
+	w.changeToken("t", func(t *v1alpha1.BotcoreToken) { t.Spec.Rotation = "1" })
+	w.run(false, func() bool { return w.active("t")() && w.theToken("t").Status.Active.ID != first })
+	whole := w.installation.Reveal()
+	w.secretWith("installation-key", map[string]string{"key": whole[:len(whole)-3]})
+	w.run(false, w.says("b", v1alpha1.Degraded, "InstallationKeyInvalid"))
+	if s := w.status("b"); !strings.Contains(s.LastError, "What runs is left alone") {
+		t.Errorf("the last error is %q", s.LastError)
+	}
+	now := &appsv1.Deployment{}
+	if w.get("b", now); now.Generation != d.Generation || w.replicas("b") != 2 {
+		t.Errorf("the instances were changed, and there are %d", w.replicas("b"))
+	}
+	w.giveKey(w.installation)
+	w.run(false, w.running("b", "botcore:1"))
+	if w.get("b", now); now.Generation != d.Generation {
+		t.Error("the same key replaced the instances")
+	}
+	w.noSecrets()
+	if raw := w.describe() + w.logs.String(); strings.Contains(raw, password) {
+		t.Error("what was in the Secret is in a status, an Event or a log")
+	}
+}
+
+// The Secret has the key of another installation. The first new instance ends, because the
+// database has the other one's check value, and the old ones go on. With suspend the key is
+// replaced for good.
+func TestAnotherInstallationKey(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.botcore("b", nil)
+	w.run(false, w.running("b", "botcore:1"))
+	d := &appsv1.Deployment{}
+	w.get("b", d)
+	before := d.Spec.Template.Annotations[render.DatabaseAnnotation]
+	other := installation.NewKey()
+	w.giveKey(other)
+	o := w.operator()
+	for range 20 {
+		w.pass(o.round())
+		w.play()
+		serving := 0
+		for _, p := range w.pods(render.ServerSelector("b")) {
+			if ready(p) && p.DeletionTimestamp.IsZero() {
+				serving++
+			}
+		}
+		if serving != 2 || w.replicas("b") != 2 {
+			t.Fatalf("%d of %d instances serve", serving, w.replicas("b"))
+		}
+	}
+	w.get("b", d)
+	if after := d.Spec.Template.Annotations[render.DatabaseAnnotation]; after == before || w.running("b", "botcore:1")() {
+		t.Errorf("no instance was started with the other key: %s and %s", before, after)
+	}
+
+	w.change("b", func(b *v1alpha1.Botcore) { b.Spec.Suspend = true })
+	w.run(true, func() bool {
+		return w.status("b").Phase == phaseSuspended && len(w.pods(render.ServerSelector("b"))) == 0
+	})
+	w.databases["db"].key = other.Reveal() // "botcore key replace"
+	w.change("b", func(b *v1alpha1.Botcore) { b.Spec.Suspend = false })
+	w.run(true, w.running("b", "botcore:1"))
+}
+
 // copied makes a copy of the database, which postgres://copy leads to.
 func (w *world) copied() {
 	first := w.databases["db"]
@@ -655,7 +753,6 @@ func TestObjectThatIsRefused(t *testing.T) {
 func TestAddressOfARefusedBotcore(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	w.names["support"] = "r_1"
 	w.botcore("b", nil)
 	w.pool("p", nil)
 	w.token("t", nil)
@@ -827,7 +924,6 @@ func TestNothingIsWrittenWithoutNeed(t *testing.T) {
 	w.botcore("b", nil)
 	w.token("t", nil)
 	w.pool("p", nil)
-	w.names["support"] = "r_1"
 	w.run(false, func() bool { return w.running("b", "botcore:1")() && w.active("t")() && w.poolRuns("p")() })
 	for range 5 { // the last cleaning up
 		w.pass(w.operator().round())

@@ -277,6 +277,84 @@ func TestPortOfTheDatabase(t *testing.T) {
 	}
 }
 
+// Only the pods of botcore get the installation key, as a file that they can't write. No
+// variable has it, because those of a pod are easier to come by than its files.
+func TestInstallationKey(t *testing.T) {
+	type pod struct {
+		Containers []struct {
+			Env          []map[string]any
+			EnvFrom      []any
+			VolumeMounts []struct {
+				Name, MountPath string
+				ReadOnly        bool
+			}
+		}
+		InitContainers []any
+		Volumes        []struct {
+			Name   string
+			Secret struct {
+				SecretName  string
+				DefaultMode int
+				Items       []struct{ Key, Path string }
+			}
+		}
+	}
+	workloads := map[string]pod{}
+	manifest := render(t, helm4, newest, "-f", chart+"/ci/plain-pooler.yaml", "--set", "installationKey.existingSecret.name=the-key,installationKey.existingSecret.key=text")
+	for _, r := range resources(t, manifest) {
+		var o struct {
+			Kind     string
+			Metadata struct{ Name string }
+			Spec     struct{ Template struct{ Spec pod } }
+		}
+		if err := json.Unmarshal([]byte(r), &o); err != nil {
+			t.Fatal(err)
+		}
+		if len(o.Spec.Template.Spec.Containers) > 0 {
+			workloads[o.Kind+"/"+o.Metadata.Name] = o.Spec.Template.Spec
+		} else if strings.Contains(r, "the-key") {
+			t.Errorf("%s/%s names the Secret of the key", o.Kind, o.Metadata.Name)
+		}
+	}
+	if len(workloads) != 3 {
+		t.Fatalf("botcore, the migration and the pooler are expected, and there are %d", len(workloads))
+	}
+	for name, p := range workloads {
+		if name != "Deployment/botcore" {
+			if raw, _ := json.Marshal(p); strings.Contains(string(raw), "the-key") || strings.Contains(string(raw), "INSTALLATION_KEY") {
+				t.Errorf("%s gets the installation key: %s", name, raw)
+			}
+			continue
+		}
+		c := p.Containers[0]
+		file := ""
+		for _, e := range c.Env {
+			if e["name"] == "BOTCORE_INSTALLATION_KEY_FILE" {
+				file, _ = e["value"].(string)
+			} else if raw, _ := json.Marshal(e); strings.Contains(string(raw), "the-key") || e["name"] == "BOTCORE_INSTALLATION_KEY" {
+				t.Errorf("a variable has the key: %s", raw)
+			}
+		}
+		if file != "/etc/botcore/installation-key/key" || len(c.EnvFrom) != 0 {
+			t.Errorf("botcore reads its key from %q", file)
+		}
+		mounted := false
+		for _, m := range c.VolumeMounts {
+			if m.MountPath == filepath.Dir(file) {
+				mounted = m.ReadOnly && m.Name == "installation-key"
+			}
+		}
+		if !mounted {
+			t.Errorf("the key isn't mounted read-only: %+v", c.VolumeMounts)
+		}
+		for _, v := range p.Volumes {
+			if s := v.Secret; v.Name == "installation-key" && (s.SecretName != "the-key" || s.DefaultMode != 0o440 || len(s.Items) != 1 || s.Items[0].Key != "text" || s.Items[0].Path != "key") {
+				t.Errorf("the volume of the key is %+v", v)
+			}
+		}
+	}
+}
+
 // A tag can have characters at its ends that a label can't.
 func TestVersionLabel(t *testing.T) {
 	for tag, want := range map[string]string{"1.2_": "1.2", "_a.-": "a", "7": "7", strings.Repeat("a", 62) + "._b": strings.Repeat("a", 62), "1.2.3-rc.1": "1.2.3-rc.1"} {
@@ -293,6 +371,12 @@ func TestRefused(t *testing.T) {
 		what, set, says string
 	}{
 		{"no database", "database.existingSecret.name=", "make a Secret with the URL"},
+		{"no installation key", "installationKey.existingSecret.name=", "\"kubectl -n botcore create secret generic botcore-installation-key --from-file=key=FILE\""},
+		{"no installation key, without the operator", "operator.enabled=false,installationKey.existingSecret.name=", "\"botcore init\" makes both. In a script, run \"botcore key create --output FILE\""},
+		{"the installation key as a value", "installationKey.value=bck_1_A", "value"},
+		{"the installation key as a variable", "extraEnv[0].name=BOTCORE_INSTALLATION_KEY,extraEnv[0].value=x", "extraEnv"},
+		{"another file for the installation key", "extraEnv[0].name=BOTCORE_INSTALLATION_KEY_FILE,extraEnv[0].value=x", "extraEnv"},
+		{"the installation key in the settings", "settings.BOTCORE_INSTALLATION_KEY_FILE=x", "BOTCORE_INSTALLATION_KEY_FILE"},
 		{"an unknown value", "replicaz=3", "replicaz"},
 		{"an unknown value further down", "database.url=postgres://a:b@c/d", "url"},
 		{"a word for a number", "replicas=many", "replicas"},
@@ -334,7 +418,7 @@ func TestRefused(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.what, func(t *testing.T) {
 			t.Parallel()
-			_, errs, err := template(helm4, newest, "--set", "database.existingSecret.name=db", "--set", c.set)
+			_, errs, err := template(helm4, newest, "--set", "installationKey.existingSecret.name=key,database.existingSecret.name=db", "--set", c.set)
 			if err == nil {
 				t.Fatalf("the chart takes %s", c.set)
 			}
@@ -358,7 +442,7 @@ func TestNotRefused(t *testing.T) {
 		"operator.watchNamespaces={team-a},operator.install=false",
 		"operator.watchNamespaces={team-a},operator.enabled=false",
 	} {
-		render(t, helm4, newest, "--set", "database.existingSecret.name=db", "--set", set)
+		render(t, helm4, newest, "--set", "installationKey.existingSecret.name=key,database.existingSecret.name=db", "--set", set)
 	}
 }
 
@@ -405,7 +489,7 @@ func TestCopies(t *testing.T) {
 
 // ownSettings are those that the chart sets from other values.
 var ownSettings = []string{"BOTCORE_BUS", "BOTCORE_BUS_ADVERTISE", "BOTCORE_BUS_LISTEN", "BOTCORE_CATCH_UPS", "BOTCORE_DATABASE_URL", "BOTCORE_DB_POOL_SIZE", "BOTCORE_DRAIN_DELAY",
-	"BOTCORE_LISTEN", "BOTCORE_METRICS_TENANT_LABELS", "BOTCORE_OPS_LISTEN", "BOTCORE_STOP_TIMEOUT", "BOTCORE_TLS_CERT", "BOTCORE_TLS_KEY",
+	"BOTCORE_INSTALLATION_KEY", "BOTCORE_INSTALLATION_KEY_FILE", "BOTCORE_LISTEN", "BOTCORE_METRICS_TENANT_LABELS", "BOTCORE_OPS_LISTEN", "BOTCORE_STOP_TIMEOUT", "BOTCORE_TLS_CERT", "BOTCORE_TLS_KEY",
 	"BOTCORE_WAIT",  // --wait in the pod's command
 	"BOTCORE_TOKEN"} // a secret, so it belongs in extraEnv
 

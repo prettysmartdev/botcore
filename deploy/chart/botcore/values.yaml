@@ -1,6 +1,6 @@
 # The settings of the chart, with their defaults. README.md in this directory explains each,
-# and values.schema.json refuses names and types that aren't here. The one that you have to
-# set is database.existingSecret.name.
+# and values.schema.json refuses names and types that aren't here. The two that you have to
+# set are installationKey.existingSecret.name and database.existingSecret.name.
 
 # In place of the chart's name, and of <release>-<name>, in the names of the resources.
 nameOverride: ""
@@ -31,6 +31,16 @@ autoscaling:
   metrics: []
   # spec.behavior of the HorizontalPodAutoscaler.
   behavior: {}
+
+installationKey:
+  # A Secret in the release's namespace that you make, with the key of this installation.
+  # "botcore init" makes the key and the Secret. In a script it is:
+  #   botcore key create --output FILE
+  #   kubectl create secret generic botcore-installation-key --from-file=key=FILE
+  # Only the pods of botcore get it, as a file. Keep a copy of the key in a safe place.
+  existingSecret:
+    name: ""
+    key: key
 
 database:
   # A Secret in the release's namespace that you make. The key has the whole URL, such as

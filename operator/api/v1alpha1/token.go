@@ -168,7 +168,8 @@ type IssuedToken struct {
 	// +optional
 	StoreGeneration string `json:"storeGeneration,omitempty"`
 	// RuntimeIDs are the runtime_id that botcore's metrics have for the runtimes of a
-	// runner token. The pools are scaled by them.
+	// runner token. The operator makes them from the names with the installation key, and
+	// the pools are scaled by them.
 	// +optional
 	// +listType=atomic
 	RuntimeIDs []string `json:"runtimeIDs,omitempty"`

@@ -4,6 +4,7 @@
 # CloudNativePG.
 #
 #   kubectl create namespace botcore
+#   botcore init                               # the installation key, and a Secret with it
 #   kubectl -n botcore apply -f postgres.yaml
 #   helm install botcore oci://ghcr.io/prettysmartdev/charts/botcore -n botcore -f values-in-cluster.yaml
 apiVersion: v1

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,7 +23,9 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/prettysmartdev/botcore/operator/api/v1alpha1"
+	"github.com/prettysmartdev/botcore/operator/internal/render"
 	"github.com/prettysmartdev/botcore/operator/internal/scaling"
+	"github.com/prettysmartdev/botcore/server/installation"
 )
 
 // requests counts what is asked of the API, without the watches.
@@ -89,8 +92,7 @@ func (w *world) manager() (*requests, ctrl.Manager, func(what string, done func(
 // themselves, are quiet then, and take everything away again.
 func TestManager(t *testing.T) {
 	w := newWorld(t)
-	w.names["support"] = "r_1"
-	w.runtimes["r_1"] = scaling.Load{Running: 3}
+	w.runtimes[w.id("support")] = scaling.Load{Running: 3}
 	asked, m, until := w.manager()
 	w.botcore("b", nil)
 	w.pool("p", nil)
@@ -128,6 +130,25 @@ func TestManager(t *testing.T) {
 		t.Errorf("%d requests in 12 seconds, %d of which write: %q", len(all), writes, all)
 	}
 
+	// Another installation key is noticed at once, and so is the old one when it is back.
+	d := &appsv1.Deployment{}
+	w.get("b", d)
+	before := d.Spec.Template.Annotations[render.DatabaseAnnotation]
+	for _, key := range []installation.Key{installation.NewKey(), w.installation} {
+		w.giveKey(key)
+		given := time.Now()
+		until("another key", func() bool {
+			w.get("b", d)
+			return (d.Spec.Template.Annotations[render.DatabaseAnnotation] == before) == (key == w.installation) &&
+				slices.Equal(w.theToken("p-runner").Status.Active.RuntimeIDs, []string{key.RuntimeID("support")})
+		})
+		if took := time.Since(given); took > 30*time.Second {
+			t.Errorf("the key was noticed after %v", took)
+		}
+	}
+	until("the old key again", w.running("b", "botcore:2"))
+	w.noSecrets()
+
 	ctx, gone := w.ctx(), make(chan error, 1)
 	go func() {
 		ctx, cancel := context.WithTimeout(ctx, time.Minute)
@@ -155,8 +176,7 @@ func TestManager(t *testing.T) {
 // Installations whose instances never answer hold up nobody else.
 func TestInstallationsThatDontAnswer(t *testing.T) {
 	w := newWorld(t)
-	w.names["support"] = "r_1"
-	w.runtimes["r_1"] = scaling.Load{Ready: 25, Oldest: time.Second}
+	w.runtimes[w.id("support")] = scaling.Load{Ready: 25, Oldest: time.Second}
 	w.silent = []string{"s1", "s2", "s3"}
 	_, _, until := w.manager()
 	for i, name := range w.silent {

@@ -93,6 +93,29 @@
         }
       }
     },
+    "installationKey": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "existingSecret": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string",
+              "maxLength": 253,
+              "pattern": "^([a-z0-9]([-a-z0-9.]*[a-z0-9])?)?$"
+            },
+            "key": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 253,
+              "pattern": "^[-._a-zA-Z0-9]+$"
+            }
+          }
+        }
+      }
+    },
     "database": {
       "type": "object",
       "additionalProperties": false,
@@ -529,6 +552,8 @@
                 "BOTCORE_DATABASE_URL",
                 "BOTCORE_DB_POOL_SIZE",
                 "BOTCORE_DRAIN_DELAY",
+                "BOTCORE_INSTALLATION_KEY",
+                "BOTCORE_INSTALLATION_KEY_FILE",
                 "BOTCORE_LISTEN",
                 "BOTCORE_METRICS_TENANT_LABELS",
                 "BOTCORE_OPS_LISTEN",

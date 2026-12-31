@@ -1,4 +1,7 @@
 # A Botcore for an operator that another release has, with a fixed number of pods.
+installationKey:
+  existingSecret:
+    name: botcore-installation-key
 database:
   existingSecret:
     name: botcore-database

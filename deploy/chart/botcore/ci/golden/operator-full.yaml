@@ -794,6 +794,9 @@ spec:
   imagePullPolicy: IfNotPresent
   imagePullSecrets:
     - name: registry
+  installationKeySecret:
+    key: key
+    name: botcore-installation-key
   database:
     urlSecret:
       name: botcore-database

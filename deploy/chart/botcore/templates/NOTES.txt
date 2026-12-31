@@ -4,6 +4,8 @@
 botcore {{ default .Chart.AppVersion .Values.image.tag }} is at {{ $scheme }}://{{ $name }}.{{ $ns }}.svc:{{ int .Values.service.port }}
 
 It takes {{ include "botcore.connectionsPerPod" . }} connections per pod at most, and {{ mul (include "botcore.connectionsPerPod" .) (include "botcore.maxPods" .) }} with {{ include "botcore.maxPods" . }} pods, which is the most there are during a rolling update.
+
+The key of this installation is in the Secret {{ .Values.installationKey.existingSecret.name }}. Keep a copy in a password manager or an encrypted vault: botcore stores it nowhere, and doesn't start without it.
 {{- if .Values.operator.enabled }}
 
 The operator makes the tables and then starts botcore. To see how far it is:

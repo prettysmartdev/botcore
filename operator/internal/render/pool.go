@@ -70,7 +70,7 @@ func Runners(p *v1alpha1.RunnerPool, b *v1alpha1.Botcore, tokenID string, replic
 		if t.CASecret != nil {
 			ref, optional = *t.CASecret, false
 		}
-		volumes = append(volumes, file("botcore-ca", ref, "ca.crt", optional))
+		volumes = append(volumes, file("botcore-ca", ref, "ca.crt", "ca.crt", optional))
 		mounts = append(mounts, corev1.VolumeMount{Name: "botcore-ca", MountPath: caDir, ReadOnly: true})
 		vars = append(vars, corev1.EnvVar{Name: "SSL_CERT_DIR", Value: caDir + ":/etc/ssl/certs"},
 			corev1.EnvVar{Name: "NODE_EXTRA_CA_CERTS", Value: caDir + "/ca.crt"})
