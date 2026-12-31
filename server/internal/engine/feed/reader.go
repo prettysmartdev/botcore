@@ -46,6 +46,9 @@ type reader struct {
 	// reader has noticed.
 	need    bus.Need
 	listens <-chan struct{}
+	// unread is when the reader found that the feed was behind what was stored,
+	// until a read that began after it.
+	unread  time.Time
 	dropped int // steps whose text it didn't get because it was behind
 }
 
@@ -385,6 +388,15 @@ func (f *Feed) live(ctx context.Context, r *reader, at *model.Cursor, sink Sink)
 	// that for want of asking.
 	defer f.listen(r)()
 	listens := r.listens
+	// What was stored while nobody here followed its tenant may not be read yet.
+	// Then the reader waits for one read that begins from now on, and no longer:
+	// with many writers there is always something that is not read.
+	f.locked(func() {
+		if f.behind() {
+			r.unread = time.Now()
+			f.news.Poke()
+		}
+	})
 	quiet := time.NewTimer(f.o.Checkpoint)
 	defer quiet.Stop()
 	soon := time.NewTimer(0) // for early text that waits for its round
@@ -397,7 +409,7 @@ func (f *Feed) live(ctx context.Context, r *reader, at *model.Cursor, sink Sink)
 		events := r.queue
 		r.queue, r.bytes = nil, 0
 		to := f.to
-		live := r.waits && listens == nil && f.current(&r.goal)
+		live := r.waits && listens == nil && r.unread.IsZero() && f.current(&r.goal)
 		if live {
 			r.waits, r.goal = false, nil
 		}

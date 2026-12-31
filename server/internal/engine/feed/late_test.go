@@ -2,7 +2,10 @@ package feed_test
 
 import (
 	"encoding/json"
+	"fmt"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -246,4 +249,49 @@ func TestNowIsWhatAChecksSees(t *testing.T) {
 	if seen := got[0].Seen; !got[0].Held || seen.Generation != now.Generation || seen.Deletes != now.Deletes || now.At.Before(seen.At) {
 		t.Errorf("a check saw %+v, and the log's end says %+v", got[0], now)
 	}
+}
+
+// Events were stored for a tenant that no reader here follows, so the feed did
+// not read them when it was told. A reader of that tenant who comes then has
+// them before it hears that it has everything: the poll is an hour away.
+func TestUnreadTenantIsReadForAReaderWhoComes(t *testing.T) {
+	r := newRig(t, feed.Options{Poll: time.Hour})
+	other, thread := r.thread("other"), r.thread("acme")
+	keeps := r.follow(model.Selector{Under: model.Scope{"other"}}, feed.Start{})
+	r.live(keeps)
+	store := func(typ string) {
+		t.Helper()
+		r.mu.Lock()
+		l := r.leases[thread]
+		r.mu.Unlock()
+		r.ok(r.db.Store.Fenced(t.Context(), l, func(f store.Fenced) error {
+			_, err := f.Append(t.Context(), "", "", ev(typ))
+			return err
+		}))
+		r.feed.Heard(bus.Stored, "acme")
+	}
+	// A reader that was there before knows a place in the log, and goes.
+	was := r.follow(acme, feed.Start{})
+	r.live(was)
+	for i := range 20 {
+		was.stop()
+		<-was.done
+		was.mu.Lock()
+		from := was.cursor
+		was.mu.Unlock()
+		// The place is one that the feed has in memory, so the reader joins it
+		// without a read of its own.
+		store(fmt.Sprintf("unread %d", i))
+		was = r.follow(acme, feed.Start{Cursor: &from})
+		r.live(was)
+		was.mu.Lock()
+		got := slices.Clone(was.got)
+		was.mu.Unlock()
+		if len(got) != 1 || got[0] != fmt.Sprintf("unread %d", i) {
+			t.Fatalf("the reader heard that it has everything with the events %v after %d were stored", got, i+1)
+		}
+	}
+	// And the feed still serves the one who was there.
+	r.add(other, ev("for the other"))
+	r.events(keeps, "for the other")
 }

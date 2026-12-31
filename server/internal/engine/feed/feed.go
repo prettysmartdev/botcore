@@ -19,6 +19,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
@@ -125,6 +126,9 @@ type Feed struct {
 		sync.Mutex
 		tenants map[string]int
 	}
+	// unread is when the last wake-up for stored events came. Until a read that
+	// began after it, what is in memory is not all that there is.
+	unread atomic.Pointer[time.Time]
 
 	news    pace.Nudge // something was stored
 	deleted pace.Nudge // a thread was deleted
@@ -274,6 +278,12 @@ func (f *Feed) listen(r *reader) (stop func()) {
 // tenants are those that events were stored for, if the message says so. For
 // tenants without a reader here, the next look can wait for the poll.
 func (f *Feed) Heard(k bus.Kind, tenants ...string) {
+	if k.Has(bus.Stored) {
+		// First the note and then the look at who reads: a reader that comes at
+		// this moment is counted, or finds the note.
+		now := time.Now()
+		f.unread.Store(&now)
+	}
 	if k.Has(bus.Deleted) || k.Has(bus.Stored) && f.follows(tenants) {
 		f.news.Poke()
 	}
@@ -483,11 +493,23 @@ func (f *Feed) fresh() bool {
 	return !f.confirmed.IsZero() && time.Since(f.confirmed) <= 2*f.o.Poll+staleAfter
 }
 
+// behind reports whether something was stored that no read has looked for yet:
+// a wake-up came after the last read began, and maybe nobody read because no
+// reader here follows its tenants. A reader that comes now hears that it has
+// everything only after a read that began later. f is locked.
+func (f *Feed) behind() bool {
+	unread := f.unread.Load()
+	return unread != nil && !f.confirmed.After(*unread)
+}
+
 // confirm notes a read that vouches for what is kept, and tells the readers who
 // wait for one. f is locked.
 func (f *Feed) confirm(began time.Time) {
 	f.confirmed = began
 	f.readers.each(func(r *reader) {
+		if !r.unread.IsZero() && began.After(r.unread) {
+			r.unread = time.Time{}
+		}
 		if r.textless {
 			r.textless = false
 			f.offerTexts(r)
