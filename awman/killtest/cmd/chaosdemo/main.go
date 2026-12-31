@@ -121,7 +121,7 @@ func command(args []string, out io.Writer, o options) error {
 		if *killAwman == "yes" {
 			return errors.New("-kill-awman yes is for one machine: the API of Kubernetes can't kill one container of a pod")
 		}
-		co.guest = *guest
+		co.guest, co.botcore = *guest, filepath.Join(*bin, "botcore")
 		o.machine = false
 		w, err = newCluster(co)
 	} else {

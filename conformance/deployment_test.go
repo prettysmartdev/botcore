@@ -80,6 +80,7 @@ func tryDeploy(t *testing.T, s settings) (*deployment, error) {
 	}
 	d.env = append(append(os.Environ(), "BOTCORE_DATABASE_URL="+url, "BOTCORE_TOKEN="+d.token), s.env...)
 	testkit.Migrate(t, d.programs.botcore, d.env)
+	d.telemetry.secret(testkit.Key(t, d.programs.botcore, url)) // which Serve gives it
 	var err error
 	d.Botcore, err = testkit.Serve(t, s.addr, d.log, d.command)
 	d.url = d.URL()

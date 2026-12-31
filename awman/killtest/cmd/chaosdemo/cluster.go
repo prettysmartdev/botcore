@@ -31,6 +31,7 @@ type clusterOptions struct {
 	context, namespace string
 	kubectl, helm      string
 	charts             string // the directory with the two charts
+	botcore            string // the program for this machine, which makes the installation key
 	// The images: botcore's, that of the agent hosts with this program in it,
 	// the registry's, and that of the guests as Docker has it here.
 	botcoreImage, hostImage, registryImage, guest string
@@ -216,6 +217,14 @@ func (c *cluster) start(ctx context.Context) error {
 		return err
 	}
 	if _, err := c.kubectl(ctx, nil, "rollout", "status", "statefulset/botcore-postgres", "--timeout=300s"); err != nil {
+		return err
+	}
+	// The installation key, in the Secret that the example names.
+	key, err := c.run(ctx, nil, c.o.botcore, "key", "create")
+	if err != nil {
+		return err
+	}
+	if err := c.apply(ctx, object{"apiVersion": "v1", "kind": "Secret", "metadata": object{"name": "botcore-installation-key"}, "stringData": object{"key": key}}); err != nil {
 		return err
 	}
 	repository, tag := splitImage(c.o.botcoreImage)

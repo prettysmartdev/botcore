@@ -57,6 +57,10 @@ const (
 	tui        = "server/internal/tui"
 	instance   = "server/internal/instance"
 	embedded   = "server"
+	// instkey makes every other key from the installation key. The rest of L0 is where it
+	// comes in, and installation is how programs outside name it.
+	instkey      = "server/internal/data/instkey"
+	installation = "server/installation"
 	// botcoretest is for the tests of programs outside.
 	botcoretest = "server/botcoretest"
 	schemas     = "proto/..."
@@ -94,6 +98,8 @@ var rules = []rule{
 		pkgs:  []string{"server/internal/data/store/internal/ops"},
 		may:   []string{model, "server/internal/data/store", "server/internal/data/tree"},
 	},
+	// The key goes to every layer, so what makes keys from it stands on nothing.
+	{layer: "L0 installation key", pkgs: []string{instkey}},
 	{layer: "L0 data", pkgs: []string{l0}, may: []string{driver, l0}, tests: []string{await}},
 	// The queue suite runs a queue on a real store.
 	{layer: "L1 queue suite", pkgs: []string{queuetest}, may: []string{driver, l0, l1, dbtest, await}},
@@ -129,7 +135,7 @@ var rules = []rule{
 		may:   []string{driver, model, l2},
 		tests: []string{l0, await},
 	},
-	{layer: "L3 cli", pkgs: []string{cli}, may: []string{driver, tokens, model, config, l2, cli, telemetry}, tests: []string{dbtest, await}},
+	{layer: "L3 cli", pkgs: []string{cli}, may: []string{driver, tokens, model, config, instkey, l2, cli, telemetry}, tests: []string{dbtest, await}},
 	{
 		// The view in a terminal is a client like any other. Its tests give it a
 		// botcore and a runner.
@@ -151,17 +157,26 @@ var rules = []rule{
 		layer: "L4 entry",
 		pkgs:  []string{"server/cmd/botcore"},
 		may:   []string{driver, config, l2, cli, tui, instance},
-		tests: []string{await},
+		// Its tests run the whole program. Those of the installation key look for
+		// every key that is made from it, in the database and in what is sent there.
+		tests: []string{schemas, dbtest, instkey, await},
 	},
 	{
 		// The library that a program embeds. Its tests make calls to it.
 		layer: "L4 entry",
 		pkgs:  []string{embedded},
-		may:   []string{driver, config, l2, instance},
+		may:   []string{driver, config, instkey, installation, l2, instance},
 		tests: []string{schemas, await},
 	},
+	{
+		// The key as programs outside have it. They see its text and no type of L0.
+		layer: "L4 installation",
+		pkgs:  []string{installation},
+		may:   []string{instkey, model},
+		shows: []string{installation},
+	},
 	// The helper for tests of programs, on what a program that embeds botcore has.
-	{layer: "L4 test helper", pkgs: []string{botcoretest}, may: []string{embedded}, tests: []string{driver}},
+	{layer: "L4 test helper", pkgs: []string{botcoretest}, may: []string{embedded, installation}, tests: []string{driver}},
 
 	// Every package of the SDK but those of wire is public, so what one shows is API,
 	// and Go keeps nobody from showing a type of an internal package.
@@ -250,7 +265,7 @@ var rules = []rule{
 	{
 		layer: "example",
 		pkgs:  []string{"example/..."},
-		may:   []string{"sdk/...", "example/...", embedded, driver},
+		may:   []string{"sdk/...", "example/...", embedded, installation, driver},
 		tests: []string{queuetest, bridgetest, testkit, botcoretest},
 	},
 	// A conformance runner is a program on an SDK's public packages.
@@ -265,10 +280,11 @@ var rules = []rule{
 	{layer: "test kit", pkgs: []string{testkit}},
 	{
 		// The operator for Kubernetes reads botcore's metrics. What it wants from the
-		// database, the botcore binary does in a Job.
+		// database, the botcore binary does in a Job. What the metrics call a runtime, it
+		// works out from the installation key.
 		layer: "operator",
 		pkgs:  []string{"operator/..."},
-		may:   []string{"server/token", "operator/..."},
+		may:   []string{"server/token", "server/installation", "operator/..."},
 	},
 	// The suite for Kubernetes knows botcore only from outside.
 	{layer: "e2e", pkgs: []string{"e2e/..."}, may: []string{core, "sdk/client", runtime, "e2e/..."}},

@@ -2,7 +2,7 @@
 // BOTCORE_TEST_DATABASE_URL and bin/botcore, which `make build` makes.
 
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -10,6 +10,7 @@ import * as net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 import { createClient } from "@connectrpc/connect";
 import type { Client } from "@connectrpc/connect";
@@ -124,7 +125,12 @@ export class World {
 
   async start({ address = "127.0.0.1:0", restarts = false }: StartOptions = {}): Promise<void> {
     assert.ok(existsSync(bin), `${bin} is not there; run make build`);
-    this.env = { BOTCORE_DATABASE_URL: this.database === "sqlite" ? this.#sqlite() : await this.#postgres(), BOTCORE_TOKEN: this.token };
+    const key = (await promisify(execFile)(bin, ["key", "create"])).stdout.trim();
+    this.env = {
+      BOTCORE_DATABASE_URL: this.database === "sqlite" ? this.#sqlite() : await this.#postgres(),
+      BOTCORE_INSTALLATION_KEY: key,
+      BOTCORE_TOKEN: this.token,
+    };
 
     assert.equal(await ended(this.program(bin, ["migrate"], this.env)), 0, this.logs.join(""));
     this.url = await this.#serve(address);

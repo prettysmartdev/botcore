@@ -73,9 +73,13 @@ func (l *local) begin(ctx context.Context, self string) error {
 	if out, err := migrate.CombinedOutput(); err != nil {
 		return fmt.Errorf("botcore migrate: %w\n%s", err, out)
 	}
+	key := filepath.Join(l.dir, "installation.key")
+	if out, err := exec.CommandContext(ctx, filepath.Join(l.bin, "botcore"), "key", "create", "--output", key).CombinedOutput(); err != nil {
+		return fmt.Errorf("botcore key create: %w\n%s", err, out)
+	}
 	l.botcoreAt = freeAddr()
 	l.core = &proc{name: "botcore", path: filepath.Join(l.bin, "botcore"), args: []string{"serve"}, log: filepath.Join(l.dir, "botcore.log"),
-		env: []string{db, "BOTCORE_TOKEN=" + token, "BOTCORE_LISTEN=" + l.botcoreAt, "BOTCORE_LEASE_TTL=" + l.lease.String(),
+		env: []string{db, "BOTCORE_INSTALLATION_KEY_FILE=" + key, "BOTCORE_TOKEN=" + token, "BOTCORE_LISTEN=" + l.botcoreAt, "BOTCORE_LEASE_TTL=" + l.lease.String(),
 			"BOTCORE_SWEEP_INTERVAL=100ms", "BOTCORE_MAX_ATTEMPTS=5"}}
 	if err := l.startBotcore(ctx); err != nil {
 		return err

@@ -104,10 +104,14 @@ func newEnv(t *testing.T, lease time.Duration) *env {
 	if out, err := migrate.CombinedOutput(); err != nil {
 		t.Fatalf("migrate: %v\n%s", err, out)
 	}
+	key := filepath.Join(dir, "installation.key")
+	if out, err := exec.Command(filepath.Join(bin, "botcore"), "key", "create", "--output", key).CombinedOutput(); err != nil {
+		t.Fatalf("key create: %v\n%s", err, out)
+	}
 	for range 10 {
 		e.addr = freeAddr(t)
 		e.botcore = &proc{name: "botcore", path: filepath.Join(bin, "botcore"), args: []string{"serve"},
-			log: filepath.Join(dir, "botcore.log"), env: []string{db, "BOTCORE_TOKEN=" + token, "BOTCORE_LISTEN=" + e.addr,
+			log: filepath.Join(dir, "botcore.log"), env: []string{db, "BOTCORE_INSTALLATION_KEY_FILE=" + key, "BOTCORE_TOKEN=" + token, "BOTCORE_LISTEN=" + e.addr,
 				"BOTCORE_LEASE_TTL=" + lease.String(), "BOTCORE_SWEEP_INTERVAL=100ms", "BOTCORE_MAX_ATTEMPTS=5",
 				"BOTCORE_DELETION_REDELIVERY=2s"}}
 		e.start(e.botcore)
