@@ -457,22 +457,78 @@ func (s *Store) TextSteps(ctx context.Context, keys []store.TextKey) ([]store.Te
 		threads, owners = append(threads, k.Lease.Thread), append(owners, k.Lease.Owner)
 		turns, steps = append(turns, turn), append(steps, step)
 	}
-	rows, err := s.pool.Query(ctx, `SELECT k.at, t.scope, t.root_id::text, coalesce((
-			SELECT s.attempts FROM steps s JOIN turns u ON u.id = s.turn_id
-			WHERE u.id = k.turn::uuid AND u.thread_id = t.id AND u.status = 'running'
-			  AND s.key = k.step AND s.state = 'begun' AND s.epoch = t.epoch), 0)
-		FROM unnest($1::bigint[], $2::text[], $3::bigint[], $4::text[], $5::text[], $6::text[]) AS k (at, thread, epoch, owner, turn, step)
-		JOIN threads t ON t.id = k.thread::uuid AND t.epoch = k.epoch AND t.owner = k.owner`,
-		at, threads, epochs, owners, turns, steps)
-	if err != nil {
-		return nil, dbErr(ctx, err)
+	for try := 1; ; try++ {
+		h, err := s.textHorizon(ctx)
+		if err != nil {
+			return nil, err
+		}
+		// A statement after the one that found the horizon, so it sees what every
+		// writer below the horizon stored. The row of feed is there without any key.
+		rows, err := s.pool.Query(ctx, `SELECT f.generation, f.pos_offset, f.deletes, k.at, coalesce(k.scope, ''), coalesce(k.root, ''), coalesce(k.attempts, 0)
+			FROM feed f LEFT JOIN (
+				SELECT k.at, t.scope, t.root_id::text AS root, coalesce((
+					SELECT s.attempts FROM steps s JOIN turns u ON u.id = s.turn_id
+					WHERE u.id = k.turn::uuid AND u.thread_id = t.id AND u.status = 'running'
+					  AND s.key = k.step AND s.state = 'begun' AND s.epoch = t.epoch), 0) AS attempts
+				FROM unnest($1::bigint[], $2::text[], $3::bigint[], $4::text[], $5::text[], $6::text[]) AS k (at, thread, epoch, owner, turn, step)
+				JOIN threads t ON t.id = k.thread::uuid AND t.epoch = k.epoch AND t.owner = k.owner
+			) k ON true`,
+			at, threads, epochs, owners, turns, steps)
+		if err != nil {
+			return nil, dbErr(ctx, err)
+		}
+		var i *int64
+		var scope, root string
+		var attempt int
+		var generation, offset int64
+		var seen store.Seen
+		clear(out)
+		_, err = pgx.ForEachRow(rows, []any{&generation, &offset, &seen.Deletes, &i, &scope, &root, &attempt}, func() error {
+			if i != nil {
+				seen.Generation, seen.At = generation, model.Position{N: h.id + offset}
+				out[*i] = store.TextState{Held: true, Attempt: attempt, Scope: model.ParseScope(scope), Root: root, Seen: seen}
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, dbErr(ctx, err)
+		}
+		if generation == h.generation {
+			return out, nil
+		}
+		// The generation was raised in between, and the horizon is of the old one.
+		s.textSeen.Store(nil)
+		if try == 5 {
+			return nil, fmt.Errorf("%w: %w, again and again", model.ErrUnavailable, errAgain)
+		}
 	}
-	var i int64
-	var scope, root string
-	var attempt int
-	_, err = pgx.ForEachRow(rows, []any{&i, &scope, &root, &attempt}, func() error {
-		out[i] = store.TextState{Held: true, Attempt: attempt, Scope: model.ParseScope(scope), Root: root}
-		return nil
-	})
-	return out, dbErr(ctx, err)
+}
+
+// textHorizonAge is how old the horizon may be that TextSteps says it saw. An
+// older one is still true, and only says less: text that arrives right after an
+// instance began to follow the log may be dropped there. So the checks of early
+// text, which follow each other without a pause under load, don't read the
+// table of locks each time.
+const textHorizonAge = 20 * time.Millisecond
+
+type textHorizon struct {
+	horizon
+	found time.Time
+}
+
+// textHorizon finds the horizon for TextSteps, or takes the last one.
+func (s *Store) textHorizon(ctx context.Context) (horizon, error) {
+	if h := s.textSeen.Load(); h != nil && time.Since(h.found) < textHorizonAge {
+		return h.horizon, nil
+	}
+	h := textHorizon{found: time.Now()}
+	var replays bool
+	if err := s.pool.QueryRow(ctx, horizonQuery).Scan(&h.generation, &replays, &h.id); err != nil {
+		return horizon{}, dbErr(ctx, err)
+	}
+	if replays {
+		return horizon{}, fmt.Errorf("%w: %w", model.ErrUnavailable, standby())
+	}
+	s.textSeen.Store(&h)
+	return h.horizon, nil
 }

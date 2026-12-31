@@ -170,6 +170,14 @@ const (
 const (
 	DroppedReader = "reader" // a reader was too slow
 	DroppedStore  = "store"  // what came before is not stored yet, and it got too much
+	// A piece came after its turn's end, after its thread went, or after its step
+	// began again.
+	DroppedLate = "late"
+	// The instance can't tell whether one of these happened: it began to follow the
+	// log after the piece was checked, or has forgotten.
+	DroppedUnknown = "unknown"
+	// The store has another generation than the piece.
+	DroppedGeneration = "generation"
 )
 
 // What a submit came to, for LabelOutcome.

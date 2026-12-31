@@ -356,8 +356,9 @@ type Store interface {
 	// aren't there are left out.
 	Threads(ctx context.Context, ids []string) ([]model.Thread, error)
 
-	// TextSteps reads, in one query and without a lock, which of the steps may
-	// produce text now. The answer has a state for each key, in the same order.
+	// TextSteps reads, without a lock, which of the steps may produce text now. The
+	// answer has a state for each key, in the same order. All states of one answer
+	// are from one look at the store, and have the same Seen.
 	TextSteps(ctx context.Context, keys []TextKey) ([]TextState, error)
 
 	// Notifier is how instances on this database can reach each other through
@@ -853,6 +854,23 @@ type TextState struct {
 	// Scope and Root are the thread's, if it is held.
 	Scope model.Scope
 	Root  string
+	// Seen is what the read knew of the store, if the thread is held.
+	Seen Seen
+}
+
+// Seen is how much of the store a read that found a step running had before it.
+// Whoever gets the step's text later, at any instance, can tell by it whether that
+// read could have missed something that they know: nothing that was stored before At
+// was hidden from it, and it saw every delete up to Deletes. No clock is in it.
+type Seen struct {
+	// Generation is the store's. In another one, At means nothing.
+	Generation int64
+	// At is a place in the log. The read saw every event before it, so the end of a
+	// turn that it found running, and the next attempt of a step, are not before it.
+	At model.Position
+	// Deletes is the store's count of deletes. A thread that the read found was not
+	// deleted by one of these.
+	Deletes int64
 }
 
 // Place is what access to a thread depends on.

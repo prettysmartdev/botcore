@@ -294,7 +294,7 @@ func (f *Feed) join(sel model.Selector, at model.Cursor, caughtUp bool) (*reader
 		}
 		f.active, f.generation, f.from, f.to, f.recent = true, at.Generation, at.At, at.At, nil
 		f.deletes, f.confirmed = -1, time.Time{} // not known yet
-		f.since = time.Now()
+		f.floor = at.At
 		f.started.Poke()
 	}
 	if f.generation != at.Generation {

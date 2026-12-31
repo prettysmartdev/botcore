@@ -194,11 +194,10 @@ func (e *Engine) SaveRefs(ctx context.Context, l model.Lease, refs map[string]st
 
 // EarlyText passes a piece of text on to the live readers here.
 func (e *Engine) EarlyText(ctx context.Context, l model.Lease, turn, key string, offset int64, text string) error {
-	arrived := time.Now()
 	t, of, err := e.Turns.Early(ctx, l, turn, key, offset, text)
 	if err != nil {
 		return err
 	}
-	e.Feed.Text(feed.Text{EarlyText: t, Scope: of.Scope, Root: of.Root, Arrived: arrived})
+	e.Feed.Text(feed.Text{EarlyText: t, Scope: of.Scope, Root: of.Root, Seen: of.Seen})
 	return nil
 }

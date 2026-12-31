@@ -142,16 +142,18 @@ type Feed struct {
 	// gone were dropped. It is zero if that read failed or there was none.
 	confirmed time.Time
 	// deletes is the store's count when threads that are gone were last dropped
-	// from here. gone are those, for as long as text of them may still come.
+	// from here, or -1 if they never were since the feed began to follow the log.
+	// gone are those threads, for as long as it helps to know them by name.
 	deletes int64
 	gone    map[string]time.Time
 	// ended are the turns whose end was read, for as long.
 	ended map[string]time.Time
-	// since is when the feed began to follow the log, or last dropped threads. It
-	// can't name the turns that ended and the threads that went before that if it
-	// kept nothing of them. So a piece of early text that arrived before it, for a
-	// step that isn't known here, is dropped.
-	since  time.Time
+	// floor is the place in the log before which the feed can't tell any more what
+	// happened: where it began to follow the log, or where it was when it last let
+	// go of a turn's end, a thread that went or a step. deletes says the same of
+	// deletes: of those up to it, the feed knows only the threads that it kept
+	// something of then, and below 0 it knows of none. Text uses both.
+	floor  model.Position
 	serial uint64
 
 	// halfway says that a read of the next page didn't get to its end. Only follow
@@ -495,7 +497,7 @@ func (f *Feed) forget(ctx context.Context, deletes int64, began time.Time) error
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.deletes, f.since = deletes, time.Now()
+	f.deletes = deletes
 	defer f.confirm(began)
 	// Nobody asked about the threads whose first text came meanwhile.
 	maps.DeleteFunc(f.texts, func(k stepKey, _ *step) bool { return !kept[k.thread] })
@@ -629,7 +631,8 @@ func (f *Feed) reload(ctx context.Context) error {
 	// for its own, and miss what lies between.
 	f.readers.each(func(r *reader) { r.leave(why) })
 	f.generation, f.from, f.to, f.recent, f.bytes, f.texts = p.Generation, p.End, p.End, nil, 0, map[stepKey]*step{}
-	f.since = time.Now()
+	// It kept nothing of the turns that ended and the threads that went so far.
+	f.floor, f.deletes = p.End, -1
 	f.confirmed = time.Time{} // until the next read
 	return nil
 }

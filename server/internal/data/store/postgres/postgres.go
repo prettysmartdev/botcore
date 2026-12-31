@@ -34,6 +34,8 @@ type Store struct {
 	readers func() (*pgxpool.Pool, error)
 	// catchUps is how many reads for single readers that pool has room for.
 	catchUps atomic.Int32
+	// textSeen is the last horizon that TextSteps found.
+	textSeen atomic.Pointer[textHorizon]
 	// txs has a place for each transaction of run: one less than the pool has
 	// connections. A transaction can wait for a lock. Heartbeats and lookups are
 	// single statements that don't, and there is always a connection for them.

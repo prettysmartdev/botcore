@@ -120,8 +120,8 @@ func (m *Metrics) ReaderBehind(ctx context.Context) {
 	m.feedBehind.Add(ctx, 1)
 }
 
-// TextDropped counts steps whose early text was dropped. reason is DroppedReader or
-// DroppedStore.
+// TextDropped counts steps whose early text was dropped. reason is DroppedReader,
+// DroppedStore, DroppedLate, DroppedUnknown or DroppedGeneration.
 func (m *Metrics) TextDropped(ctx context.Context, reason string, steps int) {
 	if m == nil {
 		return
