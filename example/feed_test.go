@@ -161,8 +161,8 @@ func threadUnder(ctx context.Context, t *testing.T, c *client.Client, runtime st
 	}))(t)
 }
 
-// TestFailureBus kills the connections that carry the bus, again and again,
-// while turns run. Readers at both instances get every stored event, in order,
+// TestFailureBus kills the connections that carry the bus "postgres", again and
+// again, while turns run. Readers at both instances get every stored event, in order,
 // and the turns end.
 func TestFailureBus(t *testing.T) {
 	if os.Getenv("BOTCORE_TEST_DATABASE_URL") == "" {
@@ -171,7 +171,7 @@ func TestFailureBus(t *testing.T) {
 	const threads, turns, steps, chunks = 12, 2, 3, 12
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
-	e := newEnv(t, envOptions{instances: 2, leaseTTL: 10 * time.Second})
+	e := newEnv(t, envOptions{instances: 2, leaseTTL: 10 * time.Second, env: []string{"BOTCORE_BUS=postgres"}})
 	for i := range 2 {
 		e.local(i, fmt.Sprintf("r%d", i), nil, threads, writer(steps, chunks, 50*time.Millisecond))
 	}
