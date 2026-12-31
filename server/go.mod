@@ -3,13 +3,13 @@ module github.com/prettysmartdev/botcore/server
 go 1.26.0
 
 require (
-	charm.land/bubbletea/v2 v2.4.1
+	charm.land/bubbletea/v2 v2.4.2
 	connectrpc.com/connect/v2 v2.2.0
-	github.com/charmbracelet/x/ansi v0.12.2
+	github.com/charmbracelet/x/ansi v0.12.4
 	github.com/go-logr/logr v1.4.4
 	github.com/mattn/go-isatty v0.0.24
-	github.com/prettysmartdev/botcore/proto v0.0.0-20261227110032-0ed9586501ef
-	github.com/prettysmartdev/botcore/sdk v0.0.0-20261227110032-0ed9586501ef
+	github.com/prettysmartdev/botcore/proto v0.0.0-20261230024436-549494a4e9a7
+	github.com/prettysmartdev/botcore/sdk v0.0.0-20261230024436-549494a4e9a7
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
 	github.com/prometheus/otlptranslator v1.0.0
@@ -27,19 +27,18 @@ require (
 )
 
 require (
-	connectrpc.com/connect v1.21.1 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/bits-and-blooms/bitset v1.30.3 // indirect
 	github.com/cenkalti/backoff/v7 v7.1.3 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/charmbracelet/colorprofile v0.4.3 // indirect
-	github.com/charmbracelet/ultraviolet v0.0.0-20261216112014-4a8c41abade1 // indirect
+	github.com/charmbracelet/ultraviolet v0.0.0-20261229074204-f495e02b24d4 // indirect
 	github.com/charmbracelet/x/term v0.2.2 // indirect
 	github.com/charmbracelet/x/termios v0.1.1 // indirect
 	github.com/charmbracelet/x/windows v0.2.2 // indirect
 	github.com/clipperhouse/displaywidth v0.11.0 // indirect
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
-	github.com/coder/websocket v1.8.15 // indirect
+	github.com/coder/websocket v1.8.17 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/google/uuid v1.6.0 // indirect
@@ -48,13 +47,13 @@ require (
 	github.com/mattn/go-runewidth v0.0.34 // indirect
 	github.com/muesli/cancelreader v0.2.2 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
-	github.com/ncruces/go-strftime v1.2.2 // indirect
+	github.com/ncruces/go-strftime v1.3.0 // indirect
 	github.com/pandatix/go-abnf v0.6.0 // indirect
 	github.com/prometheus/common v0.75.0 // indirect
 	github.com/prometheus/procfs v0.23.0 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect
-	github.com/xo/terminfo v1.3.2 // indirect
+	github.com/xo/terminfo v1.7.0 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.48.0 // indirect
 	go.opentelemetry.io/otel/log v1.48.0 // indirect
