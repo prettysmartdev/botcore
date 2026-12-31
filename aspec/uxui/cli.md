@@ -16,6 +16,7 @@ Top level command groups:
 - `botcore doctor`: check the database, the clock, the port and whether a runner and a client can connect
 - `botcore version`, or `botcore --version`: the version, the commit, and the versions of the schema and of the protocol
 - `botcore migrate`: bring botcore's own tables to this version. It says which versions it applied, or that there was nothing to do. It refuses tables that are newer than it, and those from before the first release, and changes nothing in them. With `--check` it only looks, see below.
+- `botcore key create`: make an installation key, and `botcore key replace`: give the database another one, see below
 - `botcore token`: create, add, list and revoke service, runner and admin tokens
 - `botcore tenants` and `botcore runtimes`: the names behind the identifiers in the metrics and the traces, see below
 - `botcore generation raise`: tell readers to reload after a restore that botcore can't notice by itself
@@ -28,11 +29,11 @@ Help:
 - `botcore token create service --scope TENANT[/TIER...] --verbs read,write,decide`: any of the three verbs, and the scope to stay within
 - `botcore token create runner --runtime NAME --tenant NAME [--spawn NAME]`: all can be repeated. `--spawn` names a runtime that the runner's turns may start children on and that it doesn't run itself. Those in `--runtime` need no `--spawn`. A token can't be changed, so another list takes another token.
 - `botcore token create admin`
-- `botcore token add KIND --id ID --sha256 HEX`, with the flags of `create` for that kind: stores a token that was made elsewhere, without seeing it. The Go package `server/token` makes such tokens. [`security.md`](../architecture/security.md) has the form. A repeat with the same id, hash, kind and grant changes nothing and is no failure, whatever the name is. Another hash, kind or grant under the id is refused, and so is a token that was revoked. For a runner token, the result has `runtime_ids`: the identifiers that the metrics have for its runtimes, in the order of the flags. They are the same whether a runtime has had a thread or not.
+- `botcore token add KIND --id ID --sha256 HEX`, with the flags of `create` for that kind: stores a token that was made elsewhere, without seeing it. The Go package `server/token` makes such tokens. [`security.md`](../architecture/security.md) has the form. A repeat with the same id, hash, kind and grant changes nothing and is no failure, whatever the name is. Another hash, kind or grant under the id is refused, and so is a token that was revoked. For a runner token, the result has `runtime_ids`: the identifiers that the metrics have for its runtimes, in the order of the flags. They are the same whether a runtime has had a thread or not. They are there only if the installation key is set, because they are made from it. With another key than the database's, the token is stored and the command fails with 1.
 - `botcore token list`: all tokens, also the revoked ones, without their secrets
 - `botcore token revoke ID`: the id from the list, which is also the part of the token after `bct_`. A token that is revoked already stays as it is. An id that no token has is a failure, except with `--if-exists`.
 - `create` and `add` also take `--name TEXT`, and all four take `--json`.
-- They work directly on the database in `BOTCORE_DATABASE_URL`. `create` prints the token alone to stdout and the rest to stderr, so a script can take it.
+- They work directly on the database in `BOTCORE_DATABASE_URL`, and need no installation key. `create` prints the token alone to stdout and the rest to stderr, so a script can take it.
 
 ### Migrate
 - `botcore migrate --check` changes nothing and waits for no migration that runs. It says whether there is something to do, by its exit code and with `--json`.
@@ -58,16 +59,17 @@ Help:
 ### Tenants and runtimes
 - `botcore tenants [ID...]` and `botcore runtimes [ID...]` print the identifier and the name of each tenant or runtime that has or had a thread, sorted by name. With identifiers from the metrics or the traces, such as `t_lmqmuyzth33n`, they print only those. One that nothing has is left out.
 - With `--json`, they print a list of objects with `id` and `name`. In the table the names are quoted, because a client can put any characters into the name of a runtime.
-- They work directly on the database in `BOTCORE_DATABASE_URL`, like `botcore token`, so whoever can use them can read everything there anyway.
+- They work directly on the database in `BOTCORE_DATABASE_URL`, like `botcore token`, so whoever can use them can read everything there anyway. They also need the installation key, because the identifiers are made from it. Without one they fail with 1, and with another one than the database's with 7.
 
 ### `botcore dev`
 `botcore dev [--dir DIR] [--port PORT] [--reset] [--postgres URL] [--json] [--no-tui] [--stop-with-stdin] [--listen HOST] [--unsafe-listen]`
 
 It is the same instance as that of `serve`, with a database, a port and a token that nobody has to choose.
-- `DIR` is `.botcore` by default. It holds `dev.db` (SQLite), `dev.env`, `dev.lock` and a `.gitignore` that keeps these files out of git. It has their exact names, those of the files that SQLite puts beside `dev.db`, and `.botcore-*` for files that are being written. So a `DIR` that becomes a project later shows git all of its own files, `.gitignore` included. Only in a directory with the name `.botcore` the `.gitignore` is hidden too.
-- It takes a `DIR` that is not there yet, that is empty, or that it made itself, which it sees by its `dev.lock`. It refuses any other one and changes nothing there, so `--dir .` in a project is an error. If only `dev.lock` is missing beside a `dev.db`, it says how to go on with that database. If `DIR` is a symbolic link, it uses the directory behind it, by the same rule. It refuses links in the place of `dev.lock`, `dev.db` and `dev.env`.
+- `DIR` is `.botcore` by default. It holds `dev.db` (SQLite), `dev.env`, `dev.key`, `dev.lock` and a `.gitignore` that keeps these files out of git. It has their exact names, those of the files that SQLite puts beside `dev.db`, and `.botcore-*` for files that are being written. So a `DIR` that becomes a project later shows git all of its own files, `.gitignore` included. Only in a directory with the name `.botcore` the `.gitignore` is hidden too.
+- It takes a `DIR` that is not there yet, that is empty, or that it made itself, which it sees by its `dev.lock`. It refuses any other one and changes nothing there, so `--dir .` in a project is an error. If only `dev.lock` is missing beside a `dev.db`, it says how to go on with that database. If `DIR` is a symbolic link, it uses the directory behind it, by the same rule. It refuses links in the place of `dev.lock`, `dev.db`, `dev.env` and `dev.key`.
+- It makes an installation key of its own at the first start, in `dev.key`, which only you can read. `--reset` deletes it with the database. Nobody has to keep it.
 - Every start brings the database to this version. If the tables are newer, or from before the first release, it stops and names `--reset`, which deletes the SQLite file.
-- `--postgres URL` uses that database instead. The start migrates it like any other, so don't name one that an older botcore still uses: that one can't go back. While it migrates, others can read there and not write: [`operations.md`](../devops/operations.md) says who waits for whom. `--reset` doesn't work with it, because the database can hold more than botcore's tables. The URL shows up in process lists, so leave a password to `PGPASSWORD` or `~/.pgpass`. The bus is `nats` then, as with `serve`, but takes connections only at a free port of this machine, so that several on one machine find each other and nobody else gets in. `BOTCORE_BUS_LISTEN` changes that.
+- `--postgres URL` uses that database instead. The start migrates it like any other, so don't name one that an older botcore still uses: that one can't go back. While it migrates, others can read there and not write: [`operations.md`](../devops/operations.md) says who waits for whom. `--reset` doesn't work with it, because the database can hold more than botcore's tables. The URL shows up in process lists, so leave a password to `PGPASSWORD` or `~/.pgpass`. The bus is `nats` then, as with `serve`, but takes connections only at a free port of this machine, so that several on one machine find each other and nobody else gets in. `BOTCORE_BUS_LISTEN` changes that. That database belongs to the `dev.key` of this `DIR` then: a `botcore dev` with another `DIR` has another key and is refused, with the exit code 7.
 - It listens on `127.0.0.1`. The port is the one in `--port`, else the one that the project had last if it can be had, else the first free one from the project's usual one on. That is one of 8080 to 8179, and comes from the path of `DIR`, so two projects seldom share it. After 8179 the search goes on at 8080. Another host needs `--listen`, and one that other machines can reach also `--unsafe-listen`.
 - The token is `botcore-dev-token-not-a-secret`, an admin token. No other botcore takes it. [`security.md`](../architecture/security.md) has more.
 - It prints the URL, the token, where the data is, and the two lines `BOTCORE_URL=…` and `BOTCORE_TOKEN=…`, which are also in `DIR/dev.env`. With `--json`, stdout gets one line of JSON with `pid`, `url`, `token`, `database` and `env_file` once it serves, and the log is in JSON.
@@ -79,7 +81,7 @@ It is the same instance as that of `serve`, with a database, a port and a token 
   - botcore stops or is killed, and the runner stays up: the runner goes on by itself, if botcore is back within about 10 seconds. After two thirds of a lease without a renewal the runner stops the turn. Then the same runner gets it again only 45 seconds after the lease has run out, and one that is started anew sooner.
   - Both are killed: once the lease has run out, and both have been up for 15 seconds.
   - `BOTCORE_LEASE_TTL` changes the lease, as a test that kills runners may want.
-- It takes the other settings from the environment. `BOTCORE_DATABASE_URL`, `BOTCORE_LISTEN`, `BOTCORE_TLS_CERT`, `BOTCORE_TLS_KEY` and `BOTCORE_TOKEN` are not used, and a warning says so if one is set.
+- It takes the other settings from the environment. `BOTCORE_DATABASE_URL`, `BOTCORE_LISTEN`, `BOTCORE_TLS_CERT`, `BOTCORE_TLS_KEY`, `BOTCORE_TOKEN` and the two settings of the installation key are not used, and a warning says so if one is set.
 - Ctrl-C stops it. Turns that weren't finished go on after the next start.
 - With `--stop-with-stdin`, it also stops in order, as on SIGTERM and with the exit code 0, when its standard input closes. That is for a program that starts it and may die without stopping it, such as a test runner that is killed: it holds the other end of a pipe, which the system closes with it. It doesn't matter that the log's pipe is closed then too. But one that is still open while nobody reads it can hold botcore up once it is full, also in its stop, as for any program. So that program has to read the log or send it to a file. What comes through the input is thrown away, and there is no view.
   - If the input closes before botcore serves, as with `</dev/null`, it says so and exits with 1. If something else is wrong too, it says that.
@@ -117,6 +119,25 @@ It is a client like any other: it shows and does what the token allows. The runn
 - If a file can't be written, those before it are taken back, so the next `new` starts from where this one did. Each file gets into its place whole. `--force` refuses a symbolic link in the place of `starter/` or of one of its files. A `package.json` that is a link stays as it is, and `new` prints the scripts to add.
 - The TypeScript files run without a build step, on Node 22.18 or later.
 
+### `botcore init`
+`botcore init` sets up an installation: it makes [the installation key](../architecture/security.md#the-installation-key), and helps to get it to where the instances read it. It asks questions, has no flags and needs no database.
+
+1. It shows the new key, this once. It says to save it in a password manager or an encrypted vault, and what losing it means. It goes on only after a `y` to the question whether the key is saved.
+2. If there is a `kubectl` whose current context may create Secrets, it offers to make a Kubernetes Secret. It shows the context, the cluster, the namespace and the name first, `botcore-installation-key` with the key under `key` by default. `y` makes it, `c` changes the namespace or the name, and anything else is a no. It never replaces a Secret that is there. The key goes to `kubectl` through its standard input and is in no argument.
+3. Without that, or after a no, it offers to write the key to a new file, `botcore-installation-key` by default, with the mode 0600. It never writes over a file.
+4. It prints the settings for the Helm chart, the operator and `botcore serve`. If it wrote a file, it also prints the command that makes the Secret from it.
+
+- Without a terminal for its input and its output, it exits with 1 and names `botcore key create`.
+- If the input ends before the key is saved, nothing is stored, and that key is of no use.
+- `--lang`, `--dir` and `--force` are flags of `botcore new`, and `init` says so, with the exit code 2.
+
+### Installation key
+- `botcore key create [--output FILE]` makes a key, for scripts. It prints the key alone to stdout and the rest to stderr. With `--output`, it writes the key to a new file with the mode 0600 instead and prints only where it is. If the file is there already, it changes nothing and exits with 1. It needs no database and reads no setting.
+- `botcore key replace` makes the key in `BOTCORE_INSTALLATION_KEY_FILE` or `BOTCORE_INSTALLATION_KEY` the one of the database in `BOTCORE_DATABASE_URL`, in place of the one that it was set up with. It is for a key that was lost, or that somebody else has seen. It takes no flags, and doesn't need the old key.
+  - It refuses with 1 while instances are alive on the database, and says how many. One that was killed counts for 10 seconds.
+  - If the database has this key already, it says so, changes nothing and exits with 0. Without a key it exits with 2.
+  - No thread, message or token changes. The identifiers in metrics and traces are new, and page tokens that were given out stop working.
+
 ### `botcore doctor`
 `botcore doctor [--url URL] [--dir DIR] [--json]` changes nothing, and says what to change for each check that fails:
 
@@ -125,7 +146,8 @@ It is a client like any other: it shows and does what the token allows. The runn
 | `database` | It can be reached. It is the one in `BOTCORE_DATABASE_URL`, else that of `botcore dev` in `DIR`. |
 | `schema` | Its version is the one that this binary needs |
 | `clock` | The clocks of the database and of this host are at most 5 seconds apart |
-| `bus` | Every instance that the database lists as alive answers at the address of its bus, as a NATS server does. Nothing is joined. Skipped on SQLite. From another network than the instances' it can fail while they hear each other |
+| `key` | The installation key is set, has the right form and is the one that the database was set up with. Without the database, only the first two. If neither setting of the key nor `BOTCORE_DATABASE_URL` is there, it is the `dev.key` of `botcore dev` in `DIR`. |
+| `bus` | Every instance that the database lists as alive answers at the address of its bus: it takes a certificate that is made from the installation key, and then speaks as a NATS server does. One with another key is named as such. Nothing is joined. Skipped on SQLite, and without a key. From another network than the instances' it can fail while they hear each other |
 | `port` | botcore answers there, or botcore could listen on the port, which is tried, if none has to be there |
 | `client`, `runner` | Both can connect. A token for only one of the two skips the other. The runner's call is refused once it has been let in, so it gets no turn. |
 
@@ -133,14 +155,15 @@ The address is `--url`, else `BOTCORE_URL`, else that of `botcore dev` in `DIR`,
 
 ### Flag structure
 Flag guidance:
-- Every setting has an environment variable and a flag of the same name. The flag wins. Only `serve` has these flags. That includes `--wait`, as `BOTCORE_WAIT`. The `--wait` of `migrate` and `token` is a flag only. `migrate`, `token`, `generation` and `doctor` take the URL of the database from the environment, because it is a secret. `dev`, `tui`, `new`, `doctor` and `version` have a few flags of their own.
-- Secrets are read from the environment only, so they don't show up in process lists. `botcore dev --postgres` and `botcore tui --token` are the exceptions, and both can be left out: Postgres reads `PGPASSWORD`, and `tui` reads `BOTCORE_TOKEN`.
+- Every setting has an environment variable and a flag of the same name. The flag wins. Only `serve` has these flags. That includes `--wait`, as `BOTCORE_WAIT`. The `--wait` of `migrate` and `token` is a flag only. `migrate`, `key replace`, `token`, `tenants`, `runtimes`, `generation` and `doctor` take the URL of the database from the environment, because it is a secret. `dev`, `tui`, `new`, `key create`, `doctor` and `version` have a few flags of their own.
+- Secrets are read from the environment only, or from a file that a setting names, so they don't show up in process lists. `botcore dev --postgres` and `botcore tui --token` are the exceptions, and both can be left out: Postgres reads `PGPASSWORD`, and `tui` reads `BOTCORE_TOKEN`.
 
 ### Inputs and outputs
 I/O Guidance:
 - stdout: results. `--json` for machine use. A new token is printed once.
 - stderr: logs and errors, and the usage after a mistake
-- The exit code is 0 on success, 2 for a mistake in the command line or in the value of a setting, and 1 on any other failure. `migrate`, `token add` and `token revoke` tell some failures apart, see above.
+- The exit code is 0 on success, 2 for a mistake in the command line or in the value of a setting, 7 for a wrong installation key, and 1 on any other failure. `migrate`, `token add` and `token revoke` tell some failures apart, see above.
+- 7 means that the installation key isn't the one that the database was set up with. `serve`, `dev`, `tenants` and `runtimes` can end with it. Trying again doesn't help. A key that is malformed, or both settings at once, is a mistake in a setting, so that is 2. `serve` without any key ends with 1.
 
 ### Errors
 An error says what is wrong and what to do about it. These come first for most people, so they have advice of their own:
@@ -149,6 +172,8 @@ An error says what is wrong and what to do about it. These come first for most p
 |---|---|
 | The token is missing or wrong | Create one, or take the one in `dev.env`. The token of `botcore dev` at another botcore is named as such. |
 | The tables are older or newer than the binary | `botcore migrate`, a newer binary, or `botcore dev --reset` |
+| There is no installation key | `botcore init`, or `botcore key create` in a script, and the names of the two settings |
+| The installation key is not the database's | Look at the two settings. If the key is lost, `botcore key replace` |
 | Another program has the port | Stop it, or listen elsewhere |
 | Another program has the SQLite file locked | Close it |
 | No runner has a runtime that a turn waits for | A line in the log names the runtime and those that are connected |

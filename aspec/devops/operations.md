@@ -6,6 +6,7 @@ Installation:
 - `botcore version` says which one runs.
 
 Setup and run:
+- Make the installation key once, with `botcore init` or `botcore key create`, and give the same one to every instance.
 - Run `botcore migrate`, then `botcore serve`.
 - Create a token for each service and runner. See [`uxui/setup.md`](../uxui/setup.md).
 
@@ -14,6 +15,8 @@ Environment variables:
 | Variable | Read by | Meaning |
 |---|---|---|
 | `BOTCORE_DATABASE_URL` | Server | Postgres URL (`postgres://…`) or SQLite file (`sqlite:PATH`). In the user, the password and the name of the database of a URL, `@` is written as `%40` and `/` as `%2F`. |
+| `BOTCORE_INSTALLATION_KEY_FILE` | Server | The path of a file with the installation key. No instance starts without a key, and all on a database need the same one. `botcore init` or `botcore key create` makes it. Only botcore's user should be able to read the file. |
+| `BOTCORE_INSTALLATION_KEY` | Server | The installation key itself, in place of the file. Both together are an error. The file is better: whoever can read the environment of the process can read this. |
 | `BOTCORE_BUS` | Server | `nats`, `postgres`, `memory` or `poll`: how instances tell each other of news. By default `nats` on Postgres and `memory` on SQLite, where `nats` is refused. Only `nats` brings live text from other instances at once. With the others it comes about a second later, with the stored text. Give all instances on a database the same one. |
 | `BOTCORE_BUS_LISTEN` | Server | Where the bus `nats` takes the connections of the other instances, by default `:6222`. Only they need to reach it, and nobody else should: see [`security.md`](../architecture/security.md). Several instances on one machine need a port each, and with port 0 each takes a free one. |
 | `BOTCORE_BUS_ADVERTISE` | Server | Where the other instances reach the bus of this one, as `host:port`. By default the host of `BOTCORE_BUS_LISTEN`, or else an address of the machine that isn't local to it, and the port that it listens on. An IPv6 address may come without brackets, as in `fd00::5:6222`: the port is what follows the last colon. |
@@ -81,7 +84,7 @@ botcore needs Postgres 15 or later, and refuses an older server when it starts.
 
 Connections to Postgres: each instance has a pool for calls, which has as many connections as the host has cores and at least 4, and one more, plus up to `BOTCORE_CATCH_UPS` and one more for live readers. The bus `postgres` takes 2 more, and `nats` none. `BOTCORE_DB_POOL_SIZE`, or else `pool_max_conns` in the database URL, sets the size of the pool. So with a pool of 8 an instance has at most 13: 8, and 5 for live readers. With the bus `postgres` it is 15. Transactions use all but one of its connections, which is left for heartbeats and token lookups, and those that don't come from a runner use three quarters of them at most. A write that waits for a thread that is locked has no connection between its tries, and neither has a submit, however long it waits. Only one per instance waits in Postgres itself, once it has tried for long enough. botcore asks for TCP keepalives on them after 15 seconds of silence, so that one to a host that vanished is closed within about half a minute.
 
-An embedded botcore takes the same settings under the same names, from the environment or wherever the program gets them. It has no use for `BOTCORE_LISTEN`, `BOTCORE_OPS_LISTEN` and the TLS files, and `BOTCORE_TOKEN` matters only if the program puts it on a port. With the bus `nats` it listens at `BOTCORE_BUS_LISTEN` like any other instance.
+An embedded botcore takes the same settings under the same names, from the environment or wherever the program gets them. The installation key can also come as a value, in `server.Options.InstallationKey`, which wins over the two settings. The package `server/installation` makes and reads such keys. It has no use for `BOTCORE_LISTEN`, `BOTCORE_OPS_LISTEN` and the TLS files, and `BOTCORE_TOKEN` matters only if the program puts it on a port. With the bus `nats` it listens at `BOTCORE_BUS_LISTEN` like any other instance.
 
 A misspelt setting doesn't start with the default:
 - Names that begin with `BOTCORE_` belong to botcore. The binary refuses one that is no setting, says which name it probably means, and lists every wrong one at once. The settings are what `botcore serve --help` lists.
@@ -90,7 +93,7 @@ A misspelt setting doesn't start with the default:
 - An embedded botcore sees only the names that it asks for. A program that takes the settings from its environment calls `server.CheckEnviron(os.Environ())` first.
 
 Secrets:
-- The database URL and service tokens come from the environment or a secret manager, never from the repository.
+- The installation key, the database URL and service tokens come from the environment, a file or a secret manager, never from the repository.
 - Model keys belong to runners. botcore never sees them.
 
 ### Behind a pooler
@@ -188,7 +191,7 @@ Stopping:
 Database migrations:
 - `botcore migrate` is a separate, explicit step. `botcore serve` refuses a schema version it doesn't know, and says what to do: migrate if the schema is older, and use a newer botcore if it is newer, because a schema never goes back.
 - The first version is 100. The layouts below it are from before the first release, and there is no upgrade from them. `botcore migrate` and `botcore serve` refuse such a database and change nothing in it. Use a new, empty database or Postgres schema, or drop botcore's tables, and run `botcore migrate`.
-- Version 101 adds what the lists of threads and runners need: the table `runners`, two indexes on `threads`, of which one replaces an older one, one on `turns`, and the table `installation` with the key of the page tokens. Building the indexes reads both tables whole, so it takes longer the more threads and turns there are. On Postgres:
+- Version 101 adds what the lists of threads and runners need: the table `runners`, two indexes on `threads`, of which one replaces an older one, one on `turns`, and the table `installation` with the key of the page tokens, which version 106 takes out again. Building the indexes reads both tables whole, so it takes longer the more threads and turns there are. On Postgres:
   - It begins by waiting for the transactions that have written to `threads` or `turns`, or have locked rows there. From then on, nobody can write to either until it is done, and everybody can read. A write that comes meanwhile waits, and fails as unavailable if that takes longer than it may.
   - Then it drops the old index on `threads`, in a transaction of its own. That waits for everybody who has read `threads` in a transaction that is still open, and until it has it, new reads and writes of `threads` wait too. The rest takes a moment. That comes after the later versions, whose tables are there by then. If it is interrupted, the database is at the newest version and works, and the next `botcore migrate` drops the index.
   - It doesn't get into the way of a transaction that has read or locked threads and writes them later. Only one that writes to `turns` first and to `threads` after that can end in a deadlock with it. botcore has none. Postgres then ends one of the two, and if that is the migration, nothing has changed and it can be run again.
@@ -204,10 +207,13 @@ Database migrations:
   - All of that is one transaction. After it, the migration goes once through all threads that are there and stores the runtimes of each tenant, 1000 threads in a transaction. With a million threads that took 11 seconds. It only reads `threads`. Whoever creates a thread waits only if the tenant has no other with this runtime and that transaction is just storing the two.
   - If it is interrupted before the end of that, the database is still at version 102, and the next `botcore migrate` does it again.
   - Then it stores the names of the threads that are there. It jumps from name to name in two indexes, so the time goes by how many tenants and runtimes there are and not by how many threads: with 300,000 threads of 100,000 tenants it took 3 seconds. It only reads `threads`, and it stores 1000 names at most in one transaction. Whoever creates a thread with a name that it is just storing waits for that transaction, which took less than 50 ms.
-  - At its end, every `botcore migrate` looks for names that are missing in the same way, and checks the identifiers, 5000 in a transaction. With 100,000 names that takes between one and two seconds if nothing is missing. If it is interrupted there, the next one does the rest.
+  - At its end, every `botcore migrate` looks for names that are missing in the same way. It makes no identifiers, because it has no installation key. If it is interrupted there, the next one does the rest.
 - Version 104 adds two columns to `turns`: how often a runner that stopped has handed the turn back, and whether it had run by then. It changes no row, so it takes a moment. On Postgres it waits for everybody who has used `turns` in a transaction that is still open, and holds up others meanwhile, as version 102 does.
 - Version 105 adds the table `instances`, where the instances find each other for the bus. It changes no other table and waits for nobody, so it takes a moment.
-- On Postgres each version has at least one transaction of its own. If one fails, those before it stay, and `botcore migrate` says which ones they are. The key of the page tokens is made at the end if it isn't there. A database that was empty gets all of them or none.
+- Version 106 takes the installation key out of the database. It makes the table `installation` anew, with only a check value of the key, which the first instance that starts stores. It empties the identifiers in `known_names`, and on Postgres it has the trigger of version 103 store names without them and drops the function `botcore_name_id`. It changes each row of `known_names` once and no other table, so the time goes by how many tenants and runtimes there are.
+  - Before you start the new instances, make a key with `botcore init` or `botcore key create`, and give it to every instance. `botcore migrate` needs none. The old key isn't carried over, and copies of the database from before still have it, but nothing uses it any more.
+  - Page tokens that were given out before are `invalid`, so a list that somebody is paging through begins again. The identifiers of tenants, runtimes and runners in the metrics and the traces change this once, so a dashboard or an alert that names one needs the new one.
+- On Postgres each version has at least one transaction of its own. If one fails, those before it stay, and `botcore migrate` says which ones they are. A database that was empty gets all of them or none.
 - **Which versions can run side by side.** botcore compares the version of the tables with the one that it was built for, and only the same one will do. It doesn't compare the versions of botcore.
   - `botcore serve`, a program that embeds botcore, and every command that opens the database check it when they start. They refuse tables that are older or newer. `botcore migrate` refuses only newer ones.
   - An instance that runs looks every 5 seconds. If a newer botcore has migrated the database, it stops working for good a second later: it takes no turns, ends its streams and answers every call with `unavailable`. It doesn't end, so that it can be seen: `/readyz` says `this instance is older than the database's tables`, the metric `botcore_schema_outdated` is 1, and the log has one error. Replace it.
@@ -219,6 +225,12 @@ Database migrations:
 - On Postgres, two `botcore migrate` for one schema go one after the other. Installations in other schemas of the same database don't wait for them.
 - botcore migrates only its own tables, never those of an app behind a bridge.
 
+Another installation key, because the old one is lost or somebody has seen it:
+- It is a downtime. Instances with different keys don't let each other in, and one with another key than the database's doesn't start, so the key can't be changed one instance after the other.
+- Stop all instances. Set the new key in place of the old one, and run `botcore key replace` with it. It refuses while an instance was alive within the last 10 seconds. Then start all instances with the new key.
+- No thread, message or token is lost. As after version 106, page tokens are `invalid` and the identifiers in metrics and traces are new.
+- On Kubernetes, stop the instances with `suspend`. A new key in the Secret alone replaces the instances one after the other, and the first new one ends, because its key isn't the database's. The old ones go on. [The guide](../../docs/kubernetes.md#another-installation-key) has the steps.
+
 Clocks:
 - The clocks of the machines may differ. On Postgres, everything on which instances have to agree is timed by the database's clock: leases, when a turn or a job is due, which runners are connected, the times in the log, and how long a turn has waited, in the metrics too.
 - An instance and a runner use their own clock only to measure how long something took or to wait, and that doesn't change when the clock is set: the drain and the stop, timeouts and pauses, how old a cached token is, and when a runner renews its leases. botcore gives a runner a lease as a duration and not as a time. The runner counts from before it asked, so it stops too early rather than too late.
@@ -227,7 +239,7 @@ Clocks:
 - When several instances notice a promotion at once, one of them raises the store generation, and the others see that it is done. So readers load their threads again once.
 
 Backup and restore:
-- The database is the only thing to back up.
+- The database is the only thing to back up regularly. The installation key isn't in it and never changes by itself: keep one copy of it in a safe place, and not with the backups. A database that was restored or copied needs the same key. With another one, no instance starts until `botcore key replace` has stored it.
 - Raise the store generation with `botcore generation raise` when the database is not simply the one it was. It works on the database itself, so do it before the instances start. Readers then reload their threads instead of trusting old cursors. One raise too many costs only that reload. On Postgres it waits for a transaction that has the events locked, such as an index build, for `BOTCORE_DB_LOCK_TIMEOUT`. Then it fails and has changed nothing: run it again. botcore does it by itself where it sees that something was restored.
 
 | What happened | Raise? |
@@ -330,9 +342,10 @@ Log lines to know. botcore logs to stderr, one line each, with the cause of trou
 | `bus: this instance hears all other instances again` | The end of that |
 | `bus: this instance can't run its NATS server` | It can't listen at `listen`, for example because another program or instance has the port. `err` says why. It tries again by itself, and polls meanwhile. |
 | `bus: this instance can't read which instances are alive` | The database is away. The connections to other instances stay as they are. |
-| `bus: this instance can't read the key of the installation` | The database is away at the start. The bus begins once the key is read, and until then the instance polls. |
+| `another installation key than the one that the database was set up with` | At the start, after `botcore serve:`. This instance has a wrong key, and ended with the exit code 7 before it served. Trying again doesn't help: look at `BOTCORE_INSTALLATION_KEY_FILE` or `BOTCORE_INSTALLATION_KEY`, and give it the key that the others have. |
+| `the installation key of this instance is not the database's any more` | `botcore key replace` ran while this instance started. It stops, with the exit code 7. Start it with the new key. |
 | `other instances use this database` | Once per start, with `postgres`, `poll` or `memory`: this bus carries no live text between instances, and `memory` nothing at all. `BOTCORE_BUS=nats` does both. |
-| `bus: messages that no instance of this installation made` | With `nats`: something else sends on the bus, or an instance of another version. The messages were dropped. `messages` counts them, and there is one line a minute. |
+| `bus: messages that no instance of this installation made` | With `nats`: messages that don't open with this installation's key or have an unknown form. As only instances with the key get in, that is mostly an instance of another version. The messages were dropped. `messages` counts them, and there is one line a minute. |
 | `bus: this instance can't hear others`, `bus: can't tell other instances` | With `postgres`: the connection for notifications broke. It is opened again by itself, and until then instances find things by polling. |
 | `bus: messages that are not botcore's were ignored` | Something else sends on botcore's notification channel. `messages` counts them, and there is one line a minute. |
 | `the tokens of open streams can't be checked`, `are checked again` | Between the two, a revoked token still has the streams it opened |
@@ -359,8 +372,8 @@ Metrics:
 - An instance answers 4 calls of `/metrics` at once. One counts until its page is written, for 30 seconds at most, or for 35 if an HTTP/2 connection has to be closed for that. One more gets a 503.
 - They can also be sent to an OpenTelemetry collector, see below. The names are the same.
 - A label never has the id of a thread, a turn, a runner or a token, and never a name that somebody chose. So whoever can read `/metrics` learns no name from it.
-- `tenant_id` and `runtime_id` stand for the first tier of the scope and for the runtime that the thread was created with. Each is `t_` or `r_` and 12 characters, such as `t_lmqmuyzth33n`: an HMAC of the name, with a key that is made from the one in botcore's table `installation`. It is the same on all instances and after each start, and in a backup that is restored. It changes only with that key, so with a new database or if somebody deletes the row. Then the next start makes a new key and stores all names under their new identifiers. Restart all instances after that: one that still runs goes on with the old ones.
-- The calls `ListTenants` and `ListRuntimes` give the name behind an identifier, to whoever has a token that may read: for its own tenant, or for all with an admin token: [`apis.md`](../architecture/apis.md) has them. `botcore tenants ID` and `botcore runtimes ID` print it from the database.
+- `tenant_id` and `runtime_id` stand for the first tier of the scope and for the runtime that the thread was created with. Each is `t_` or `r_` and 12 characters, such as `t_lmqmuyzth33n`: an HMAC of the name, with a key that is made from the installation key. It is the same on all instances and after each start, and in a backup that is restored and used with the same key. It changes only with that key, so after `botcore key replace`.
+- The calls `ListTenants` and `ListRuntimes` give the name behind an identifier, to whoever has a token that may read: for its own tenant, or for all with an admin token: [`apis.md`](../architecture/apis.md) has them. `botcore tenants ID` and `botcore runtimes ID` print it from the database, and need the installation key for that.
 - `BOTCORE_METRICS_TENANT_LABELS=false` leaves `tenant_id` out. It is for very many tenants. A metric has at most 2000 series in an instance. What comes after that is counted in one with the label `otel_metric_overflow`.
 - A program that embeds botcore passes an OpenTelemetry `MeterProvider` in `Options`. Without one, nothing is measured.
 
@@ -496,7 +509,7 @@ One turn of 5 steps, each with 3 events, from the submit to the end. The turns g
 - Telemetry asks the database nothing for a turn. On Postgres a turn like this has 113 round trips with it and without it, and a new thread has 3. A test holds that.
 - Metrics, and traces that aren't sampled, cost less than what the rounds of one row differ by, which is a tenth to a half.
 - A turn whose trace is sampled takes about 1.5 ms more of a processor, for its 15 or so spans. That has everything in it: making the spans, sending them and the stand-in for a collector that took them in the same process. If one turn in ten is sampled, that should come to about 0.15 ms for each turn. That number is reckoned and not measured.
-- With each new thread, the database looks whether the names of its tenant and its runtime are stored, and stores them with their identifiers if not. Postgres does it with a trigger at the commit. These are the medians of 14 rounds of 600 threads, with the trigger and without it in turns:
+- With each new thread, the database looks whether the names of its tenant and its runtime are stored, and stores them if not. Postgres does it with a trigger at the commit. These are the medians of 14 rounds of 600 threads, with the trigger and without it in turns:
 
   | | Postgres: known names | a new tenant | SQLite: known names | a new tenant |
   |---|---|---|---|---|
@@ -504,7 +517,7 @@ One turn of 5 steps, each with 3 events, from the submit to the end. The turns g
   | With | 0.58 ms | 0.79 ms | 0.40 ms | 0.46 ms |
 
   So on Postgres a thread takes about a seventh longer to create if its names are known. It has as many round trips as without. A test holds that Postgres makes no new plan for a thread, which would nearly double the time.
-- That was before the database also stored the runtimes of each tenant. In 6 rounds of 1000 threads with that and without it, on a machine that had other work, a thread with known names took as long as before, and one of a new tenant about 0.05 ms longer, on either database.
+- That was when the names were still stored with their identifiers, and before the database also stored the runtimes of each tenant. In 6 rounds of 1000 threads with that and without it, on a machine that had other work, a thread with known names took as long as before, and one of a new tenant about 0.05 ms longer, on either database.
 - Every 15 seconds each instance asks for the numbers of the whole database. With 2 million threads of 100,000 tenants on Postgres, that took 7 ms with 1000 turns that hadn't ended, 0.34 s with 100,000 and 0.86 s with a million. So it goes mostly by how much is unfinished and by how many tenants have some of it, and not by how much there is. In all of these the two large queries read only an index, right after a `VACUUM`. Between two of them, Postgres also has to look at rows that have changed. If nearly every turn that there is hasn't ended, Postgres reads both tables whole instead, which is right then: with 300,000 threads of 3000 tenants it did so at 300,000 turns, in 0.13 s, and not yet at 150,000. With 2 million it did so if none had ended, in 0.5 s, and not at 300,000.
 - `/metrics` is 8 kB for one tenant. For 100 it is 500 kB, in 8 ms. With the 2000 series for each metric that has tenants, the most that there can be of them, it is 9.5 MB and takes 0.11 s. Prometheus asks for it with gzip, which makes 350 kB of it and wasn't timed. With so many tenants, turn the labels off.
 

@@ -86,10 +86,19 @@ docker save botcore:dev botcore-agent-host:dev | sudo k3s ctr images import -
 
 ## 6. Install botcore
 
-With the Postgres of the examples, **which is for a machine of your own only**, and without the operator:
+First make [the installation key](../install.md#the-installation-key), without which botcore doesn't start, and a Secret with it:
 
 ```sh
 kubectl create namespace botcore
+(umask 077 && docker run --rm botcore:dev key create > botcore.key)
+kubectl -n botcore create secret generic botcore-installation-key --from-file=key=botcore.key
+```
+
+Save what is in the file in a password manager, and delete the file.
+
+Then install botcore with the Postgres of the examples, **which is for a machine of your own only**, and without the operator:
+
+```sh
 kubectl -n botcore apply -f deploy/chart/botcore/examples/postgres.yaml
 kubectl -n botcore rollout status statefulset/botcore-postgres
 helm install botcore deploy/chart/botcore -n botcore \

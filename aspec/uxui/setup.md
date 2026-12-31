@@ -32,11 +32,12 @@ In a container:
 
 - `--unsafe-listen` is needed there, because a published port arrives at the container's own address and not at its loopback. The token of `botcore dev` is no secret, so what keeps others out is the `127.0.0.1:` in `-p`. Without it, everybody who can reach the machine can do anything with this botcore. Other containers on the same Docker network can reach it in any case. Use the same port on both sides, because the URL that it prints and writes to `.botcore/dev.env` has the inner one.
 - A named volume belongs to user 65532 by itself. On Linux it can be the project instead, with `--user "$(id -u):$(id -g)" -v "$PWD:/data"`. Don't do that with Docker Desktop on macOS or Windows: there the directory is shared with a virtual machine, and SQLite's WAL and the lock on `.botcore` need locks and shared memory, which such a share doesn't promise. The database could be damaged, above all if a program outside the container opens it too.
-- To serve with a token of your own, the container has to listen on its own address too:
+- To serve with a token of your own, the container has to listen on its own address too. It also needs the installation key, in a file that user 65532 can read:
 
   ```sh
   docker run --rm -v botcore:/data -e BOTCORE_DATABASE_URL=sqlite:botcore.db ghcr.io/prettysmartdev/botcore migrate
   docker run -p 127.0.0.1:8080:8080 -v botcore:/data -e BOTCORE_DATABASE_URL=sqlite:botcore.db \
+    -v /path/to/botcore.key:/etc/botcore/key:ro -e BOTCORE_INSTALLATION_KEY_FILE=/etc/botcore/key \
     -e BOTCORE_LISTEN=0.0.0.0:8080 -e BOTCORE_TOKEN ghcr.io/prettysmartdev/botcore serve
   ```
 
@@ -52,13 +53,15 @@ On a developer's machine:
 
 Initial configuration of a server:
 - Point `BOTCORE_DATABASE_URL` at a Postgres database or a SQLite file.
+- Make the installation key with `botcore init`, or with `botcore key create --output FILE` in a script, save a copy of it in a safe place, and set `BOTCORE_INSTALLATION_KEY_FILE` to the file. All instances on the database get the same key.
 - Run `botcore migrate`, then `botcore serve`.
 - Create a runner token that names its runtimes and tenants, `botcore token create runner --runtime agent --tenant acme`, and give it to the runner together with botcore's URL, as `URL` and `Token` in the configuration of the SDK (`url` and `token` in TypeScript). The SDK reads no environment variables itself. If its agents spawn children on runtimes that other runners run, name those with `--spawn`.
 - Create a service token for each app: `botcore token create service --scope acme --verbs read,write,decide`.
 - `BOTCORE_TOKEN` for `botcore serve` is an admin token for the first start. A runner and a client can use it too.
 - For a single binary, embed the server module in a Go program instead. No tokens or ports are needed:
+  - Pass the installation key in `server.Options.InstallationKey`, as a `Key` of the package `server/installation`, or by the same settings. Keep it outside of the database.
   - Call `server.Migrate`, then `server.New`, and keep `Run` going for as long as the program works.
-  - If one of the two fails, `errors.Is` tells why: `server.ErrNotMigrated`, `ErrSchemaTooNew`, `ErrOldLayout`, which needs a new database, `ErrUnreachable`, which may pass, or `ErrConfig`.
+  - If one of the two fails, `errors.Is` tells why: `server.ErrNotMigrated`, `ErrSchemaTooNew`, `ErrOldLayout`, which needs a new database, `ErrUnreachable`, which may pass, `ErrWrongKey`, which needs the key that the database was set up with, or `ErrConfig`, also for a missing key.
   - Set `Handler` in the configuration of the SDK's runtime and client to the server's `Handler()`, in place of a URL and a token.
   - To stop, stop the runner first and botcore after it. If the process is killed instead, its turns go on after the next start, once the old leases have run out (`BOTCORE_LEASE_TTL`, 30 seconds by default) and botcore and the runner have been up for 15 seconds, or for one lease if that is shorter.
   - [`example/cmd/embedded`](../../example/cmd/embedded) is a complete program.

@@ -68,17 +68,18 @@ Each part of the model has one place that decides it. The behaviour itself is sp
 | Layer | Packages in `server/` | May import |
 |---|---|---|
 | Contract | `driver`, `token` | nothing of botcore's |
+| Installation key | `installation` | `internal/data/instkey`, `internal/data/model` |
 | L0 data | `internal/data/…` | `driver` |
 | L0 telemetry | `internal/telemetry` | nothing of botcore's |
 | L2 telemetry cost | `internal/telemetry/cost`, which has only tests | nothing. Its tests also L0, L1, L2 |
 | L1 engine | `internal/engine/…` | `driver`, L0, `internal/telemetry` |
 | L2 command | `internal/command` | `driver`, `token`, L0, L1, `internal/telemetry` |
-| L3 frontend | `internal/rpc`, `internal/cli`, `submit` | `driver`, L2, `internal/data/model`; `rpc` and `cli` also `internal/data/config` and `internal/telemetry`, `rpc` also `proto/`, and `cli` also `token` |
+| L3 frontend | `internal/rpc`, `internal/cli`, `submit` | `driver`, L2, `internal/data/model`; `rpc` and `cli` also `internal/data/config` and `internal/telemetry`, `rpc` also `proto/`, and `cli` also `token` and `internal/data/instkey` |
 | L3 view | `internal/tui` | `core` and `client` of the SDK |
 | L4 instance | `internal/instance` | `driver`, L2, `internal/rpc`, `internal/data/model`, `internal/data/config` |
-| L4 entry | `cmd/botcore`, the module's root package | `driver`, L2, `internal/instance`, `internal/data/config`; `cmd/botcore` also `internal/cli` and `internal/tui` |
+| L4 entry | `cmd/botcore`, the module's root package | `driver`, L2, `internal/instance`, `internal/data/config`; `cmd/botcore` also `internal/cli` and `internal/tui`, and the root package also `installation` and `internal/data/instkey` |
 | Test helper | `internal/await` | nothing of botcore's |
-| Test helper for others | `botcoretest` | the module's root package |
+| Test helper for others | `botcoretest` | the module's root package, `installation` |
 | Suites for drivers | `driver/queuetest`, `driver/bridgetest` | `driver`, `dbtest`, `await`, L0, L1; `bridgetest` also L2 |
 
 `internal/await` is how tests wait: for a condition or a value from a channel, with one deadline that is far longer than anything takes. The tests of every layer and the suites use it, and no other code.
@@ -94,6 +95,9 @@ Two suites say what a driver has to do: `queuetest` for a `Queue` and `bridgetes
 
 ### The form of tokens (`server/token`)
 Makes tokens in the form that botcore takes, and hashes them as botcore does. A program outside that hands out tokens uses it, and the command layer does too, so that there is one place that knows the form.
+
+### The installation key (`server/installation`)
+The public type `Key`, for programs that embed botcore or work beside it: `NewKey`, `ParseKey`, and `RuntimeID`, which says what the metrics call a runtime. An embedding program passes a key in `server.Options`, and the operator works out with it what to scale by. It adds nothing to `internal/data/instkey`.
 
 ### Layer 0: data (`server/internal/data`)
 Values, storage and configuration. No network besides the database, no goroutines of its own. A decision that needs what a transaction has read under a lock is made in that transaction, by pure rules in this layer and by the operations in `store/internal/ops`. All other policy belongs to the layers above.
@@ -114,7 +118,8 @@ Values, storage and configuration. No network besides the database, no goroutine
 - `dbtest`: a real database for one test, for the tests of every layer: Postgres if `BOTCORE_TEST_DATABASE_URL` is set, else a SQLite file.
 - `schema`: botcore's own tables, their numbered migrations and the schema version. It never touches an app's tables. Each database has its own migrations. A version number means the same on all of them, so a change adds a migration with the same number for each. The first is version 100 and makes all tables. Lower numbers are layouts from before the first release: both databases refuse them, because there is no upgrade from them. The classes of botcore's advisory locks are defined here too.
 - `config`: every setting, defined once with its name, environment variable, flag, default and whether it is secret, the one function that resolves them, and the check for variables that are no setting, which works from the same list. It takes the environment as a value. `ResolveDev` is the same for `botcore dev`, with other defaults for a few settings. `config/tuning.go` lists the values that are no settings, such as batch sizes and first retries. The parts of botcore have no defaults of their own: whoever builds one passes all values, and a missing one is an error.
-- `devdir`: the directory of `botcore dev`: its lock, which the system frees with the process, and the files next to the database.
+- `instkey`: the installation key: its form as text, the settings that it comes from, and every key that is made from it, the check value and the certificates of the bus included. No other code sees its bytes. It imports nothing of botcore's.
+- `devdir`: the directory of `botcore dev`: its lock, which the system frees with the process, the files next to the database, and the installation key of that project.
 
 ### Telemetry (`server/internal/telemetry`)
 The one place that names what botcore measures: every metric with its labels, and every span with its attributes.
@@ -123,7 +128,7 @@ The one place that names what botcore measures: every metric with its labels, an
 - It uses only the API of OpenTelemetry. The SDK, the exporters and Prometheus are in `cmd/botcore`, so a program that embeds botcore gets none of them and passes its own providers.
 - It also turns the context of a trace into the text that is stored with a turn, and back, so that whoever works on a turn next goes on in its trace.
 - The stores record nothing. What they know goes up in their results, and the engine records it after the commit. Telemetry never fails, blocks or reorders a write.
-- The labels and the attributes for tenants and runtimes have identifiers, and so has the attribute for runners. It gets them from what it is given: `model.NameIDs`, with a key from the one of the installation, which the database has. So all instances make the same ones, and the stores keep those of tenants and runtimes with the names. On Postgres a function of the migrations makes the same ones for the names that are stored. Nothing else makes such a label or attribute. The command layer reads the key once, and also puts the identifiers of the tenant and the runtime into each turn that goes to a runner, for the telemetry of the SDK.
+- The labels and the attributes for tenants and runtimes have identifiers, and so has the attribute for runners. It gets them from what it is given: `model.NameIDs`, with a key that is made from the installation key. So all instances make the same ones, and the stores keep those of tenants and runtimes with the names, once somebody has asked for one. The database makes none. Nothing else makes such a label or attribute. The command layer gets the key from the settings, and also puts the identifiers of the tenant and the runtime into each turn that goes to a runner, for the telemetry of the SDK.
 - What only the database knows, such as how many turns have not ended, one goroutine of the engine asks for every 15 seconds. A scrape reads the last answer and never waits for the database.
 - Its package comment says how to add a metric and a span.
 
@@ -137,7 +142,7 @@ Mechanics, with no knowledge of who is calling or over what. It trusts that Laye
 - `feed`: subscriptions. One shared poll for all of an instance's readers, wake-ups from the bus, catch-up with a limit that is shared fairly between tenants, and the early text that isn't stored yet, whichever instance got it. It drops a piece that comes too late, and tells the bus what its readers need the text of. It writes to `EventSink`, an interface the frontend implements, and drops early text for a slow one instead of waiting.
 - `bus`: the `Bus` interface with `memory`, `poll` and `notify`, and the bus over a `Carrier`. It carries kinds of things that happened, and limits how often others can wake an instance. A failing bus is logged and makes things slower. It never fails a call.
 - `bus.Carrier`: the interface for whatever moves messages between instances outside of the database. It gets sealed messages and labels, and knows nothing of what they mean. What a message holds, the seal, the labels, who listens to what, and what happens to a message that arrives are in `bus`, once for every carrier. Only a bus over a carrier brings early text to other instances. Redis can be another carrier later (#45).
-- `bus/natsbus`: the carrier over a NATS server in each instance. It starts the server, finds the other instances in the table `instances`, connects to them and says whether it hears them all. It is the only package that imports NATS.
+- `bus/natsbus`: the carrier over a NATS server in each instance. It starts the server, finds the other instances in the table `instances`, connects to them over mutual TLS and says whether it hears them all. It gets its certificate from the engine, which has it from `instkey`. It is the only package that imports NATS.
 - `outbox`: delivers the jobs that were stored with a commit, and retries until each is accepted, with the same ID each time. An instance takes a job for a minute before it sends it, so any number of them can share the work. Each queue is delivered on its own, so one that hangs holds up no other.
 - Presence: writes down which runners are connected here, for the list of runners. Nothing in the engine reads that.
 - `Engine`: owns all of the above and their goroutines. `NewEngine` checks and connects; `Run(ctx)` works until the context ends and then stops everything in order.
@@ -157,7 +162,7 @@ What botcore does, independent of how it was asked.
 Presentation and input only. Each holds no business strings, defaults or validation.
 
 - **RPC** (`server/internal/rpc`): the Connect handlers for `RuntimeService` and the client service. HTTP callback and stdio transports for runners, which carry the same messages, belong here too (planned). It is the only server package that imports the generated code. It reads the token and grant from the headers, reads and decodes a message within the limits, runs the operation and encodes the result. It implements `RunnerConn` and `EventSink`.
-- **CLI** (`server/internal/cli`): builds `serve`, `dev`, `tui`, `new`, `init`, `doctor`, `version`, `migrate`, `token` and `generation raise` from the catalogue. `serve` and `dev` run the same instance; `dev` prepares its configuration with `command.Dev`. The log of `dev` is written for a person here. Results go to stdout, logs and errors to stderr.
+- **CLI** (`server/internal/cli`): builds `serve`, `dev`, `tui`, `new`, `init`, `doctor`, `version`, `migrate`, `key`, `token`, `tenants`, `runtimes` and `generation raise` from the catalogue. `serve` and `dev` run the same instance; `dev` prepares its configuration with `command.Dev`. The log of `dev` is written for a person here. Results go to stdout, logs and errors to stderr.
 - **The view in a terminal** (`server/internal/tui`): what `botcore dev` and `botcore tui` show. It is a client: it talks to botcore over the network with a URL and a token, through the client part of the Go SDK, and imports nothing else of botcore's. So it can't show or do anything that another client can't, and shows a botcore elsewhere as it does one in its own process. Only the log of `botcore dev` reaches it another way, as lines that `cli` writes to it. `cmd/botcore` gives it to `cli` as a value. The library for terminals stays in this package.
 - **Submit in a transaction** (`server/submit`): the public Go package with which an app that shares the store's database submits a turn in its own transaction, and reads what became of it. It has the same grant, key, limits and errors as the submit operation, and puts the input into the inbox on the caller's `driver.Tx`. It needs no running instance in the app's process: any instance moves the inbox to the queue.
 
@@ -207,8 +212,8 @@ A change to the SDK is finished when it exists in every language and the conform
 - `awman/` (in progress, #27): the runner that drives the awman daemon on its machine, for coding agents in sandboxes. It imports the public API of `sdk/runtime`, as any user's runtime would, and stays outside the sandbox. All of it is internal to its binary, `botcore-awman`.
 - `ax/` (planned): the Google AX runtime and the server that runs in its sandbox. The runtime imports the public API of `sdk/runtime`, as any user's runtime would. The protocol between the two halves is private to `ax/`.
 - `npm/cli/`: the npm package `@botcore/cli`, a launcher for the binary. It knows the names and the checksums of a release's archives and nothing about what the binary does, so a new command needs no change there.
-- `operator/`: the operator for Kubernetes, a Go module and a binary of its own. It runs botcore's image, reads what `botcore migrate` and `botcore token` answer in their Jobs, and reads the metrics of a running botcore. It has no token of its own and never calls the API. So it imports `server/token`, to make tokens, and nothing else of botcore's. Inside, `api` has the resources, `render` makes the objects from them without a cluster, `scaling` and `instances` decide and count, and `controller` is the only part that writes to a cluster. The Helm chart in `deploy/chart` renders the same objects, and a test in `render` compares the two.
-- `example/`: an agent and its programs, one of which embeds botcore. It imports the public packages of the SDK, the module root of `server/` and `server/driver`, as a user's program would, and nothing else. Its tests also run the suites for drivers and use `botcoretest`, as another module would.
+- `operator/`: the operator for Kubernetes, a Go module and a binary of its own. It runs botcore's image, reads what `botcore migrate` and `botcore token` answer in their Jobs, and reads the metrics of a running botcore. It has no token of its own and never calls the API. So it imports `server/token`, to make tokens, `server/installation`, to work out what the metrics call the runtimes of a pool, and nothing else of botcore's. Inside, `api` has the resources, `render` makes the objects from them without a cluster, `scaling` and `instances` decide and count, and `controller` is the only part that writes to a cluster. The Helm chart in `deploy/chart` renders the same objects, and a test in `render` compares the two.
+- `example/`: an agent and its programs, one of which embeds botcore. It imports the public packages of the SDK, the module root of `server/`, `server/installation` and `server/driver`, as a user's program would, and nothing else. Its tests also run the suites for drivers and use `botcoretest`, as another module would.
 - `conformance/`: drives each SDK as a separate process against a real botcore, kills it at chosen points and compares what was stored. It imports neither side: it starts them as programs, so it cannot depend on how either is built. It uses the generated code to call the client API, and reads the journal, the refs and the outbox, which that API doesn't show, from the database, Postgres or SQLite. Runners reach botcore through a proxy in the suite, so a kill point is the same moment in every language and needs no code in a runner. The client and BFF parts are driven by commands to a second program, and what it says is compared with botcore's own API. These programs use only the SDK's public API: `conformance/runners/go` for Go, and `ts/src/conformance` for TypeScript, which the npm package leaves out. [`conformance/README.md`](../../conformance/README.md) has their contracts.
 - `e2e/`: the suite for Kubernetes, a Go module that is only tests and the programs that they run in a cluster: runners and a load generator, on `core`, `client` and `runtime` of the SDK. It knows botcore, the operator and the chart only from outside, by their images and through `kubectl` and `helm`, and looks into botcore's tables with `psql`.
 - `testkit/`: what tests that run whole processes share, those of `example/` and the conformance suite: it reserves an address, makes a token and an empty database, and starts, stops and kills a botcore or a runner. It is a module because the two are, and one of them may import neither side. It imports nothing of botcore's, only tests import it, and it is never published. `server` and `sdk` don't use it, because their `go.mod` is for others.
@@ -260,6 +265,7 @@ botcore/
 │   ├── (root package)          # L4: the embedded library
 │   ├── cmd/botcore/            # L4: the binary
 │   ├── botcoretest/            # a real botcore for the tests of a program
+│   ├── installation/           # the installation key, for programs that embed botcore
 │   ├── submit/                 # L3: submit in the app's own transaction
 │   ├── driver/                 # the contract for queue drivers and bridges
 │   │   └── queuetest/  bridgetest/
@@ -270,7 +276,7 @@ botcore/
 │       ├── command/            # L2
 │       ├── telemetry/          # L0: the names of metrics and spans
 │       ├── engine/             # L1: turn/ dispatch/ queue/ inbox/ feed/ bus/ outbox/
-│       └── data/               # L0: model/ tree/ store/ schema/ database/ config/ devdir/ tenants/
+│       └── data/               # L0: model/ tree/ store/ schema/ database/ config/ instkey/ devdir/ tenants/
 ├── sdk/                        # Go module
 │   ├── core/  internal/wire/
 │   ├── runtime/  client/

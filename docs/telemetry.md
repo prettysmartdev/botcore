@@ -82,7 +82,7 @@ await telemetry.shutdown();
 - The turn of a child is a trace of its own, with a link to the `spawn`.
 - The metrics `botcore_sdk_threads_held` and `botcore_sdk_threads_max` are the slots in use and all slots, and `botcore_sdk_turns_total` counts the runs of turns by how they ended.
 
-The names of your tenants and runtimes are not in what is sent. There are identifiers in their place, the same ones in botcore's telemetry and in that of the SDKs: `botcore.tenant.id` and `botcore.runtime.id` in spans, `tenant_id` and `runtime_id` in metrics. To get from one to its name, ask botcore:
+The names of your tenants and runtimes are not in what is sent. There are identifiers in their place, the same ones in botcore's telemetry and in that of the SDKs: `botcore.tenant.id` and `botcore.runtime.id` in spans, `tenant_id` and `runtime_id` in metrics. To get from one to its name, ask botcore, with the settings of the instances for the database and [the installation key](install.md#the-installation-key):
 
 ```sh
 botcore tenants t_lmqmuyzth33n

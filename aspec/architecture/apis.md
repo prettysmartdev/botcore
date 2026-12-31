@@ -184,7 +184,7 @@ message Lease {
 
 Pages, the same for all of them:
 - For all but turns, `limit` is 100 by default. More than 500 counts as 500.
-- `next_page_token` goes into the next request with the same filters or the same thread. Any other with it is `invalid`. It is sealed: only botcore can read it, and one that botcore didn't give out, or that was changed, is `invalid`. It works at any instance of the installation, and has no end of its own. Two tokens for the same place are different.
+- `next_page_token` goes into the next request with the same filters or the same thread. Any other with it is `invalid`. It is sealed: only botcore can read it, and one that botcore didn't give out, or that was changed, is `invalid`. It works at any instance of the installation, and has no end of its own. Only after the installation key was replaced it is `invalid`. Two tokens for the same place are different.
 - Only an empty `next_page_token` says that the list is over. A page can have few entries or none before that, because botcore looks at a limited number of threads for each.
 - Tenants and runtimes are sorted by the bytes of their names. One that is new meanwhile is on a later page or on none.
 - The order of threads and runners is botcore's own and stays the same from page to page. A thread that is there and fits all the time comes exactly once. One that changes meanwhile can be missing.

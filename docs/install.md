@@ -15,6 +15,20 @@ From an empty directory to a first reply: the quickstarts for [Go](quickstart-go
 
 [Setup](../aspec/uxui/setup.md) has the container, and how to run it for more than development.
 
+## The installation key
+
+For more than development, botcore needs one key, and doesn't start without it. `botcore init` makes the key, asks you to save it, and helps to put it into a Kubernetes Secret or a file. In a script, `botcore key create --output FILE` makes a file with a new key. `botcore dev` makes a key of its own, and needs neither.
+
+`BOTCORE_INSTALLATION_KEY_FILE` names the file for `botcore serve`. All instances on one database need the same key. In a container, mount the file read-only. The image runs as user 65532, who has to be able to read it:
+
+```sh
+-v /path/to/botcore.key:/etc/botcore/key:ro -e BOTCORE_INSTALLATION_KEY_FILE=/etc/botcore/key
+```
+
+The key protects the connections between instances, and the identifiers and page tokens that botcore gives out. It doesn't encrypt what is stored. Keep it in a password manager or a vault, outside the database and its backups.
+
+If you lose it, no thread, message or token is lost with it, but no instance can start. Stop all instances, make a new key, set it in place of the old one and run `botcore key replace`. Then the identifiers of tenants and runtimes in metrics and traces are new, and page tokens that are open stop working.
+
 ## Try it from a clone
 
 In a directory of your own, with the `bin/botcore` that `make botcore` builds:
@@ -31,12 +45,14 @@ To run botcore as a service, with Go and Node 22 to build everything:
 
 ```sh
 make build
+bin/botcore key create --output ~/botcore.key
+export BOTCORE_INSTALLATION_KEY_FILE="$HOME/botcore.key"
 export BOTCORE_DATABASE_URL=sqlite:botcore.db BOTCORE_TOKEN=token-for-trying-it-out
 bin/botcore migrate
 bin/botcore serve
 ```
 
-`BOTCORE_TOKEN` is an admin token for trying it out, of at least 16 bytes. `bin/botcore token create` makes tokens that allow less: for a runner, its runtimes and tenants, and for an app, a scope and verbs.
+The second command makes [the installation key](#the-installation-key). It never writes over a file. `BOTCORE_TOKEN` is an admin token for trying it out, of at least 16 bytes. `bin/botcore token create` makes tokens that allow less: for a runner, its runtimes and tenants, and for an app, a scope and verbs.
 
 For Postgres, use a URL such as `postgres://localhost/botcore`.
 

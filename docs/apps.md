@@ -4,7 +4,7 @@ How to embed botcore, submit turns from your own transactions, and bring replies
 
 ## Embedding and transactions
 
-To embed botcore in a Go program, with no port and no token, see the package [`server`](../server/server.go) and the program behind `make dev`, [`example/cmd/embedded`](../example/cmd/embedded).
+To embed botcore in a Go program, with no port and no token, see the package [`server`](../server/server.go) and the program behind `make dev`, [`example/cmd/embedded`](../example/cmd/embedded). It needs [the installation key](install.md#the-installation-key) as `Options.InstallationKey`, or in the same variables as `botcore serve` if `Options.Getenv` reads them. The package [`server/installation`](../server/installation/installation.go) reads the key from its text. Keep it outside the database and its backups.
 
 A Go program that shares botcore's database can submit a turn in a transaction of its own, with [`server/submit`](../server/submit/submit.go): the turn exists exactly if that commits, and the transaction holds up nothing that botcore does on Postgres. The other way, a step or a finished turn can `Send` a job for the app. It is stored in the outbox with the same commit, and sent until the app's queue accepts it. For that queue, an embedded botcore takes a bridge, which implements [`server/driver`](../server/driver/driver.go) and passes the suite in [`server/driver/bridgetest`](../server/driver/bridgetest).
 
