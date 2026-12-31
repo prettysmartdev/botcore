@@ -2,43 +2,15 @@ package ops
 
 import (
 	"context"
-	"sync/atomic"
-
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
-// nameThread gives the names of a new thread their identifiers, if the database can't.
-func nameThread(ctx context.Context, t Tx, th model.Thread) error {
-	if name := t.Dialect().NameThread; name != nil {
-		return name(ctx, t, th)
-	}
-	return nil
-}
-
-// Names lists the names of tenants and runtimes with their identifiers. It needs its
-// PageKey.
-type Names struct {
-	// PageKey reads the installation's key, as store.Store's PageKey.
-	PageKey func(context.Context) ([]byte, error)
-	// ids makes the identifiers. Nil until the first one is needed.
-	ids atomic.Pointer[model.NameIDs]
-}
-
 // Known is what store.Store's KnownNames returns. query asks for the names, and is
 // each store's own, because each needs another one to use its indexes.
-func (n *Names) Known(ctx context.Context, r Reader, inTx InTx, f store.NameFilter, query string, args []any) ([]model.KnownName, error) {
-	ids := n.ids.Load()
-	if ids == nil {
-		key, err := n.PageKey(ctx)
-		if err != nil {
-			return nil, err
-		}
-		n.ids.CompareAndSwap(nil, model.NewNameIDs(key))
-		ids = n.ids.Load()
-	}
+func Known(ctx context.Context, ids *model.NameIDs, r Reader, inTx InTx, f store.NameFilter, query string, args []any) ([]model.KnownName, error) {
 	if len(f.IDs) > 0 {
-		if err := n.storeIDs(ctx, r, inTx, f.Kind); err != nil {
+		if err := storeIDs(ctx, ids, r, inTx, f.Kind); err != nil {
 			return nil, err
 		}
 	}
@@ -59,20 +31,21 @@ var (
 const missingAtOnce = 1000
 
 // storeIDs gives those names their identifiers that have none yet, before somebody looks
-// for some. They are stored with a new thread, so there are only such names if the key of
-// the installation was lost meanwhile, or on SQLite, if an instance of an older version
-// created the thread. A migration does the same for all names.
-func (n *Names) storeIDs(ctx context.Context, r Reader, inTx InTx, kind model.NameKind) error {
+// for some. A name is stored without one, by the database, in the transaction that
+// creates its first thread: only an instance has the key that makes identifiers. So a
+// name that was committed before this began has its identifier when this returns.
+//
+// Several instances can do this at once. All have the same key, which each has checked
+// against the database before it works, so all store the same identifiers. They lock the
+// names in the same order, and one that waited for another finds its names done and
+// skips them. A transaction that creates a thread meanwhile only adds names, and waits
+// for nothing here.
+func storeIDs(ctx context.Context, ids *model.NameIDs, r Reader, inTx InTx, kind model.NameKind) error {
 	for {
 		missing := false
 		if err := each(ctx, r, []any{new(string)}, func() { missing = true }, missingIDs, string(kind), 1); err != nil || !missing {
 			return r.Dialect().Err(ctx, err)
 		}
-		key, err := n.PageKey(ctx) // the one that the database has now, as in a migration
-		if err != nil {
-			return err
-		}
-		ids := model.NewNameIDs(key)
 		if err := inTx(ctx, func(t Tx) error {
 			var name string
 			var stmts []Stmt

@@ -171,6 +171,7 @@ func (t *suite) instance() *command.App {
 	cfg, _, err := config.Resolve(nil, func(string) string { return "" })
 	t.ok(err)
 	cfg.Token, cfg.LeaseTTL, cfg.SweepInterval, cfg.Workers, cfg.MaxQueued = "bridgetest", time.Minute, 20*time.Millisecond, 2, maxQueued
+	cfg.InstallationKey = dbtest.Key
 	app, err := command.NewApp(t.db.Another(t).Store, cfg,
 		command.AppOptions{Logger: slog.New(slog.DiscardHandler),
 			Bridges: []command.BridgeOptions{{Bridge: t.b, Receive: Queues[:2], Send: Queues[2:]}}})

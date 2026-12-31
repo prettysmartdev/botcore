@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/prettysmartdev/botcore/server/internal/data/instkey"
 	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/telemetry"
 )
@@ -33,7 +34,7 @@ var keyRetry = pace.Backoff{First: 100 * time.Millisecond, Most: 5 * time.Second
 // What this instance publishes it hears at once, and not again when it comes back.
 type carried struct {
 	c       Carrier
-	key     func(context.Context) ([]byte, error)
+	key     func(context.Context) (instkey.Bus, error)
 	h       Handler
 	text    func(Text)
 	heard   *limited // for the wake-ups of others
@@ -72,7 +73,7 @@ func (w *want) done() { w.once.Do(func() { close(w.ready) }) }
 type Carried struct {
 	Carrier Carrier
 	// Key reads the key of the installation.
-	Key func(context.Context) ([]byte, error)
+	Key func(context.Context) (instkey.Bus, error)
 	// Wake gets the wake-ups, and Text the early text of other instances.
 	Wake   Handler
 	Text   func(Text)

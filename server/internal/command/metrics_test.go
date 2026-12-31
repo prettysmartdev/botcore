@@ -157,11 +157,7 @@ func (r *metricsRig) runtime() string { return "runtime_id=" + r.ids().Runtime(m
 
 func (r *metricsRig) ids() *model.NameIDs {
 	r.Helper()
-	key, err := r.st.PageKey(context.Background())
-	if err != nil {
-		r.Fatal(err)
-	}
-	return model.NewNameIDs(key)
+	return dbtest.IDs
 }
 
 // namesAreThere checks that every identifier in the metrics leads to its name.
@@ -742,30 +738,22 @@ func TestManyTenants(t *testing.T) {
 	}
 }
 
-// Whoever can't read the key gets no metrics or spans that name nobody, but an error.
-func TestMetricsNeedTheKey(t *testing.T) {
+// Without the installation key there is no instance, with metrics and traces or without
+// them: nothing could name tenants and runtimes by identifiers.
+func TestAnInstanceNeedsTheKey(t *testing.T) {
 	db := dbtest.Open(t)
 	cfg, _, err := config.Resolve(nil, func(string) string { return "" })
 	if err != nil {
 		t.Fatal(err)
 	}
-	o := AppOptions{MeterProvider: sdkmetric.NewMeterProvider(), Logger: slog.New(slog.DiscardHandler)}
-	if _, err := NewApp(keyless{db.Store}, cfg, o); !errors.Is(err, errInstallationKey) {
-		t.Errorf("with metrics: %v", err)
-	}
-	o.MeterProvider, o.TracerProvider = nil, sdktrace.NewTracerProvider()
-	if _, err := NewApp(keyless{db.Store}, cfg, o); !errors.Is(err, errInstallationKey) {
-		t.Errorf("with traces: %v", err)
-	}
-	o.TracerProvider = nil
-	if _, err := NewApp(keyless{db.Store}, cfg, o); err != nil {
-		t.Errorf("without metrics: %v", err)
+	for _, o := range []AppOptions{{MeterProvider: sdkmetric.NewMeterProvider()}, {TracerProvider: sdktrace.NewTracerProvider()}, {}} {
+		o.Logger = slog.New(slog.DiscardHandler)
+		_, err := NewApp(db.Store, cfg, o)
+		if !errors.Is(err, model.ErrConfig) || !strings.Contains(err.Error(), "BOTCORE_INSTALLATION_KEY_FILE") || !strings.Contains(err.Error(), "botcore init") {
+			t.Errorf("without a key: %v", err)
+		}
 	}
 }
-
-type keyless struct{ store.Store }
-
-func (keyless) PageKey(context.Context) ([]byte, error) { return nil, model.ErrUnavailable }
 
 // Every way to be unavailable has a cause of its own.
 func TestCauses(t *testing.T) {

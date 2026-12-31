@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/prettysmartdev/botcore/server/internal/data/instkey"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
 
@@ -26,12 +27,18 @@ type Config struct {
 	// TLSCert and TLSKey are files. Both are set, or neither.
 	TLSCert, TLSKey string
 	// Token is an admin token besides those in the database. Empty means none.
-	Token         string
-	LeaseTTL      time.Duration
-	SweepInterval time.Duration
-	Workers       int
-	MaxAttempts   int
-	MaxQueued     int
+	Token string
+	// InstallationKey is the key of the installation, from which every other key is
+	// made. It is the zero value if the settings name none: commands that need none
+	// work without it, and an instance refuses to start. NeedKey says which.
+	InstallationKey instkey.Key
+	// InstallationKeyFile is the file that the key came from, if it came from one.
+	InstallationKeyFile string
+	LeaseTTL            time.Duration
+	SweepInterval       time.Duration
+	Workers             int
+	MaxAttempts         int
+	MaxQueued           int
 	// MaxTenantTurns is how many unfinished turns one tenant may have.
 	MaxTenantTurns int
 	Tree           model.TreeLimits
@@ -115,6 +122,22 @@ func Settings() []Setting {
 		{Name: "database-url", Env: DatabaseEnv, Secret: true,
 			Help: "Postgres URL, or a SQLite file as sqlite:PATH",
 			set:  func(c *Config, v string) error { c.DatabaseURL = v; return nil }},
+		{Name: "installation-key-file", Env: instkey.EnvFile,
+			Help: "file with the installation key, which \"botcore init\" or \"botcore key create\" makes; every instance of an installation needs the same key",
+			set: func(c *Config, v string) (err error) {
+				c.InstallationKeyFile = v
+				c.InstallationKey, err = instkey.FromSettings("", v)
+				return unnamed(err)
+			}},
+		{Name: "installation-key", Env: instkey.Env, Secret: true,
+			Help: "the installation key itself, in place of the file",
+			set: func(c *Config, v string) (err error) {
+				if c.InstallationKeyFile != "" {
+					return errors.New(instkey.EnvFile + " is set too: set one of the two")
+				}
+				c.InstallationKey, err = instkey.FromSettings(v, "")
+				return unnamed(err)
+			}},
 		{Name: "wait", Env: "BOTCORE_WAIT", Default: "0s",
 			Help: "if the database can't be reached at the start, try again every second for this long, such as 30s",
 			set:  duration(func(c *Config) *time.Duration { return &c.Wait }, 0)},
@@ -282,6 +305,29 @@ func positive(field func(*Config) *int) func(*Config, string) error {
 
 // Invalid makes err a model.ErrConfig. Its text stays the same.
 func Invalid(err error) error { return invalid{err} }
+
+// NeedKey is the error of a command that needs the installation key and has none. what
+// says what it needs it for.
+func (c Config) NeedKey(what string) error {
+	if !c.InstallationKey.IsZero() {
+		return nil
+	}
+	return Invalid(fmt.Errorf("%s needs the installation key, and none is set: %s", what, instkey.HowToMake))
+}
+
+// unnamed takes the name of the setting from the front of an error of instkey, because
+// the caller puts it there.
+func unnamed(err error) error {
+	if err == nil {
+		return nil
+	}
+	for _, name := range []string{instkey.EnvFile, instkey.Env} {
+		if rest, ok := strings.CutPrefix(err.Error(), name+": "); ok {
+			return errors.New(rest)
+		}
+	}
+	return err
+}
 
 type invalid struct{ error }
 

@@ -9,6 +9,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
+	"github.com/prettysmartdev/botcore/server/internal/data/instkey"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/data/store/sqlite"
@@ -17,12 +18,10 @@ import (
 // known are the names of a kind that s has, in its order.
 func (t *suite) known(s store.Store, f store.NameFilter) []string {
 	t.Helper()
-	key, err := s.PageKey(t.ctx)
-	t.ok(err)
-	ids := model.NewNameIDs(key)
+	ids := t.ids
 	var out []string
 	for after := ""; ; {
-		page, err := s.KnownNames(t.ctx, f, after, 2)
+		page, err := s.KnownNames(t.ctx, ids, f, after, 2)
 		t.ok(err)
 		for _, n := range page {
 			if n.ID != ids.Of(f.Kind, n.Name) {
@@ -40,9 +39,7 @@ func (t *suite) known(s store.Store, f store.NameFilter) []string {
 // found is the name behind each identifier, asked for one by one.
 func (t *suite) found(s store.Store, kind model.NameKind, names ...string) []string {
 	t.Helper()
-	key, err := s.PageKey(t.ctx)
-	t.ok(err)
-	ids := model.NewNameIDs(key)
+	ids := t.ids
 	var out []string
 	for _, name := range names {
 		out = append(out, t.known(s, store.NameFilter{Kind: kind, IDs: []string{ids.Of(kind, name)}})...)
@@ -91,7 +88,6 @@ func testKnownNames(t *suite) {
 	create(store.NewThread{Scope: model.Scope{"a"}, Bot: "helper"})
 	slices.Sort(names) // by bytes
 	t.equal(t.known(t.s, tenants), names)
-	t.equal(t.unnamed(), 0)
 	want := []string{"of-a-bot", long}
 	for _, name := range names {
 		want = append(want, "r-"+name)
@@ -100,11 +96,10 @@ func testKnownNames(t *suite) {
 	t.equal(t.known(t.s, runtimes), want)
 	t.equal(t.found(t.s, model.NameTenant, names...), names)
 	t.equal(t.found(t.s, model.NameRuntime, want...), want)
+	t.equal(t.unnamed(), 0)
 
 	// The filters, together and with what isn't there.
-	key, err := t.s.PageKey(t.ctx)
-	t.ok(err)
-	ids := model.NewNameIDs(key)
+	ids := t.ids
 	some := []string{ids.Tenant("b"), ids.Tenant("a"), ids.Runtime("r-a"), ids.Tenant("nobody"), "other", "", ids.Tenant("a")}
 	t.equal(t.known(t.s, store.NameFilter{Kind: model.NameTenant, IDs: some}), []string{"a", "b"})
 	t.equal(t.known(t.s, store.NameFilter{Kind: model.NameRuntime, IDs: some}), []string{"r-a"})
@@ -151,9 +146,7 @@ func testRuntimesOfATenant(t *suite) {
 
 	// The filter finds a tenant's own, in pages too. What another one has is as what
 	// nobody has.
-	key, err := t.s.PageKey(t.ctx)
-	t.ok(err)
-	ids := model.NewNameIDs(key)
+	ids := t.ids
 	some := []string{ids.Runtime("theirs"), ids.Runtime("é"), ids.Runtime("nothing"), ids.Tenant("a"), ids.Runtime("r1"), ids.Runtime("R"), ids.Runtime("r1"), ""}
 	t.equal(of("a", some...), []string{"R", "r1", "é"})
 	t.equal(of("a b", some...), []string{"theirs"})
@@ -203,14 +196,13 @@ func testKnownNamesOfSpawns(t *suite) {
 		if !errors.Is(err, want) {
 			t.Fatal(err)
 		}
-		t.equal(t.unnamed(), 0)
 		t.equal(len(t.found(t.s, model.NameRuntime, "of-the-child")) == 1, want == nil)
 	}
 	t.equal(t.found(t.s, model.NameTenant, "acme"), []string{"acme"})
 }
 
-// unnamed is how many names have no identifier. Whoever looks for one of those first has
-// to make them all.
+// unnamed is how many names have no identifier. The database stores a name without one,
+// and whoever looks for an identifier of a kind first gives all names of that kind theirs.
 func (t *suite) unnamed() (n int) {
 	t.Helper()
 	t.db.Row(t, []any{&n}, `SELECT count(*) FROM known_names WHERE id IS NULL`)
@@ -224,34 +216,87 @@ func testKnownNamesAfterARestore(t *suite) {
 	t.db.Exec(t, `DELETE FROM known_names`)
 	t.equal(len(t.known(t.s, store.NameFilter{Kind: model.NameTenant})), 0)
 	t.thread("acme")
-	t.equal(t.unnamed(), 0)
 	t.equal(t.found(t.s, model.NameTenant, "acme"), []string{"acme"})
 }
 
-// Another key makes other identifiers, and the migration that makes the key stores
-// them. An instance that was there before goes on with the old ones until it starts
-// again.
+// Another key makes other identifiers. The check value of a key is stored when the
+// database has none, and the identifiers that were there go then, whatever made them:
+// those of an older key, or those that came along with a backup of another database.
 func testKnownNamesOfAnotherKey(t *suite) {
 	t.thread("acme")
-	before, err := t.s.KnownNames(t.ctx, store.NameFilter{Kind: model.NameTenant}, "", 10)
-	t.ok(err)
+	t.equal(t.found(t.s, model.NameTenant, "acme"), []string{"acme"})
+	before := t.ids.Tenant("acme")
+	t.db.Exec(t, `UPDATE known_names SET id = 'r_of-elsewhere' WHERE kind = 'runtime'`)
 	t.db.Exec(t, `DELETE FROM installation`)
-	// Another instance, which finds no key.
+
+	// Another installation key, at another instance, which finds no check value.
+	key := instkey.New()
 	other := t.another()
+	stored, err := other.KeyCheck(t.ctx, key.Check())
+	t.ok(err)
+	t.equal(stored, key.Check())
+	t.equal(t.unnamed() > 0, true)
+	var left int
+	t.db.Row(t, []any{&left}, `SELECT count(*) FROM known_names WHERE id IS NOT NULL`)
+	t.equal(left, 0)
+	t.ids = model.NewNameIDs(key.IDs())
+	defer func() { t.ids = dbtest.IDs }()
+	if t.ids.Tenant("acme") == before {
+		t.Errorf("another key makes the same identifier %s", before)
+	}
 	_, err = other.CreateThread(t.ctx, store.NewThread{Scope: model.Scope{"late"}, Runtime: "r-late"})
 	t.ok(err)
 	t.equal(t.found(other, model.NameTenant, "acme", "late"), []string{"acme", "late"})
 	t.equal(t.found(other, model.NameRuntime, "r-late"), []string{"r-late"})
-	after, err := other.KnownNames(t.ctx, store.NameFilter{Kind: model.NameTenant, Name: "acme"}, "", 10)
-	t.ok(err)
-	if before[0].ID == after[0].ID {
-		t.Errorf("another key makes the same identifier %s", after[0].ID)
-	}
-	// One that came along with a backup of another database is mended too.
-	t.db.Exec(t, `UPDATE known_names SET id = 't_of-elsewhere' WHERE name = 'acme'`)
-	t.equal(len(t.found(other, model.NameTenant, "acme")), 0)
+	t.equal(len(t.known(other, store.NameFilter{Kind: model.NameTenant, IDs: []string{before}})), 0)
+	// A migration has no key. It stores no identifier and takes none away.
 	t.ok(t.db.Migrate(t.ctx))
 	t.equal(t.found(other, model.NameTenant, "acme"), []string{"acme"})
+	t.equal(t.unnamed(), 0)
+}
+
+// A name that was just stored is found by its identifier at once, also when several
+// instances look for it at the same moment, and when more names come meanwhile.
+func testKnownNamesFoundAtOnce(t *suite) {
+	stores := []store.Store{t.s, t.another(), t.another()}
+	const rounds = 15
+	for n := range rounds {
+		tenant, runtime := fmt.Sprint("tenant-", n), fmt.Sprint("runtime-", n)
+		_, err := stores[n%len(stores)].CreateThread(t.ctx, store.NewThread{Scope: model.Scope{tenant}, Runtime: runtime})
+		t.ok(err)
+		t.parallel(3*len(stores), func(i int) error {
+			s := stores[i%len(stores)]
+			if i%3 == 2 { // more names come while the others look
+				_, err := s.CreateThread(t.ctx, store.NewThread{Scope: model.Scope{fmt.Sprint("more-", n, "-", i)}, Runtime: fmt.Sprint("more-", n, "-", i)})
+				return err
+			}
+			kind, name := model.NameTenant, tenant
+			if i%3 == 1 {
+				kind, name = model.NameRuntime, runtime
+			}
+			found, err := s.KnownNames(t.ctx, t.ids, store.NameFilter{Kind: kind, IDs: []string{t.ids.Of(kind, name)}}, "", 10)
+			if err != nil {
+				return err
+			}
+			if len(found) != 1 || found[0].Name != name || found[0].ID != t.ids.Of(kind, name) {
+				return fmt.Errorf("round %d: looking for the %s %q by its identifier found %v", n, kind, name, found)
+			}
+			return nil
+		})
+	}
+	// Each name has the identifier that every instance makes for it, and no other.
+	var wrong int
+	for _, kind := range []model.NameKind{model.NameTenant, model.NameRuntime} {
+		t.equal(len(t.found(t.s, kind, "more-0-2")), 1)
+		for _, n := range t.known(t.s, store.NameFilter{Kind: kind}) {
+			var id string
+			t.db.Row(t, []any{&id}, `SELECT coalesce(id, '') FROM known_names WHERE kind = $1 AND name = $2`, string(kind), n)
+			if id != t.ids.Of(kind, n) {
+				wrong++
+			}
+		}
+	}
+	t.equal(wrong, 0)
 }
 
 // Several instances bring the same new names at once, in roots and in children.
@@ -302,7 +347,7 @@ func (t *suite) runtimesNow(tenant string) []string {
 // undoNames takes away what stores the names of new threads.
 func undoNames(db *dbtest.DB) string {
 	if db.Pool() != nil {
-		return `DROP FUNCTION botcore_know_thread, botcore_name_id CASCADE`
+		return `DROP FUNCTION botcore_know_thread CASCADE`
 	}
 	return `DROP TRIGGER threads_are_known`
 }
@@ -321,9 +366,6 @@ func testKnownNamesOfOthers(t *suite) {
 	}
 	t.thread("acme")
 	t.db.Exec(t, insert(1))
-	if t.db.Pool() != nil { // SQLite can't make identifiers by itself
-		t.equal(t.unnamed(), 0)
-	}
 	t.equal(t.found(t.s, model.NameTenant, "old1", "acme"), []string{"old1", "acme"})
 	t.equal(t.found(t.s, model.NameRuntime, "r-old1"), []string{"r-old1"})
 	t.equal(t.known(t.s, store.NameFilter{Kind: model.NameRuntime, Tenant: "old1"}), []string{"r-old1"})
@@ -351,7 +393,7 @@ func testNamesMigration(t *testing.T, db *dbtest.DB) {
 	if err := db.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	s := &suite{T: t, ctx: ctx, s: db.Store, db: db}
+	s := &suite{T: t, ctx: ctx, s: db.Store, db: db, ids: dbtest.IDs}
 	// A tenant that begins like another one, on either side of the slash.
 	tenants := []string{"a", "a b", "a!", "a-b", "a0", "a00", "ab", "É", "~", "%"}
 	runtimes := []string{"R", "r", "r 1", "r-1", "r1", "ö"}

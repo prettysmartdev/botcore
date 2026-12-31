@@ -2,7 +2,6 @@ package bus
 
 import (
 	"crypto/cipher"
-	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -12,6 +11,8 @@ import (
 	"fmt"
 
 	"golang.org/x/crypto/chacha20poly1305"
+
+	"github.com/prettysmartdev/botcore/server/internal/data/instkey"
 )
 
 // Keys are what a bus outside the database needs of the key of the installation.
@@ -38,43 +39,18 @@ type Join struct {
 	Secret string
 }
 
-// What each key is for. A change to how one is used takes another name here, so
-// that no key ever serves two purposes.
-const (
-	forSeal   = "botcore bus: seal messages, 1"
-	forLabels = "botcore bus: hash labels, 1"
-	forJoin   = "botcore bus: join the carrier, 1"
-	forName   = "botcore bus: name the carrier, 1"
-)
-
-// NewKeys derives the keys from the key of the installation.
-func NewKeys(installation []byte) (*Keys, error) {
-	if len(installation) < 32 {
-		return nil, errors.New("the key of the installation is shorter than 32 bytes")
+// NewKeys takes the keys that are derived from the key of the installation, each for
+// its one purpose here: instkey makes them.
+func NewKeys(from instkey.Bus) (*Keys, error) {
+	if len(from.Seal) != chacha20poly1305.KeySize || len(from.Labels) < 32 || len(from.Join) < 32 || len(from.Name) < 8 {
+		return nil, errors.New("the keys of the bus are not those that the key of the installation makes")
 	}
-	derive := func(purpose string, n int) ([]byte, error) {
-		return hkdf.Key(sha256.New, installation, nil, purpose, n)
-	}
-	seal, err := derive(forSeal, chacha20poly1305.KeySize)
-	if err != nil {
+	k := &Keys{labels: from.Labels}
+	var err error
+	if k.seal, err = chacha20poly1305.NewX(from.Seal); err != nil {
 		return nil, err
 	}
-	k := &Keys{}
-	if k.seal, err = chacha20poly1305.NewX(seal); err != nil {
-		return nil, err
-	}
-	if k.labels, err = derive(forLabels, 32); err != nil {
-		return nil, err
-	}
-	join, err := derive(forJoin, 32)
-	if err != nil {
-		return nil, err
-	}
-	name, err := derive(forName, 8)
-	if err != nil {
-		return nil, err
-	}
-	k.Join = Join{Name: "botcore-" + hex.EncodeToString(name), Secret: base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(join)}
+	k.Join = Join{Name: "botcore-" + hex.EncodeToString(from.Name), Secret: base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(from.Join)}
 	return k, nil
 }
 

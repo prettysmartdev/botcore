@@ -20,7 +20,7 @@ var announceNothing = map[string]string{
 		TakeDeletions DeletionDone TakeOutbox OutboxDone OutboxRetry OutboxReturn
 		Events EventsHeld Threads TextSteps Tail Feed RaiseGeneration History NoteHistory
 		Ready Peek Claim Renew Held HeldBy CancelledOf
-		Now PageKey ListThreads ListTurns KnownNames Depths
+		Now KeyCheck ReplaceKeyCheck ListThreads ListTurns KnownNames Depths
 		PutRunners RemoveRunners ConnectedRunners PurgeRunners Beat Leave Instances`,
 	"Fenced": `Thread HeadTurn Turn CancelledTurns UnstartTurn UncountTurn
 		Step PutStep StepAge SaveRefs Refs TakeAnswer TakeSteer TreeSize Children

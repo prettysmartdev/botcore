@@ -17,6 +17,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/devdir"
+	"github.com/prettysmartdev/botcore/server/internal/data/instkey"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
 
@@ -68,6 +69,10 @@ type doctor struct {
 	getenv func(string) string
 	cfg    config.Config
 	checks []Check
+	// key is the installation key, if the settings have a right one, and keyErr what
+	// is wrong with them.
+	key    instkey.Key
+	keyErr error
 }
 
 func (d *doctor) add(name, status, message, fix string) {
@@ -79,8 +84,10 @@ func (d *doctor) add(name, status, message, fix string) {
 func Doctor(ctx context.Context, o DoctorOptions, getenv func(string) string) (checks []Check, well bool, err error) {
 	o.Dir = cmp.Or(o.Dir, config.DevDir)
 	// BOTCORE_TOKEN is the one to connect with here, and can be that of botcore dev.
+	// The installation key is a check of its own, so a wrong one is no mistake in the
+	// command line here.
 	cfg, _, err := config.Resolve(nil, func(name string) string {
-		if name == "BOTCORE_TOKEN" {
+		if name == "BOTCORE_TOKEN" || name == instkey.Env || name == instkey.EnvFile {
 			return ""
 		}
 		return getenv(name)
@@ -89,6 +96,11 @@ func Doctor(ctx context.Context, o DoctorOptions, getenv func(string) string) (c
 		return nil, false, err
 	}
 	d := &doctor{o: o, getenv: getenv, cfg: cfg}
+	text, file := getenv(instkey.Env), getenv(instkey.EnvFile)
+	if text == "" && file == "" && cfg.DatabaseURL == "" {
+		file = devdir.KeyFile(o.Dir) // that of botcore dev
+	}
+	d.key, d.keyErr = instkey.FromSettings(text, file)
 	d.database(ctx)
 	if err := d.address(ctx); err != nil {
 		return nil, false, err
@@ -109,6 +121,9 @@ func (d *doctor) database(ctx context.Context) {
 	}
 	skip := func(names ...string) {
 		for _, name := range names {
+			if name == "bus" {
+				d.installationKey(ctx, nil) // before it, in every list
+			}
 			d.add(name, CheckSkipped, "it needs the database", "")
 		}
 	}
@@ -134,6 +149,7 @@ func (d *doctor) database(ctx context.Context) {
 		}
 		d.add("schema", CheckFailed, version.Error(), fix)
 		d.add("clock", CheckSkipped, "it needs the schema", "")
+		d.installationKey(ctx, nil)
 		d.add("bus", CheckSkipped, "it needs the schema", "")
 		return
 	case err != nil:
@@ -150,7 +166,51 @@ func (d *doctor) database(ctx context.Context) {
 	d.add("schema", CheckOK, fmt.Sprintf("the schema is at version %d, as this botcore needs it", model.SchemaVersion), "")
 
 	d.clock(ctx, db.Store)
+	d.installationKey(ctx, db.Store)
 	d.bus(ctx, db.Store)
+}
+
+// installationKey says whether the installation key is there, has the right form and
+// is the one that the database was set up with. Without a store it can't compare. No
+// message has a part of the key.
+func (d *doctor) installationKey(ctx context.Context, st store.Store) {
+	const name = "key"
+	how := "set " + instkey.EnvFile + " to the file with the installation key, or " + instkey.Env + " to the key; \"botcore init\" makes one for a new installation"
+	if d.keyErr != nil {
+		msg := d.keyErr.Error()
+		if errors.Is(d.keyErr, instkey.ErrMissing) {
+			msg = "no installation key is set, and no instance starts without one"
+		} else if errors.Is(d.keyErr, fs.ErrNotExist) {
+			msg = "the file of the installation key isn't there"
+			if d.getenv(instkey.EnvFile) == "" {
+				how = "start \"botcore dev\", which makes the key of its project, or " + how
+			}
+		}
+		d.add(name, CheckFailed, msg, how)
+		return
+	}
+	if st == nil {
+		d.add(name, CheckOK, "the installation key is there and has the right form; whether it is the database's can't be told without the database", "")
+		return
+	}
+	install, err := newInstallation(d.key)
+	if err == nil {
+		err = install.compare(ctx, st)
+	}
+	switch {
+	case errors.Is(err, ErrWrongKey):
+		d.add(name, CheckFailed, "the installation key has the right form, but it is not the one that the database was set up with",
+			"give this botcore the key that the other instances have; if that key is lost, stop all instances and run \"botcore key replace\" with a new one")
+	case err != nil:
+		d.add(name, CheckFailed, err.Error(), "look whether the database is still there")
+	default:
+		stored, _ := st.KeyCheck(ctx, nil)
+		if stored == nil {
+			d.add(name, CheckOK, "the installation key is there and has the right form; the database has none to compare with yet, and the first instance that starts decides", "")
+			return
+		}
+		d.add(name, CheckOK, "the installation key is there, has the right form and is the one that the database was set up with", "")
+	}
 }
 
 // clock compares the clock of the database with that of this host.

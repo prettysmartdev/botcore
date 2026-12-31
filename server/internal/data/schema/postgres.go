@@ -131,7 +131,7 @@ func migratePostgres(ctx context.Context, tx pgx.Tx, at step, onlyNew bool) (_ s
 			}
 			applied = append(applied, m.version)
 		}
-		if _, err := tx.Exec(ctx, addPageKeyPostgres); err != nil {
+		if _, err := tx.Exec(ctx, addInstallationPostgres); err != nil {
 			return at, nil, err
 		}
 		return step{done: true, empty: true}, applied, dropOld(ctx, tx)
@@ -153,7 +153,7 @@ func migratePostgres(ctx context.Context, tx pgx.Tx, at step, onlyNew bool) (_ s
 		return at, applied, nil
 	}
 	// The tables are at Version, and what the migrations had locked is free again.
-	if _, err := tx.Exec(ctx, addPageKeyPostgres); err != nil {
+	if _, err := tx.Exec(ctx, addInstallationPostgres); err != nil {
 		return at, nil, err
 	}
 	at.done = true

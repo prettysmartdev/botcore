@@ -12,14 +12,12 @@ import (
 
 // A trigger stores the names of each thread in known_names, and the runtime with its
 // tenant in known_runtimes. After every migration to
-// Version, whether or not there was something to migrate, two more things are done:
+// Version, whether or not there was something to migrate, the names of all threads that
+// are there are stored if they are missing.
 //
-//   - The names of all threads that are there are stored if they are missing.
-//   - The identifier of each name is checked. All are wrong if the key of the
-//     installation is another one, because its row was lost or came from another
-//     database.
-//
-// Both read each name once.
+// A name is stored without its identifier. Only an instance can make one, because it
+// takes the key of the installation, which a migration doesn't have and the database
+// never sees. The store fills them in before somebody looks for one.
 
 // knowTenants and knowRuntimes store the missing names of so many tenants or runtimes,
 // in the order of an index on threads. They go from each name to the next one in it. So
@@ -43,8 +41,8 @@ const (
 			FROM found WHERE found.name IS NOT NULL AND n < $2
 		), names AS (SELECT name, n FROM found WHERE name IS NOT NULL), ` + storeFound
 	storeFound = `stored AS (
-			INSERT INTO known_names (kind, name, id)
-			SELECT $3, name, botcore_name_id((SELECT page_key FROM installation), $3, name) FROM names
+			INSERT INTO known_names (kind, name)
+			SELECT $3, name FROM names
 			WHERE NOT EXISTS (SELECT FROM known_names k WHERE k.kind = $3 AND k.name = names.name) ORDER BY n
 			ON CONFLICT DO NOTHING
 		)
@@ -111,40 +109,6 @@ func storeRuntimesPostgres(ctx context.Context, conn PostgresBeginner) error {
 	return nil
 }
 
-// namesAtOnce is how many names one transaction checks.
-const namesAtOnce = 5000
-
-const (
-	readNames = `SELECT kind, name, coalesce(id, '') FROM known_names WHERE (kind, name) > ($1, $2) ORDER BY kind, name LIMIT $3`
-	storeID   = `UPDATE known_names SET id = $3 WHERE kind = $1 AND name = $2`
-)
-
-// namePlace is the last name that was checked. The zero value is before the first one.
-type namePlace struct {
-	kind model.NameKind
-	name string
-}
-
-// wrongID is a name that needs an identifier.
-type wrongID struct {
-	namePlace
-	id string
-}
-
-// checkIDs reads some names after a place, and returns the next place and the names
-// whose identifier isn't the right one. After the last name, more is false.
-func checkIDs(ids *model.NameIDs, after namePlace, read func(after namePlace, each func(kind model.NameKind, name, id string)) error) (_ namePlace, wrong []wrongID, more bool, _ error) {
-	n := 0
-	err := read(after, func(kind model.NameKind, name, id string) {
-		n++
-		after = namePlace{kind, name}
-		if right := ids.Of(kind, name); id != right {
-			wrong = append(wrong, wrongID{after, right})
-		}
-	})
-	return after, wrong, n == namesAtOnce, err
-}
-
 func storeNamesPostgres(ctx context.Context, conn PostgresBeginner) error {
 	for _, know := range []struct {
 		query, after string // to begin the next one with
@@ -161,86 +125,10 @@ func storeNamesPostgres(ctx context.Context, conn PostgresBeginner) error {
 			from = last + know.after
 		}
 	}
-	var at namePlace
-	var ids *model.NameIDs
-	for more := true; more; {
-		next := at
-		// Whoever creates a thread meanwhile only reads what is there, and needs
-		// nothing of what this has locked.
-		err := pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) (err error) {
-			if ids == nil {
-				var key []byte
-				if err := tx.QueryRow(ctx, PageKeyQuery).Scan(&key); err != nil {
-					return err
-				}
-				ids = model.NewNameIDs(key)
-			}
-			var wrong []wrongID
-			next, wrong, more, err = checkIDs(ids, at, func(after namePlace, each func(model.NameKind, string, string)) error {
-				rows, err := tx.Query(ctx, readNames, string(after.kind), after.name, namesAtOnce)
-				if err != nil {
-					return err
-				}
-				var kind, name, id string
-				_, err = pgx.ForEachRow(rows, []any{&kind, &name, &id}, func() error {
-					each(model.NameKind(kind), name, id)
-					return nil
-				})
-				return err
-			})
-			if err != nil || len(wrong) == 0 {
-				return err
-			}
-			b := &pgx.Batch{}
-			for _, w := range wrong {
-				b.Queue(storeID, string(w.kind), w.name, w.id)
-			}
-			return tx.SendBatch(ctx, b).Close()
-		})
-		if err != nil {
-			return fmt.Errorf("store the identifiers of tenants and runtimes: %w", err)
-		}
-		at = next
-	}
 	return nil
 }
 
 func storeNamesSQLite(ctx context.Context, tx *sql.Tx) error {
-	if _, err := tx.ExecContext(ctx, knowThreadsSQLite); err != nil {
-		return err
-	}
-	var key []byte
-	if err := tx.QueryRowContext(ctx, PageKeyQuery).Scan(&key); err != nil {
-		return err
-	}
-	ids := model.NewNameIDs(key)
-	var at namePlace
-	for more := true; more; {
-		var wrong []wrongID
-		var err error
-		at, wrong, more, err = checkIDs(ids, at, func(after namePlace, each func(model.NameKind, string, string)) error {
-			rows, err := tx.QueryContext(ctx, readNames, string(after.kind), after.name, namesAtOnce)
-			if err != nil {
-				return err
-			}
-			defer func() { _ = rows.Close() }()
-			for rows.Next() {
-				var kind, name, id string
-				if err := rows.Scan(&kind, &name, &id); err != nil {
-					return err
-				}
-				each(model.NameKind(kind), name, id)
-			}
-			return rows.Err()
-		})
-		if err != nil {
-			return err
-		}
-		for _, w := range wrong {
-			if _, err := tx.ExecContext(ctx, storeID, string(w.kind), w.name, w.id); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	_, err := tx.ExecContext(ctx, knowThreadsSQLite)
+	return err
 }

@@ -2,12 +2,16 @@ package config_test
 
 import (
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
+	"github.com/prettysmartdev/botcore/server/internal/data/instkey"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
 
@@ -39,8 +43,14 @@ func TestDefaults(t *testing.T) {
 }
 
 func TestEverySettingFromTheEnvironment(t *testing.T) {
+	key := instkey.New()
+	keyFile := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(keyFile, []byte(key.Reveal()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	got, _, err := config.Resolve(nil, env(
 		"BOTCORE_DATABASE_URL", "postgres://db", "BOTCORE_WAIT", "17s", "BOTCORE_LISTEN", ":1", "BOTCORE_TOKEN", "s3cret of 16 byte",
+		"BOTCORE_INSTALLATION_KEY_FILE", keyFile,
 		"BOTCORE_LEASE_TTL", "2m", "BOTCORE_SWEEP_INTERVAL", "50ms", "BOTCORE_WORKERS", "2",
 		"BOTCORE_MAX_ATTEMPTS", "3", "BOTCORE_MAX_QUEUED", "4", "BOTCORE_MAX_TENANT_TURNS", "11", "BOTCORE_TREE_DEPTH", "5",
 		"BOTCORE_TREE_CHILDREN", "6", "BOTCORE_TREE_THREADS", "7",
@@ -57,6 +67,7 @@ func TestEverySettingFromTheEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := config.Config{DatabaseURL: "postgres://db", Wait: 17 * time.Second, Listen: ":1", Token: "s3cret of 16 byte", LeaseTTL: 2 * time.Minute,
+		InstallationKey: key, InstallationKeyFile: keyFile,
 		SweepInterval: 50 * time.Millisecond, Workers: 2, MaxAttempts: 3, MaxQueued: 4, MaxTenantTurns: 11,
 		Tree: model.TreeLimits{Depth: 5, Children: 6, Threads: 7}, AskHoldLimit: 8 * time.Minute,
 		DeletionRedelivery: 9 * time.Second, OutboxRedelivery: 10 * time.Second, Bus: "poll", PollInterval: 11 * time.Second, NoRunnerAfter: 14 * time.Second,
@@ -94,7 +105,7 @@ func TestFlagWins(t *testing.T) {
 
 func TestSecretsAreNotFlags(t *testing.T) {
 	for _, s := range config.Settings() {
-		if want := s.Name == "token" || s.Name == "database-url"; s.Secret != want {
+		if want := s.Name == "token" || s.Name == "database-url" || s.Name == "installation-key"; s.Secret != want {
 			t.Errorf("setting %s has Secret=%v", s.Name, s.Secret)
 		}
 		if !s.Secret {
@@ -166,5 +177,64 @@ func TestShortToken(t *testing.T) {
 	}
 	if got, _, err := config.Resolve(nil, env("BOTCORE_TOKEN", short+".")); err != nil || got.Token != short+"." {
 		t.Errorf("a token of 16 bytes: %+v, %v", got, err)
+	}
+}
+
+// The installation key comes from a file or from the variable, in the one form that
+// botcore makes, and no message has a part of it.
+func TestInstallationKey(t *testing.T) {
+	key := instkey.New()
+	dir := t.TempDir()
+	file := func(name, text string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	good := file("good", key.Reveal()+"\n")
+	for _, e := range []func(string) string{env("BOTCORE_INSTALLATION_KEY", key.Reveal()), env("BOTCORE_INSTALLATION_KEY_FILE", good)} {
+		c, _, err := config.Resolve(nil, e)
+		if err != nil || c.InstallationKey != key || c.NeedKey("this") != nil {
+			t.Fatalf("the key doesn't arrive: %v", err)
+		}
+	}
+	c, _, err := config.Resolve(nil, env())
+	if err != nil || !c.InstallationKey.IsZero() {
+		t.Fatalf("without the settings: %v", err)
+	}
+	if err := c.NeedKey("botcore serve"); !errors.Is(err, model.ErrConfig) || !strings.Contains(err.Error(), "botcore init") || !strings.Contains(err.Error(), "BOTCORE_INSTALLATION_KEY_FILE") {
+		t.Errorf("an instance without a key hears: %v", err)
+	}
+	text := key.Reveal()
+	wrong := []byte(text)
+	wrong[12] ^= 1
+	for _, tc := range []struct {
+		name string
+		env  func(string) string
+		want string
+	}{
+		{"both", env("BOTCORE_INSTALLATION_KEY", text, "BOTCORE_INSTALLATION_KEY_FILE", good), "set one of the two"},
+		{"cut off", env("BOTCORE_INSTALLATION_KEY", text[:30]), "not whole"},
+		{"one wrong character", env("BOTCORE_INSTALLATION_KEY", string(wrong)), "wrong character"},
+		{"another version", env("BOTCORE_INSTALLATION_KEY", "bck_7_"+text[6:]), "version"},
+		{"a password", env("BOTCORE_INSTALLATION_KEY", "correct horse battery staple"), "not an installation key"},
+		{"an empty file", env("BOTCORE_INSTALLATION_KEY_FILE", file("empty", "")), "is empty"},
+		{"a file that is cut off", env("BOTCORE_INSTALLATION_KEY_FILE", file("cut", text[:41])), "not whole"},
+		{"no such file", env("BOTCORE_INSTALLATION_KEY_FILE", filepath.Join(dir, "none")), "read the file"},
+	} {
+		_, _, err := config.Resolve(nil, tc.env)
+		if !errors.Is(err, model.ErrConfig) || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "BOTCORE_INSTALLATION_KEY") {
+			t.Errorf("%s: %v; want an error with %q that names the setting", tc.name, err, tc.want)
+		}
+		if err != nil && (strings.Contains(err.Error(), text[6:20]) || strings.Contains(err.Error(), "horse")) {
+			t.Errorf("%s: the error shows the key: %v", tc.name, err)
+		}
+	}
+	if _, _, err := config.Resolve([]string{"--installation-key=" + text}, env()); err == nil {
+		t.Error("the key was accepted as a flag")
+	}
+	if shown := fmt.Sprintf("%v %+v %#v", c, c, key); strings.Contains(shown, text[6:20]) {
+		t.Errorf("a printed configuration shows the key: %s", shown)
 	}
 }

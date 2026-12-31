@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
+	"github.com/prettysmartdev/botcore/server/internal/data/instkey"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -437,42 +438,109 @@ func testUpgrade(t *testing.T, db *dbtest.DB) {
 		t.Error(err)
 	}
 	for kind, name := range map[model.NameKind]string{model.NameTenant: "acme", model.NameRuntime: "r"} {
-		names, err := db.Store.KnownNames(ctx, store.NameFilter{Kind: kind}, "", 10)
+		names, err := db.Store.KnownNames(ctx, dbtest.IDs, store.NameFilter{Kind: kind}, "", 10)
 		if err != nil || len(names) != 1 || names[0].Name != name {
 			t.Errorf("the names of the kind %s are %v, %v", kind, names, err)
 		}
 	}
 }
 
-// The key of the page tokens stays the same. If it isn't there, it is made once.
-func testPageKey(t *suite) {
-	key, err := t.s.PageKey(t.ctx)
+// The database keeps the check value of the installation's key. The first one that is
+// stored stays, and every instance gets that one back, whatever its own is.
+func testKeyCheck(t *suite) {
+	mine, theirs := instkey.New().Check(), instkey.New().Check()
+	first, err := t.s.KeyCheck(t.ctx, mine)
 	t.ok(err)
-	again, err := t.s.PageKey(t.ctx)
-	t.ok(err)
-	if len(key) != 32 || !bytes.Equal(key, again) {
-		t.Errorf("the key has %d bytes, and is the same again: %v", len(key), bytes.Equal(key, again))
+	t.equal(first, mine)
+	other := t.another()
+	for range 2 {
+		got, err := other.KeyCheck(t.ctx, theirs)
+		t.ok(err)
+		t.equal(got, mine)
 	}
+	// A row that is lost is stored again, and so is one in a table that is lost. Of
+	// several instances that start at once then, with different keys, one wins, and
+	// all hear which.
 	for _, gone := range []string{`DELETE FROM installation`, `DROP TABLE installation`} {
 		t.db.Exec(t, gone)
-		keys := make([][]byte, 5)
-		var wg sync.WaitGroup
-		for i := range keys {
-			wg.Go(func() {
-				var err error
-				if keys[i], err = t.s.PageKey(t.ctx); err != nil {
-					t.Error(gone, err)
-				}
-			})
+		stores := []store.Store{t.s, other, t.another(), t.another()}
+		own := make([][]byte, 8)
+		got := make([][]byte, len(own))
+		for i := range own {
+			own[i] = instkey.New().Check()
 		}
-		wg.Wait()
-		for _, k := range keys {
-			if len(k) != 32 || !bytes.Equal(k, keys[0]) || bytes.Equal(k, key) {
-				t.Errorf("after %s, a key has %d bytes, or isn't that of all, or is the old one", gone, len(k))
+		t.parallel(len(own), func(i int) (err error) {
+			got[i], err = stores[i%len(stores)].KeyCheck(t.ctx, own[i])
+			return err
+		})
+		winners := 0
+		for i := range got {
+			if !bytes.Equal(got[i], got[0]) {
+				t.Errorf("after %s, two instances got different check values", gone)
+			}
+			if bytes.Equal(got[i], own[i]) {
+				winners++
 			}
 		}
-		key = keys[0]
+		t.equal(winners, 1)
+		again, err := t.s.KeyCheck(t.ctx, mine)
+		t.ok(err)
+		t.equal(again, got[0])
 	}
+	// Nothing but that value is there.
+	var rows, size int
+	t.db.Row(t, []any{&rows, &size}, `SELECT count(*), coalesce(sum(length(key_check)), 0) FROM installation`)
+	t.equal(rows, 1)
+	t.equal(size, 32)
+}
+
+// A new key takes the place of the old one only while no instance is alive, and the
+// identifiers that the old one made go with it.
+func testReplaceKeyCheck(t *suite) {
+	old, next := instkey.New(), instkey.New()
+	_, err := t.s.KeyCheck(t.ctx, old.Check())
+	t.ok(err)
+	t.thread("acme")
+	t.equal(t.found(t.s, model.NameTenant, "acme"), []string{"acme"})
+
+	const alive = time.Minute
+	_, err = t.s.Beat(t.ctx, "one", "127.0.0.1:1", alive)
+	t.ok(err)
+	_, err = t.s.Beat(t.ctx, "two", "", alive)
+	t.ok(err)
+	running, err := t.s.ReplaceKeyCheck(t.ctx, next.Check(), alive)
+	t.ok(err)
+	t.equal(running, 2)
+	got, err := t.s.KeyCheck(t.ctx, next.Check())
+	t.ok(err)
+	t.equal(got, old.Check())
+	t.equal(t.found(t.s, model.NameTenant, "acme"), []string{"acme"})
+
+	t.ok(t.s.Leave(t.ctx, "one"))
+	t.ok(t.s.Leave(t.ctx, "two"))
+	running, err = t.s.ReplaceKeyCheck(t.ctx, next.Check(), alive)
+	t.ok(err)
+	t.equal(running, 0)
+	got, err = t.s.KeyCheck(t.ctx, old.Check())
+	t.ok(err)
+	t.equal(got, next.Check())
+	var named int
+	t.db.Row(t, []any{&named}, `SELECT count(*) FROM known_names WHERE id IS NOT NULL`)
+	t.equal(named, 0)
+	// The threads are all there, and their names get the identifiers of the new key.
+	t.ids = model.NewNameIDs(next.IDs())
+	defer func() { t.ids = dbtest.IDs }()
+	t.equal(t.found(t.s, model.NameTenant, "acme"), []string{"acme"})
+	t.equal(len(t.known(t.s, store.NameFilter{Kind: model.NameTenant, IDs: []string{dbtest.IDs.Tenant("acme")}})), 0)
+
+	// With no value there yet, it stores one.
+	t.db.Exec(t, `DELETE FROM installation`)
+	running, err = t.s.ReplaceKeyCheck(t.ctx, old.Check(), alive)
+	t.ok(err)
+	t.equal(running, 0)
+	got, err = t.s.KeyCheck(t.ctx, next.Check())
+	t.ok(err)
+	t.equal(got, old.Check())
 }
 
 // The instances on a database find each other in a table. One that starts sees all

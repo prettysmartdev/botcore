@@ -59,9 +59,6 @@ func (f *Fenced) Spawn(ctx context.Context, c store.NewChild) (model.Thread, err
 		return model.Thread{}, err
 	}
 	child := row.Thread()
-	if err := nameThread(ctx, f.t, child); err != nil {
-		return model.Thread{}, err
-	}
 	var first model.Turn
 	at := home{child.ID, child.Scope.Tenant(), child.RootID, child.ParentID}
 	if err := f.t.All(ctx, newTurn(f.t.Dialect(), &first, at, "", 1, c.Input, "", c.Trace)); err != nil {

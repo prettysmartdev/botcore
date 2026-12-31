@@ -292,8 +292,12 @@ func (i *Instance) Run(ctx context.Context) error {
 		}
 		return nil
 	})
+	var wrongKey error
 	select {
 	case <-ctx.Done():
+	case wrongKey = <-i.app.WrongKey():
+		// The key was replaced while this instance started. It must not go on.
+		i.log.Error("the installation key of this instance is not the database's any more, so it stops", "err", wrongKey)
 	case <-outdated:
 		i.retire(stopWork)
 		// Nothing works any more, but it can be asked what it is.
@@ -307,7 +311,7 @@ func (i *Instance) Run(ctx context.Context) error {
 	case <-ops.done:
 	}
 	asked := ctx.Err() != nil
-	failure := func() error { return errors.Join(listener.failure(), ops.failure(), engine.failure()) }
+	failure := func() error { return errors.Join(wrongKey, listener.failure(), ops.failure(), engine.failure()) }
 	if i.drain > 0 && asked && !i.calls.refuses() && failure() == nil {
 		// Whoever sends calls here hears first that it should stop.
 		i.log.Info("botcore is about to stop, and still takes calls until load balancers have noticed", "for", i.drain)

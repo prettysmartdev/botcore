@@ -18,6 +18,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
+	"github.com/prettysmartdev/botcore/server/internal/data/instkey"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -55,6 +56,14 @@ type Options struct {
 	// Carrier takes the place of the NATS server of the bus "nats". It is for
 	// tests.
 	Carrier bus.Carrier
+	// Key is the key of the installation. The bus "nats" needs it: its keys and the
+	// certificates of its connections are made from it.
+	Key instkey.Key
+	// Verify compares the key with the database's check value once more, after this
+	// instance has written down that it is alive. It returns false while it can't
+	// tell, and an error if the key is another one than the installation's: then the
+	// instance must stop, which is the caller's to do. Nil means no check.
+	Verify func(context.Context) (bool, error)
 	// BusListen is where the bus "nats" takes the connections of other instances,
 	// and BusAdvertise where they reach it, if that is another address. Without
 	// BusListen it is a free port on this machine alone.

@@ -50,7 +50,7 @@ func has(t *testing.T, db *dbtest.DB) (out []string) {
 	}
 	if db.Pool() == nil {
 		list(`SELECT group_concat(type || ' ' || name, char(10)) FROM sqlite_schema`)
-		list(`SELECT group_concat(kind || ' ' || name || ' ' || id, char(10)) FROM known_names`)
+		list(`SELECT group_concat(kind || ' ' || name || ' ' || (id IS NOT NULL), char(10)) FROM known_names`)
 		list(`SELECT group_concat('of ' || tenant || ' ' || runtime, char(10)) FROM known_runtimes`)
 	} else {
 		const here = `current_schema()::regnamespace`
@@ -78,8 +78,8 @@ func right(t *testing.T, db, fresh *dbtest.DB) {
 		t.Error(err)
 	}
 	var names int
-	if db.Row(t, []any{&names}, `SELECT count(*) FROM known_names WHERE id IS NOT NULL`); names != 4 {
-		t.Errorf("%d names have identifiers; want 4", names)
+	if db.Row(t, []any{&names}, `SELECT count(*) FROM known_names WHERE id IS NOT NULL`); names != 0 {
+		t.Errorf("%d names have identifiers, which a migration can't make; want 0", names)
 	}
 	if db.Row(t, []any{&names}, `SELECT count(*) FROM known_runtimes`); names != 3 {
 		t.Errorf("%d tenants have a runtime; want 3", names)

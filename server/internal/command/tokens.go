@@ -19,6 +19,8 @@ type Tokens struct {
 	st    store.Store
 	log   *slog.Logger
 	close func() error
+	// install has the installation key, or none.
+	install *installation
 }
 
 // OpenTokens opens the configured database. The caller closes it.
@@ -27,7 +29,14 @@ func OpenTokens(ctx context.Context, cfg config.Config, log *slog.Logger) (*Toke
 	if err != nil {
 		return nil, err
 	}
-	return &Tokens{st: db.Store, log: log, close: db.Close}, nil
+	// The commands for tokens need no installation key. With one, a runner token that
+	// is added also hears the identifiers of its runtimes.
+	install, err := newInstallation(cfg.InstallationKey)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return &Tokens{st: db.Store, log: log, close: db.Close, install: install}, nil
 }
 
 // Close closes the database.
@@ -130,21 +139,25 @@ func (t *Tokens) Add(ctx context.Context, id Identity, n NewToken, tokenID, hash
 }
 
 // RuntimeIDs returns the identifiers that the metrics and the traces have for runtimes
-// with these names, in the same order. A runtime needs no thread for that.
+// with these names, in the same order. A runtime needs no thread for that. They are made
+// with the installation key: without one there are none, and with another one than the
+// database's it fails.
 func (t *Tokens) RuntimeIDs(ctx context.Context, id Identity, names []string) ([]string, *Error) {
 	if e := id.admin("asking for the identifiers of any runtime"); e != nil {
 		return nil, e
 	}
-	if len(names) == 0 {
+	if len(names) == 0 || t.install == nil || t.install.key == nil {
 		return nil, nil
 	}
-	key, err := t.st.PageKey(ctx)
-	if err != nil {
+	if err := t.install.compare(ctx, t.st); err != nil {
+		if errors.Is(err, ErrWrongKey) {
+			return nil, &Error{Code: CodeInvalid, Message: err.Error()}
+		}
 		return nil, errorFrom(ctx, t.log, "read the identifiers of runtimes", err)
 	}
-	ids, out := model.NewNameIDs(key), make([]string, len(names))
+	out := make([]string, len(names))
 	for i, name := range names {
-		out[i] = ids.Runtime(name)
+		out[i] = t.install.key.ids.Runtime(name)
 	}
 	return out, nil
 }

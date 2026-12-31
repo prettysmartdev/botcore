@@ -29,17 +29,13 @@ type KnownName struct{ ID, Name string }
 // them needs a migration.
 type NameIDs struct{ tenants, runtimes, runners known }
 
-// idsUse is what makes the key of the identifiers another one than the installation's,
-// which has uses of its own.
-const idsUse = "botcore metric ids v1"
-
 // idLength is in characters of base32: 60 bits, so that no two of a million names are
 // likely to have one.
 const idLength = 12
 
-// NewNameIDs takes the key of the installation.
-func NewNameIDs(installation []byte) *NameIDs {
-	key := sum(installation, idsUse)
+// NewNameIDs takes the key of the identifiers, which is made from the installation's
+// for this alone.
+func NewNameIDs(key []byte) *NameIDs {
 	return &NameIDs{tenants: known{key: key, kind: NameTenant, prefix: "t_"}, runtimes: known{key: key, kind: NameRuntime, prefix: "r_"},
 		runners: known{key: key, kind: "runner", prefix: "rn_"}}
 }

@@ -33,6 +33,9 @@ type Env struct {
 	Stderr        io.Writer
 	// Terminal says that a person sits at Stdout and at the input.
 	Terminal bool
+	// Kubectl is the kubectl that "botcore init" calls. Empty means the one on the
+	// PATH.
+	Kubectl string
 	// Build is what the binary is.
 	Build command.Build
 	// Open opens an instance that listens. The entry point passes it in, because an
@@ -102,8 +105,12 @@ func Run(ctx context.Context, e Env) int {
 	switch c.Name {
 	case "version": // it works whatever the environment is
 		return version(e, args)
+	case "new":
+		return newProject(e, args)
 	case "init":
-		return initialize(e, args)
+		return initialize(ctx, e, args)
+	case "key create":
+		return keyCreate(e, args)
 	}
 	if err := config.CheckEnviron(e.Environ); err != nil {
 		return misused(e, c.Name, err)
@@ -128,6 +135,9 @@ func Run(ctx context.Context, e Env) int {
 	}
 	if strings.HasPrefix(c.Name, "token ") {
 		return token(ctx, e, c.Name, args)
+	}
+	if c.Name == "key replace" {
+		return keyReplace(ctx, e, args)
 	}
 	if c.Name == "migrate" {
 		return migrate(ctx, e, args)
@@ -187,6 +197,9 @@ func failed(e Env, name string, err error) int {
 	var ce *command.Error
 	if errors.As(err, &ce) && ce.Fix != "" {
 		fmt.Fprintf(e.Stderr, "Fix: %s\n", ce.Fix)
+	}
+	if errors.Is(err, command.ErrWrongKey) {
+		return ExitWrongKey
 	}
 	return 1
 }

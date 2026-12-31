@@ -43,18 +43,72 @@ func (s *Store) ListThreads(ctx context.Context, f model.ThreadFilter, after sto
 	}, func(ids []string) ([]model.ThreadSummary, error) { return s.summaries(ctx, ids) })
 }
 
-// PageKey implements store.Store.
-func (s *Store) PageKey(ctx context.Context) (key []byte, err error) {
-	err = s.pool.QueryRow(ctx, schema.PageKeyQuery).Scan(&key)
+// KeyCheck implements store.Store.
+func (s *Store) KeyCheck(ctx context.Context, check []byte) (stored []byte, err error) {
+	err = s.keyCheck(ctx, check, &stored)
 	var pg *pgconn.PgError
-	if errors.Is(err, pgx.ErrNoRows) || errors.As(err, &pg) && pg.Code == "42P01" { // no row, or no table
+	if errors.As(err, &pg) && pg.Code == "42P01" { // the table was lost
 		if _, err := schema.MigratePostgres(ctx, s.pool); err != nil {
 			return nil, dbErr(ctx, err)
 		}
-		err = s.pool.QueryRow(ctx, schema.PageKeyQuery).Scan(&key)
+		err = s.keyCheck(ctx, check, &stored)
 	}
-	return key, dbErr(ctx, err)
+	return stored, dbErr(ctx, err)
 }
+
+func (s *Store) keyCheck(ctx context.Context, check []byte, stored *[]byte) error {
+	return s.inTx(ctx, func(t *txn) error {
+		// One that stores another value at this moment is waited for, and then this
+		// does nothing.
+		if len(check) > 0 {
+			n, err := t.Do(ctx, `INSERT INTO installation (key_check) VALUES ($1) ON CONFLICT DO NOTHING`, check)
+			if err != nil {
+				return err
+			}
+			if n > 0 {
+				if _, err := t.Do(ctx, emptyIDs); err != nil {
+					return err
+				}
+			}
+		}
+		// The lock waits for a ReplaceKeyCheck that has not committed yet.
+		return t.Each(ctx, []any{stored}, func() {}, `SELECT key_check FROM installation FOR SHARE`)
+	})
+}
+
+// emptyIDs takes the identifiers from all names. They are made again with the key that
+// the instances have, before somebody looks for one.
+const emptyIDs = `UPDATE known_names SET id = NULL WHERE id IS NOT NULL`
+
+// ReplaceKeyCheck implements store.Store.
+func (s *Store) ReplaceKeyCheck(ctx context.Context, check []byte, alive time.Duration) (running int, err error) {
+	err = s.inTx(ctx, func(t *txn) error {
+		running = 0
+		// This locks the row first. An instance that starts now either has written
+		// that it is alive before the next statement looks, or reads the check value
+		// after its first sign of life, and waits for this lock then.
+		if _, err := t.Do(ctx, `INSERT INTO installation (key_check) VALUES ($1)
+			ON CONFLICT (one) DO UPDATE SET key_check = excluded.key_check`, check); err != nil {
+			return err
+		}
+		if err := t.Each(ctx, []any{&running}, func() {}, `SELECT count(*) FROM instances
+			WHERE seen_at >= clock_timestamp() - $1::bigint * interval '1 microsecond'`, alive.Microseconds()); err != nil {
+			return err
+		}
+		if running > 0 {
+			return errRefused
+		}
+		_, err := t.Do(ctx, emptyIDs)
+		return err
+	})
+	if errors.Is(err, errRefused) {
+		return running, nil
+	}
+	return running, dbErr(ctx, err)
+}
+
+// errRefused takes back a transaction that found a reason to change nothing.
+var errRefused = errors.New("refused")
 
 type query struct {
 	sql  string

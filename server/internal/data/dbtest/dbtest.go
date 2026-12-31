@@ -21,11 +21,20 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/data/instkey"
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/data/store/postgres"
 	"github.com/prettysmartdev/botcore/server/internal/data/store/sqlite"
 )
+
+// Key is the installation key of the tests of this process. An instance in another
+// process gets its text: Key.Reveal().
+var Key = instkey.New()
+
+// IDs makes the identifiers of names with Key.
+var IDs = model.NewNameIDs(Key.IDs())
 
 // DB is a database that only one test uses. Its methods take SQL that
 // Postgres and SQLite both know, with $1 for the first argument, so a test

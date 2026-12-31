@@ -129,7 +129,7 @@ func TestListMigrationBesideWriters(t *testing.T) {
 			if err := db.Migrate(ctx); err != nil {
 				t.Fatal(err)
 			}
-			for _, q := range []string{`DROP FUNCTION botcore_know_thread, botcore_name_id CASCADE`, `DROP TABLE known_names`, `DROP TABLE known_runtimes`, `DROP TABLE runners`, `DROP TABLE installation`, `DROP INDEX threads_runtime`, `DROP INDEX threads_scope`, `DROP INDEX turns_status`,
+			for _, q := range []string{`DROP FUNCTION botcore_know_thread CASCADE`, `DROP TABLE IF EXISTS installation`, `DROP TABLE known_names`, `DROP TABLE known_runtimes`, `DROP TABLE runners`, `DROP TABLE IF EXISTS installation`, `DROP INDEX threads_runtime`, `DROP INDEX threads_scope`, `DROP INDEX turns_status`,
 				`CREATE INDEX threads_scope ON threads (scope text_pattern_ops)`, `ALTER TABLE inbox DROP COLUMN trace_context`,
 				`ALTER TABLE turns DROP COLUMN trace_context`, `ALTER TABLE signals DROP COLUMN trace_context`, `DELETE FROM botcore_schema WHERE version > 100`,
 				`INSERT INTO threads (id, root_id, tenant, scope, runtime, labels) SELECT id, id, 'a', 'a/', 'r', '{}' FROM (SELECT gen_random_uuid() AS id) s`} {
@@ -194,7 +194,7 @@ func TestListMigrationLetsReadersIn(t *testing.T) {
 	if err := db.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	for _, q := range []string{`DROP FUNCTION botcore_know_thread, botcore_name_id CASCADE`, `DROP TABLE known_names`, `DROP TABLE known_runtimes`, `DROP TABLE runners`, `DROP TABLE installation`, `DROP INDEX threads_runtime`, `DROP INDEX threads_scope`, `DROP INDEX turns_status`,
+	for _, q := range []string{`DROP FUNCTION botcore_know_thread CASCADE`, `DROP TABLE IF EXISTS installation`, `DROP TABLE known_names`, `DROP TABLE known_runtimes`, `DROP TABLE runners`, `DROP TABLE IF EXISTS installation`, `DROP INDEX threads_runtime`, `DROP INDEX threads_scope`, `DROP INDEX turns_status`,
 		`CREATE INDEX threads_scope ON threads (scope text_pattern_ops)`, `ALTER TABLE inbox DROP COLUMN trace_context`,
 		`ALTER TABLE turns DROP COLUMN trace_context`, `ALTER TABLE signals DROP COLUMN trace_context`, `DELETE FROM botcore_schema WHERE version > 100`} {
 		db.Exec(t, q)
@@ -280,7 +280,7 @@ func TestTraceMigrationBesideWriters(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, q := range []string{`ALTER TABLE inbox DROP COLUMN trace_context`, `ALTER TABLE turns DROP COLUMN trace_context`,
-		`ALTER TABLE signals DROP COLUMN trace_context`, `DROP TABLE installation`, `DROP FUNCTION botcore_know_thread, botcore_name_id CASCADE`, `DROP TABLE known_names`, `DROP TABLE known_runtimes`, `DELETE FROM botcore_schema WHERE version > 101`} {
+		`ALTER TABLE signals DROP COLUMN trace_context`, `DROP TABLE IF EXISTS installation`, `DROP FUNCTION botcore_know_thread CASCADE`, `DROP TABLE IF EXISTS installation`, `DROP TABLE known_names`, `DROP TABLE known_runtimes`, `DELETE FROM botcore_schema WHERE version > 101`} {
 		db.Exec(t, q)
 	}
 	// What each pair of tables gets from botcore, in either order.
@@ -324,8 +324,8 @@ func TestTraceMigrationBesideWriters(t *testing.T) {
 		t.Errorf("the next one applied %v, %v", applied, err)
 	}
 	var keys int
-	if db.Row(t, []any{&keys}, `SELECT count(*) FROM installation`); keys != 1 {
-		t.Errorf("there are %d keys for page tokens", keys)
+	if db.Row(t, []any{&keys}, `SELECT count(*) FROM installation`); keys != 0 {
+		t.Errorf("a migration, which has no key, left %d check values", keys)
 	}
 	if err := db.Check(ctx); err != nil {
 		t.Error(err)

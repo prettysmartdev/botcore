@@ -26,22 +26,58 @@ func (s *Store) ListThreads(ctx context.Context, f model.ThreadFilter, after sto
 	return page, dbErr(ctx, err)
 }
 
-// PageKey implements store.Store.
-func (s *Store) PageKey(ctx context.Context) ([]byte, error) {
-	key, err := s.pageKey(ctx)
-	if err != nil && ctx.Err() == nil || err == nil && key == nil {
-		// The table or its row isn't there. If it was something else, it is said now.
+// KeyCheck implements store.Store.
+func (s *Store) KeyCheck(ctx context.Context, check []byte) (stored []byte, err error) {
+	err = s.keyCheck(ctx, check, &stored)
+	if err != nil && ctx.Err() == nil {
+		// The table isn't there. If it was something else, it is said now.
 		if _, err := schema.MigrateSQLite(ctx, s.write); err != nil {
 			return nil, dbErr(ctx, err)
 		}
-		key, err = s.pageKey(ctx)
+		err = s.keyCheck(ctx, check, &stored)
 	}
-	return key, dbErr(ctx, err)
+	return stored, dbErr(ctx, err)
 }
 
-func (s *Store) pageKey(ctx context.Context) (key []byte, err error) {
-	err = s.reader().Each(ctx, []any{&key}, func() {}, schema.PageKeyQuery)
-	return key, err
+func (s *Store) keyCheck(ctx context.Context, check []byte, stored *[]byte) error {
+	return s.inTx(ctx, func(t *txn) error {
+		if len(check) > 0 {
+			n, err := t.Do(ctx, `INSERT INTO installation (one, key_check) VALUES (1, $1) ON CONFLICT DO NOTHING`, check)
+			if err != nil {
+				return err
+			}
+			if n > 0 {
+				if _, err := t.Do(ctx, emptyIDs); err != nil {
+					return err
+				}
+			}
+		}
+		return t.Each(ctx, []any{stored}, func() {}, `SELECT key_check FROM installation`)
+	})
+}
+
+// emptyIDs takes the identifiers from all names. They are made again with the key that
+// the instance has, before somebody looks for one.
+const emptyIDs = `UPDATE known_names SET id = NULL WHERE id IS NOT NULL`
+
+// ReplaceKeyCheck implements store.Store.
+func (s *Store) ReplaceKeyCheck(ctx context.Context, check []byte, alive time.Duration) (running int, err error) {
+	err = s.inTx(ctx, func(t *txn) error {
+		running = 0
+		if err := t.Each(ctx, []any{&running}, func() {}, `SELECT count(*) FROM instances WHERE seen_at >= :now - $1`, alive.Microseconds()); err != nil {
+			return err
+		}
+		if running > 0 {
+			return nil
+		}
+		if _, err := t.Do(ctx, `INSERT INTO installation (one, key_check) VALUES (1, $1)
+			ON CONFLICT (one) DO UPDATE SET key_check = excluded.key_check`, check); err != nil {
+			return err
+		}
+		_, err := t.Do(ctx, emptyIDs)
+		return err
+	})
+	return running, dbErr(ctx, err)
 }
 
 // walkQuery is what a walk asks. It reads the threads after a place from an index,

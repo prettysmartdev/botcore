@@ -29,7 +29,7 @@ const rawThread = `INSERT INTO threads (id, root_id, tenant, scope, runtime, lab
 
 func tenantNames(t *testing.T, s store.Store) (out []string) {
 	t.Helper()
-	names, err := s.KnownNames(t.Context(), store.NameFilter{Kind: model.NameTenant}, "", 1000)
+	names, err := s.KnownNames(t.Context(), dbtest.IDs, store.NameFilter{Kind: model.NameTenant}, "", 1000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +48,7 @@ func TestNamesMigrationBesideWriters(t *testing.T) {
 	if err := db.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	for _, q := range []string{`DROP FUNCTION botcore_know_thread, botcore_name_id CASCADE`, `DROP TABLE known_names`, `DROP TABLE known_runtimes`, `DELETE FROM botcore_schema WHERE version > 102`} {
+	for _, q := range []string{`DROP FUNCTION botcore_know_thread CASCADE`, `DROP TABLE installation`, `DROP TABLE known_names`, `DROP TABLE known_runtimes`, `DELETE FROM botcore_schema WHERE version > 102`} {
 		db.Exec(t, q)
 	}
 	writer, err := db.Pool().Begin(ctx)
@@ -90,7 +90,7 @@ func TestNamesMigrationBesideWriters(t *testing.T) {
 		t.Errorf("the names are %q", got)
 	}
 	for _, tenant := range []string{"in-flight", "late"} {
-		if got, err := db.Store.KnownNames(ctx, store.NameFilter{Kind: model.NameRuntime, Tenant: tenant}, "", 10); err != nil || len(got) != 1 {
+		if got, err := db.Store.KnownNames(ctx, dbtest.IDs, store.NameFilter{Kind: model.NameRuntime, Tenant: tenant}, "", 10); err != nil || len(got) != 1 {
 			t.Errorf("the runtimes of %s are %v, %v", tenant, got, err)
 		}
 	}
@@ -156,11 +156,7 @@ func TestLongestNames(t *testing.T) {
 	if err := db.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	key, err := db.Store.PageKey(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ids := model.NewNameIDs(key)
+	ids := dbtest.IDs
 	for _, kind := range []model.NameKind{model.NameTenant, model.NameRuntime} {
 		// The longest one that a thread can have at all is found without the trigger.
 		insert := func(name string) error {
@@ -191,7 +187,7 @@ func TestLongestNames(t *testing.T) {
 		}
 		// What the trigger has done is done again by a migration, for one that was missing.
 		for range 2 {
-			found, err := db.Store.KnownNames(ctx, store.NameFilter{Kind: kind, IDs: []string{ids.Of(kind, name)}}, "", 10)
+			found, err := db.Store.KnownNames(ctx, dbtest.IDs, store.NameFilter{Kind: kind, IDs: []string{ids.Of(kind, name)}}, "", 10)
 			if err != nil || len(found) != 1 || found[0].Name != name {
 				t.Errorf("a %s of %d bytes isn't found: %d names, %v", kind, longest, len(found), err)
 			}
@@ -251,10 +247,11 @@ func TestMissingNamesAreStoredInParts(t *testing.T) {
 	if _, err := schema.MigratePostgres(ctx, changing{db.Pool(), count}); err != nil {
 		t.Fatal(err)
 	}
-	var all, right int
-	db.Row(t, []any{&all, &right}, `SELECT count(*), count(*) FILTER (WHERE id = botcore_name_id(page_key, kind, name)) FROM known_names, installation`)
-	if all != tenants+runtimes || right != all || stored != all {
-		t.Errorf("%d names, %d of them with the right identifier, were stored in %d writes; want %d", all, right, stored, tenants+runtimes)
+	// A migration has no key, so it stores the names without identifiers.
+	var all, bare int
+	db.Row(t, []any{&all, &bare}, `SELECT count(*), count(*) FILTER (WHERE id IS NULL) FROM known_names`)
+	if all != tenants+runtimes || bare != all || stored != all-1 {
+		t.Errorf("%d names, %d of them without an identifier, were stored in %d writes; want %d", all, bare, stored, tenants+runtimes)
 	}
 }
 
@@ -267,7 +264,7 @@ func TestRuntimesOfTenantsAreStoredInParts(t *testing.T) {
 	if err := db.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	for _, q := range []string{`DROP FUNCTION botcore_know_thread, botcore_name_id CASCADE`, `DROP TABLE known_names`, `DROP TABLE known_runtimes`, `DELETE FROM botcore_schema WHERE version > 102`} {
+	for _, q := range []string{`DROP FUNCTION botcore_know_thread CASCADE`, `DROP TABLE installation`, `DROP TABLE known_names`, `DROP TABLE known_runtimes`, `DELETE FROM botcore_schema WHERE version > 102`} {
 		db.Exec(t, q)
 	}
 	db.Exec(t, `INSERT INTO threads (id, root_id, tenant, scope, runtime, labels)
@@ -296,25 +293,22 @@ func TestRuntimesOfTenantsAreStoredInParts(t *testing.T) {
 	}
 }
 
-// The database and botcore make the same identifiers.
-func TestNameIDsOfTheDatabase(t *testing.T) {
+// The database can make no identifier: what did that is gone, and so is the key.
+func TestNoNameIDsOfTheDatabase(t *testing.T) {
 	db := dbtest.Postgres(t)
 	if err := db.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	for i := range 200 {
-		key := make([]byte, 32)
-		for j := range key {
-			key[j] = byte(rand.IntN(256))
-		}
-		ids := model.NewNameIDs(key)
-		name := []string{randomText(rand.IntN(200) + 1), "écho/1", "日本 %'\\", "a"}[i%4]
-		for _, kind := range []model.NameKind{model.NameTenant, model.NameRuntime} {
-			var got string
-			if db.Row(t, []any{&got}, `SELECT botcore_name_id($1, $2, $3)`, key, string(kind), name); got != ids.Of(kind, name) {
-				t.Errorf("the %s %q is %s; want %s", kind, name, got, ids.Of(kind, name))
-			}
-		}
+	var functions, columns int
+	db.Row(t, []any{&functions}, `SELECT count(*) FROM pg_proc WHERE proname = 'botcore_name_id' AND pronamespace = current_schema()::regnamespace`)
+	db.Row(t, []any{&columns}, `SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema() AND column_name = 'page_key'`)
+	if functions != 0 || columns != 0 {
+		t.Errorf("the database has %d functions that make identifiers and %d columns for a key", functions, columns)
+	}
+	var source string
+	db.Row(t, []any{&source}, `SELECT prosrc FROM pg_proc WHERE proname = 'botcore_know_thread' AND pronamespace = current_schema()::regnamespace`)
+	if strings.Contains(source, "installation") || strings.Contains(source, "key") && !strings.Contains(source, "tenant_key") {
+		t.Errorf("the trigger still reads the installation:\n%s", source)
 	}
 }
 
@@ -425,11 +419,11 @@ func TestNewNamesWithoutADeadlock(t *testing.T) {
 		func() error { return db.Migrate(ctx) },
 		func() error { return db.Migrate(ctx) },
 		func() error {
-			_, err := db.Store.KnownNames(ctx, store.NameFilter{Kind: model.NameTenant, IDs: []string{"t_"}}, "", 1)
+			_, err := db.Store.KnownNames(ctx, dbtest.IDs, store.NameFilter{Kind: model.NameTenant, IDs: []string{"t_"}}, "", 1)
 			return err
 		},
 		func() error {
-			_, err := db.Store.KnownNames(ctx, store.NameFilter{Kind: model.NameTenant, IDs: []string{"t_"}}, "", 1)
+			_, err := db.Store.KnownNames(ctx, dbtest.IDs, store.NameFilter{Kind: model.NameTenant, IDs: []string{"t_"}}, "", 1)
 			return err
 		},
 	} {

@@ -50,7 +50,6 @@ type Store struct {
 	missed atomic.Int64
 	// maxQueued is what SetLimits has set.
 	maxQueued int
-	names     ops.Names // of tenants and runtimes
 	begins    begins
 	// lockTimeout is the most that a write waits for its threads, and one of a
 	// runner waits a third of the lease at most.
@@ -68,7 +67,6 @@ var _ store.Store = (*Store)(nil)
 func New(pool *pgxpool.Pool) *Store {
 	txs := max(int(pool.Config().MaxConns)-1, 1)
 	s := &Store{pool: pool, patience: time.Second, txs: pace.NewPlaces(txs), callers: pace.NewPlaces(min(txs*3/4, txs-1))}
-	s.names.PageKey = s.PageKey
 	s.catchUps.Store(int32(catchUps(pool)))
 	s.SetTimeouts(0, 0)
 	s.SetLease(30 * time.Second)

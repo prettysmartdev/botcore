@@ -62,7 +62,11 @@ func (c *Commands) listNames(ctx context.Context, what string, f store.NameFilte
 	if e != nil {
 		return NameList{}, e
 	}
-	found, err := c.st.KnownNames(ctx, f, string(from.Key), limit+1)
+	key, err := c.install.get(ctx)
+	if err != nil {
+		return NameList{}, c.fail(ctx, what, err)
+	}
+	found, err := c.st.KnownNames(ctx, key.ids, f, string(from.Key), limit+1)
 	if err != nil {
 		return NameList{}, c.fail(ctx, what, err)
 	}
@@ -77,16 +81,27 @@ func (c *Commands) listNames(ctx context.Context, what string, f store.NameFilte
 }
 
 // Names reads all tenants or all runtimes from the database itself, whether instances
-// run or not, or those with the given identifiers.
+// run or not, or those with the given identifiers. The identifiers are made with the
+// installation key, so it needs the key, and the one that the instances have.
 func Names(ctx context.Context, cfg config.Config, kind model.NameKind, ids []string) ([]model.KnownName, error) {
+	if err := cfg.NeedKey("making the identifiers of names"); err != nil {
+		return nil, err
+	}
+	install, err := newInstallation(cfg.InstallationKey)
+	if err != nil {
+		return nil, err
+	}
 	db, err := openDatabase(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = db.Close() }() // it only looked
+	if err := install.compare(ctx, db.Store); err != nil {
+		return nil, err
+	}
 	out := []model.KnownName{}
 	for after := ""; ; {
-		page, err := db.Store.KnownNames(ctx, store.NameFilter{Kind: kind, IDs: ids}, after, listMost)
+		page, err := db.Store.KnownNames(ctx, install.key.ids, store.NameFilter{Kind: kind, IDs: ids}, after, listMost)
 		if err != nil {
 			return nil, err
 		}

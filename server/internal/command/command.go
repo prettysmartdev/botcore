@@ -68,7 +68,7 @@ func newCommands(st store.Store, eng *engine.Engine, o Options) (*Commands, erro
 		return nil, errors.New("the operations need a logger")
 	}
 	if o.installation == nil {
-		o.installation = &installation{st: st}
+		o.installation = &installation{}
 	}
 	o.metrics.TenantLimit(context.Background(), o.MaxTenant)
 	return &Commands{st: st, eng: eng, o: o, log: o.Logger, tenants: tenants.New(o.MaxTenant), install: o.installation}, nil

@@ -5,34 +5,9 @@ import (
 	"fmt"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
-	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/data/store/internal/ops"
 )
-
-// nameThread implements ops.Dialect.NameThread. A trigger has stored the names if they
-// are new, but SQLite has nothing to make identifiers with.
-func nameThread(ctx context.Context, t ops.Tx, th model.Thread) error {
-	names := map[model.NameKind]string{model.NameTenant: th.Scope.Tenant(), model.NameRuntime: th.Runtime}
-	var kind string
-	var missing []model.NameKind
-	if err := t.Each(ctx, []any{&kind}, func() { missing = append(missing, model.NameKind(kind)) }, `SELECT kind FROM known_names
-		WHERE id IS NULL AND (kind = 'tenant' AND name = $1 OR kind = 'runtime' AND name = $2)`,
-		ops.Key(names[model.NameTenant]), ops.Key(names[model.NameRuntime])); err != nil || len(missing) == 0 {
-		return err
-	}
-	var pageKey []byte // the one that the database has now
-	if err := t.Each(ctx, []any{&pageKey}, func() {}, schema.PageKeyQuery); err != nil || pageKey == nil {
-		return err
-	}
-	ids := model.NewNameIDs(pageKey)
-	for _, kind := range missing {
-		if _, err := t.Do(ctx, `UPDATE known_names SET id = $3 WHERE kind = $1 AND name = $2`, string(kind), ops.Key(names[kind]), ids.Of(kind, names[kind])); err != nil {
-			return err
-		}
-	}
-	return nil
-}
 
 // namesQuery is what a list of names asks.
 func namesQuery(f store.NameFilter, after string, limit int) (string, []any) {
@@ -63,7 +38,7 @@ func namesQuery(f store.NameFilter, after string, limit int) (string, []any) {
 }
 
 // KnownNames implements store.Store.
-func (s *Store) KnownNames(ctx context.Context, f store.NameFilter, after string, limit int) ([]model.KnownName, error) {
+func (s *Store) KnownNames(ctx context.Context, ids *model.NameIDs, f store.NameFilter, after string, limit int) ([]model.KnownName, error) {
 	query, args := namesQuery(f, after, limit)
-	return s.names.Known(ctx, s.reader(), s.opsTx, f, query, args)
+	return ops.Known(ctx, ids, s.reader(), s.opsTx, f, query, args)
 }

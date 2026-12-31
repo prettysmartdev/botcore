@@ -70,7 +70,7 @@ func migrateSQLite(ctx context.Context, db *sql.DB, onlyNew bool) (applied []int
 		}
 		applied = append(applied, m.version)
 	}
-	if _, err := tx.ExecContext(ctx, addPageKeySQLite); err != nil {
+	if _, err := tx.ExecContext(ctx, addInstallationSQLite); err != nil {
 		return nil, err
 	}
 	if err := storeNamesSQLite(ctx, tx); err != nil {

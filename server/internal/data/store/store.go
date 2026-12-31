@@ -159,16 +159,30 @@ type Store interface {
 	// Instances are those that Beat would return, and it writes nothing.
 	Instances(ctx context.Context, alive time.Duration) ([]Instance, error)
 
-	// PageKey returns the 32 bytes that seal the page tokens of this installation. They
-	// never change. A database that has none gets them.
-	PageKey(ctx context.Context) ([]byte, error)
+	// KeyCheck stores the check value of the installation's key if the database has
+	// none, and returns the one that it has then. The check value is derived from the
+	// key, which itself never gets here, so the caller compares: an instance whose
+	// own differs has another key than the installation and must not work. Of two
+	// that store different ones at once, both get the one that won. When a value is
+	// stored, the identifiers of all names are emptied, because nobody knows which
+	// key made them. Without a check value it stores nothing, and returns nil if the
+	// database has none.
+	KeyCheck(ctx context.Context, check []byte) ([]byte, error)
+	// ReplaceKeyCheck stores the check value of a new key, and empties the
+	// identifiers of all names, which were made with the old one. It refuses, and
+	// changes nothing, while instances were seen within alive, and returns how many.
+	// An instance that starts at the same moment either is seen, or finds the new
+	// value when it calls KeyCheck after its first Beat.
+	ReplaceKeyCheck(ctx context.Context, check []byte, alive time.Duration) (running int, err error)
 
 	// KnownNames lists up to limit names of tenants or runtimes, in the order of their
-	// bytes, from the one after the given name on, each with the identifier that
-	// model.NameIDs makes with the key above. A name is there from the commit that
-	// created the first thread that has it, and stays when its threads are deleted. So
-	// does a runtime in the list of a tenant.
-	KnownNames(ctx context.Context, f NameFilter, after string, limit int) ([]model.KnownName, error)
+	// bytes, from the one after the given name on, each with the identifier that ids
+	// makes. A name is there from the commit that created the first thread that has
+	// it, and stays when its threads are deleted. So does a runtime in the list of a
+	// tenant. The database can't make identifiers, so a name is stored without one,
+	// and gets it here before one is looked for: a name whose thread is committed is
+	// found by its identifier at once, at every instance.
+	KnownNames(ctx context.Context, ids *model.NameIDs, f NameFilter, after string, limit int) ([]model.KnownName, error)
 
 	// ListThreads returns up to limit threads that fit the filter, and where to go
 	// on. The order depends on the filter alone. A thread that is there and fits

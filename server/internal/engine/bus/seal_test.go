@@ -7,13 +7,15 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/prettysmartdev/botcore/server/internal/data/instkey"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
 func keysOf(t *testing.T, b byte) *Keys {
 	t.Helper()
-	k, err := NewKeys(bytes.Repeat([]byte{b}, 32))
+	one := func(use byte, n int) []byte { return bytes.Repeat([]byte{b, use}, n/2) }
+	k, err := NewKeys(instkey.Bus{Seal: one(1, 32), Labels: one(2, 32), Join: one(3, 32), Name: one(4, 8)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,8 +55,11 @@ func TestSeal(t *testing.T) {
 			t.Fatalf("the first %d bytes open: %v", n, err)
 		}
 	}
-	if _, err := NewKeys([]byte("short")); err == nil {
-		t.Error("a short key of the installation is taken")
+	if _, err := NewKeys(instkey.Bus{Seal: []byte("short")}); err == nil {
+		t.Error("keys that the key of the installation didn't make are taken")
+	}
+	if _, err := NewKeys(instkey.New().Bus()); err != nil {
+		t.Error(err)
 	}
 }
 

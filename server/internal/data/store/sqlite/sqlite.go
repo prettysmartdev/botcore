@@ -64,7 +64,6 @@ type Store struct {
 	busy     time.Duration // how long a transaction waits for one of another process
 	// maxQueued is what SetLimits has set.
 	maxQueued int
-	names     ops.Names // of tenants and runtimes
 
 	clock clock
 
@@ -125,7 +124,6 @@ func open(ctx context.Context, path string, create bool, busy time.Duration) (*S
 	read.SetMaxOpenConns(readers)
 	read.SetMaxIdleConns(readers)
 	s := &Store{write: write, read: read, path: path, busy: busy}
-	s.names.PageKey = s.PageKey
 	// The writer first: it creates the file and turns the log on.
 	for _, db := range []*sql.DB{write, read} {
 		if err := db.PingContext(ctx); err != nil {

@@ -15,12 +15,14 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
+	"github.com/prettysmartdev/botcore/server/internal/data/instkey"
 )
 
 const (
 	databaseFile = "dev.db"
 	envFile      = "dev.env"
 	lockFile     = "dev.lock"
+	keyFile      = "dev.key"
 )
 
 // Database is where the SQLite file in the directory is.
@@ -115,7 +117,7 @@ func Take(path string) (*Dir, error) {
 // own checks that the files in the directory are botcore dev's, if there are any.
 // The lock tells, because it is always the first one.
 func own(path string) error {
-	for _, name := range []string{lockFile, databaseFile, databaseFile + "-wal", databaseFile + "-shm", envFile} {
+	for _, name := range []string{lockFile, databaseFile, databaseFile + "-wal", databaseFile + "-shm", envFile, keyFile} {
 		if i, err := os.Lstat(filepath.Join(path, name)); err == nil && !i.Mode().IsRegular() {
 			return fmt.Errorf("%s: %w", filepath.Join(path, name), ErrNoFile)
 		}
@@ -172,14 +174,61 @@ func (d *Dir) PID() int { return d.state.PID }
 func (d *Dir) Port() int { return d.state.Port }
 
 // Reset removes the database. SQLite's own files next to it go after it: one of
-// them without the database is harmless, and the database without them is not.
+// them without the database is harmless, and the database without them is not. The
+// installation key goes last: it was the key of that database, and the next one gets
+// a new one.
 func (d *Dir) Reset() error {
 	for _, more := range []string{"", "-wal", "-shm"} {
 		if err := os.Remove(d.Database() + more); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 	}
+	if err := os.Remove(d.KeyFile()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
 	return nil
+}
+
+// KeyFile is where the installation key of the botcore dev of a directory is.
+func KeyFile(dir string) string { return filepath.Join(dir, keyFile) }
+
+// KeyFile is where the installation key of this botcore dev is.
+func (d *Dir) KeyFile() string { return KeyFile(d.path) }
+
+// Key reads the installation key of this botcore dev, and makes one at the first
+// start, in a file that only its owner can read. Nobody has to choose or keep it:
+// what it protects is in the same directory.
+func (d *Dir) Key() (instkey.Key, error) {
+	b, err := os.ReadFile(d.KeyFile())
+	if err == nil {
+		key, err := instkey.Parse(string(b))
+		if err != nil {
+			return instkey.Key{}, fmt.Errorf("%s: %w", d.KeyFile(), err)
+		}
+		return key, nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return instkey.Key{}, err
+	}
+	key := instkey.New()
+	// Whole or not at all, and never over a file: the directory is this process's.
+	tmp, err := os.CreateTemp(d.path, ".botcore-key-*")
+	if err != nil {
+		return instkey.Key{}, err
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	if err := errors.Join(tmp.Chmod(0o600), write(tmp, key.Reveal()+"\n"), tmp.Sync(), tmp.Close()); err != nil {
+		return instkey.Key{}, err
+	}
+	if err := os.Link(tmp.Name(), d.KeyFile()); err != nil {
+		return instkey.Key{}, err
+	}
+	return key, nil
+}
+
+func write(f *os.File, text string) error {
+	_, err := f.WriteString(text)
+	return err
 }
 
 // Serving notes where botcore dev serves, and writes the lines, of the form
@@ -214,7 +263,7 @@ func (d *Dir) note() error {
 // fit. The directory can be one that becomes a project later, whose files git must
 // see.
 const ignored = "/" + lockFile + "\n/" + databaseFile + "\n/" + databaseFile + "-wal\n/" + databaseFile + "-shm\n/" + databaseFile + "-journal\n/" +
-	envFile + "\n/.botcore-*\n"
+	envFile + "\n/" + keyFile + "\n/.botcore-*\n"
 
 // ignore keeps the directory out of git.
 func (d *Dir) ignore() error {

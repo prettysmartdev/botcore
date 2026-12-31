@@ -18,7 +18,6 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/cli"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
-	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/token"
 )
 
@@ -260,11 +259,7 @@ func TestWait(t *testing.T) {
 func TestTokenAdd(t *testing.T) {
 	onBoth(t, func(t *testing.T, db *dbtest.DB) {
 		job(t, db.URL, 0, "migrate")
-		key, err := db.Store.PageKey(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		names := model.NewNameIDs(key)
+		names := dbtest.IDs
 		id, tok := token.New()
 		add := func(want int, result string, args ...string) {
 			t.Helper()

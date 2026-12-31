@@ -6,6 +6,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/data/store/internal/ops"
 )
 
 // namesQuery is what a list of names asks. The plan is made for the parameters that
@@ -35,7 +36,7 @@ func namesQuery(f store.NameFilter, after string, limit int) query {
 }
 
 // KnownNames implements store.Store.
-func (s *Store) KnownNames(ctx context.Context, f store.NameFilter, after string, limit int) ([]model.KnownName, error) {
+func (s *Store) KnownNames(ctx context.Context, ids *model.NameIDs, f store.NameFilter, after string, limit int) ([]model.KnownName, error) {
 	q := namesQuery(f, after, limit)
-	return s.names.Known(ctx, s.reader(), s.opsTx, f, q.sql, q.args)
+	return ops.Known(ctx, ids, s.reader(), s.opsTx, f, q.sql, q.args)
 }
