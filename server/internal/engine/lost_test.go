@@ -354,7 +354,7 @@ func TestStartWaitsForAnAttemptThatHangs(t *testing.T) {
 	done := make(chan error, 1)
 	hangs := time.After(11 * time.Second)
 	go func() { done <- e.Run(ctx) }()
-	defer func() { cancel(); <-done }()
+	defer func() { cancel(); <-done; e.Close() }()
 	r := &rig{T: t, ctx: ctx, db: db, st: db.Store, e: e}
 	other := r.connect("r1", "agent", "v1", 5)
 	<-hangs

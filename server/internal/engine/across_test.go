@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -109,8 +110,8 @@ func twoOn(t *testing.T, name string) (a, b *rig, onB *looks) {
 			t.Fatal(err)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		done := make(chan error, 1)
-		go func() { done <- e.Run(ctx) }()
+		done, ended := make(chan error, 1), make(chan struct{})
+		go func() { done <- e.Run(ctx); close(ended) }()
 		t.Cleanup(func() {
 			cancel()
 			if err := <-done; err != nil {
@@ -118,7 +119,7 @@ func twoOn(t *testing.T, name string) (a, b *rig, onB *looks) {
 			}
 			e.Close()
 		})
-		return &rig{T: t, ctx: ctx, db: db, st: st, e: e}, st
+		return &rig{T: t, ctx: ctx, db: db, st: st, e: e, stop: cancel, ended: ended}, st
 	}
 	a, _ = on(db)
 	b, onB = on(db.Another(t))
@@ -141,6 +142,10 @@ func (rn *runner) cancelOf(turnID string) {
 	if w := rn.next(); w.Cancel == nil || w.Cancel.Turn != turnID {
 		rn.Fatalf("runner %s was sent %+v; want the cancel of turn %s", rn.id, w, turnID)
 	}
+	if rn.cancelled == nil {
+		rn.cancelled = map[string]bool{}
+	}
+	rn.cancelled[turnID] = true
 }
 
 func TestCancelReachesARunnerElsewhere(t *testing.T) {
@@ -287,6 +292,36 @@ func TestDeleteEndsAReaderElsewhere(t *testing.T) {
 	a.ok(a.e.Delete(a.ctx, thread, false))
 	if err := await.Get(t, "the subscription to end", done); !errors.Is(err, model.ErrNotFound) {
 		t.Errorf("it ended with %v; want ErrNotFound", err)
+	}
+}
+
+// An instance stops, and a last call deletes a thread after its Run has ended.
+// The bus still carries that to the other instance, which looks at the database
+// once an hour here.
+func TestLastCallIsHeardElsewhere(t *testing.T) {
+	for _, name := range []string{"", "postgres"} {
+		t.Run(cmp.Or(name, "nats"), func(t *testing.T) {
+			a, b, _ := twoOn(t, name)
+			thread, _ := a.submit("nobody has this one")
+			_, done := b.follow(model.Selector{Thread: thread})
+			a.stop()
+			await.Get(t, "the instance to stop", a.ended)
+			// The call takes its time. An instance that finds another one gone looks at
+			// the database once, and that is over by then.
+			time.Sleep(1500 * time.Millisecond)
+			a.ok(a.e.Delete(context.Background(), thread, false))
+			a.e.Flush(context.Background())
+			// At once, and not when the other instance looks because this one has been
+			// gone for a while.
+			select {
+			case err := <-done:
+				if !errors.Is(err, model.ErrNotFound) {
+					t.Errorf("it ended with %v; want ErrNotFound", err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Error("the other instance did not hear of the last call")
+			}
+		})
 	}
 }
 

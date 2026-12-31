@@ -53,6 +53,13 @@ type carried struct {
 	roots   map[string]*want
 	below   map[string]map[string]struct{} // the roots in roots, by tenant
 
+	// The carrier goes on after Run, for Flush, until Close: stop ends it, and
+	// stopped is closed when it has ended. Both are nil while it doesn't run. What
+	// arrives after Run is dropped, because nobody acts on it any more.
+	stop    context.CancelFunc
+	stopped chan struct{}
+	over    atomic.Bool
+
 	// Of messages that are not botcore's.
 	odd     int
 	oddTold time.Time
@@ -176,13 +183,34 @@ func (b *carried) Run(ctx context.Context) {
 		}
 		late = append(late, w)
 	}
+	// The carrier doesn't end with ctx: what is committed while the instance stops
+	// is still to be sent, by Flush.
+	carrying, stop := context.WithCancel(context.WithoutCancel(ctx))
+	stopped := make(chan struct{})
+	b.stop, b.stopped = stop, stopped
 	b.mu.Unlock()
+	go func() {
+		defer close(stopped)
+		_ = pace.Caught(b.log, "carrying messages between instances", func() error { b.c.Run(carrying, keys.Join, receiver{b}); return nil })
+	}()
 	var wg sync.WaitGroup
-	defer wg.Wait()
 	wg.Go(func() { b.settle(ctx, late) })
 	wg.Go(func() { b.send(ctx, keys) })
 	wg.Go(func() { b.watch(ctx) })
-	_ = pace.Caught(b.log, "carrying messages between instances", func() error { b.c.Run(ctx, keys.Join, receiver{b}); return nil })
+	wg.Wait()
+	b.over.Store(true)
+}
+
+// Close implements Bus.
+func (b *carried) Close() {
+	b.mu.Lock()
+	stop, stopped := b.stop, b.stopped
+	b.stop, b.stopped = nil, nil
+	b.mu.Unlock()
+	if stop != nil {
+		stop()
+		<-stopped
+	}
 }
 
 // readKey reads the key of the installation, for as long as it takes.
@@ -204,6 +232,15 @@ func (b *carried) readKey(ctx context.Context) *Keys {
 			break
 		}
 		if !b.failed.Swap(true) {
+			// The readers who wait to be listened for go on without.
+			b.mu.Lock()
+			for _, w := range b.tenants {
+				w.done()
+			}
+			for _, w := range b.roots {
+				w.done()
+			}
+			b.mu.Unlock()
 			b.metrics.BusFellBack(ctx)
 			b.log.Warn("bus: this instance can't read the key of the installation, so it can't hear others; until it can, it looks at the database instead", "err", err)
 		}
@@ -282,8 +319,17 @@ func (b *carried) Flush(ctx context.Context) {
 // receiver is what the carrier delivers to.
 type receiver struct{ b *carried }
 
-func (r receiver) Wake(msg []byte) { r.b.gotWake(msg) }
-func (r receiver) Text(msg []byte) { r.b.gotText(msg) }
+func (r receiver) Wake(msg []byte) {
+	if !r.b.over.Load() {
+		r.b.gotWake(msg)
+	}
+}
+
+func (r receiver) Text(msg []byte) {
+	if !r.b.over.Load() {
+		r.b.gotText(msg)
+	}
+}
 
 func (b *carried) gotWake(msg []byte) {
 	plain, ok := b.opened(sealedWake, msg)
@@ -351,8 +397,13 @@ func (b *carried) dropped(err error) {
 // Want implements Bus. The instance listens to each label once, however many
 // readers need it, and to a tenant in place of its roots.
 func (b *carried) Want(n Need) (release func(), ready <-chan struct{}) {
-	keys := b.keys.Load()
 	b.mu.Lock()
+	// Under the lock: Run puts the key there and listens for those who asked
+	// before, in one step.
+	keys := b.keys.Load()
+	// Without the key nothing can be listened to. While it can't be read, the
+	// readers don't wait for it.
+	cant := keys == nil && b.failed.Load()
 	var wait []*want
 	var settle []*want
 	for _, name := range n.Tenants {
@@ -360,6 +411,9 @@ func (b *carried) Want(n Need) (release func(), ready <-chan struct{}) {
 		if w == nil {
 			w = &want{ready: make(chan struct{})}
 			b.tenants[name] = w
+			if cant {
+				w.done()
+			}
 			if keys != nil {
 				// First the tenant and then not its roots any more, so that nothing is
 				// missed in between. What comes twice is skipped.
@@ -389,6 +443,8 @@ func (b *carried) Want(n Need) (release func(), ready <-chan struct{}) {
 			case keys != nil:
 				b.c.Listen(OfRoot, keys.Label(OfRoot, r.ID))
 				settle = append(settle, w)
+			case cant:
+				w.done()
 			}
 		}
 		w.n++
@@ -439,9 +495,9 @@ func allReady(wants []*want) <-chan struct{} {
 }
 
 func (b *carried) release(n Need) {
-	keys := b.keys.Load()
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	keys := b.keys.Load() // under the lock, as in Want
 	for _, r := range n.Roots {
 		w := b.roots[r.ID]
 		if w.n--; w.n > 0 {

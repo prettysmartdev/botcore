@@ -76,6 +76,9 @@ type Bus interface {
 	Run(ctx context.Context)
 	// Flush tries once to send what still waits. It is for the time after Run.
 	Flush(ctx context.Context)
+	// Close ends what a bus keeps going after Run so that Flush can send. It
+	// comes last, and does nothing on a bus that keeps nothing.
+	Close()
 	// State says whether this instance hears the others.
 	State() State
 	// Status says the same, and how many of the others it hears if the bus can
@@ -164,6 +167,7 @@ func (b *memory) Publish(k Kind)          { b.h(k, nil, true) }
 func (b *memory) Stored(tenants []string) { b.h(Stored, tenants, true) }
 func (b *memory) Run(ctx context.Context) { <-ctx.Done() }
 func (b *memory) Flush(context.Context)   {}
+func (b *memory) Close()                  {}
 func (b *memory) State() State            { return Listening }
 func (b *memory) Status() Status          { return Status{State: Listening} }
 
@@ -174,5 +178,6 @@ func (poll) Publish(Kind)            {}
 func (poll) Stored([]string)         {}
 func (poll) Run(ctx context.Context) { <-ctx.Done() }
 func (poll) Flush(context.Context)   {}
+func (poll) Close()                  {}
 func (poll) State() State            { return Polling }
 func (poll) Status() Status          { return Status{State: Polling} }

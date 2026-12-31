@@ -219,6 +219,8 @@ func (e *Engine) Flush(ctx context.Context) {
 func (e *Engine) Close() {
 	e.in.Close()
 	e.Turns.Close()
+	// Last: until here the bus could still send what was committed.
+	e.bus.Close()
 }
 
 // Connect registers a runner until the returned function is called, and
