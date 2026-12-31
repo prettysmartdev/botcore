@@ -81,12 +81,23 @@ var join = bus.Join{Name: "botcore-test", Secret: "a-secret-of-this-installation
 type node struct {
 	*Carrier
 	got  *got
+	r    bus.Receiver
 	stop func()
 }
 
 func start(t *testing.T, tab *table, id string, o Options) *node {
 	t.Helper()
-	o.ID, o.Beat, o.Leave, o.Logger = id, tab.beat(id), tab.leave(id), slog.New(slog.DiscardHandler)
+	g := &got{}
+	n := startWith(t, id, o, g, tab.beat(id), tab.leave(id))
+	n.got = g
+	return n
+}
+
+// startWith runs an instance that gives what it gets to r, with its own way to
+// say that it is alive.
+func startWith(t *testing.T, id string, o Options, r bus.Receiver, beat func(context.Context, string) ([]store.Instance, error), leave func(context.Context) error) *node {
+	t.Helper()
+	o.ID, o.Beat, o.Leave, o.Logger = id, beat, leave, slog.New(slog.DiscardHandler)
 	if o.Listen == "" {
 		o.Listen = "127.0.0.1:0"
 	}
@@ -97,10 +108,10 @@ func start(t *testing.T, tab *table, id string, o Options) *node {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := &node{Carrier: c, got: &got{}}
+	n := &node{Carrier: c, r: r}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { defer close(done); c.Run(ctx, join, n.got) }()
+	go func() { defer close(done); c.Run(ctx, join, r) }()
 	var once sync.Once
 	n.stop = func() { once.Do(func() { cancel(); <-done }) }
 	t.Cleanup(n.stop)
