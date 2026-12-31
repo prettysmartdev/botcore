@@ -53,7 +53,7 @@ graph TD
     Client <-->|turns, events| Core["botcore instances, stateless"]
     Bridges <--> Core
     Runners <-->|dial in, work under a lease| Core
-    Core <-->|wake| Bus
+    Core <-->|wake-ups, live text| Bus
     Core <-->|every read and write| Store
     subgraph ST["Storage corner"]
         Queue[Turn queue] --- Store[("Postgres or SQLite")]
@@ -97,7 +97,8 @@ Description and Scope:
 | `outbox` | Jobs for the app's queues, stored with the commit that causes them and sent after it. They outlive their thread. |
 | `tokens` | Service, runner and admin tokens: a hash, what each allows, when it was revoked |
 | `runners` | The runners that are connected to any instance, only for the list of them |
-| `installation` | One row with the key of the installation, for the page tokens and the identifiers of names, see below |
+| `installation` | One row with the key of the installation, for the page tokens, the identifiers of names and the bus, see below |
+| `instances` | The instances that run on a Postgres database: an id, where the others reach its bus, and the last sign of life. For the bus between them, see "Message bus" |
 | `known_names` | The name of every tenant and of every runtime that has or had a thread, with its identifier in the metrics |
 | `known_runtimes` | The runtimes that a thread of each tenant has or had. A grant may list these |
 
@@ -310,14 +311,16 @@ Description and Scope:
 - Nothing stored is lost. After a restart from an older cursor an event can repeat. Its thread and number make it easy to drop.
 - A slow reader loses only its early text, and catches up from the log.
 - **Deleted threads.** Their events are gone from every feed, read or not. An instance also drops what it keeps of them in memory: at once if the bus tells it, else with its next poll, because the store counts deletes. A subscription that names the thread, or the root of the tree, ends with "not found". One on a scope just hears no more of it.
-- **One read for all.** Each instance reads what is new once for all its readers, when the bus says so and at every poll interval, and hands it out. It keeps the last few thousand events, so a reader whose connection broke rarely needs the database. These are a cache. They are served only while the last read is recent, was of the same generation and left out the threads that are gone. While the log can't be read, a reader that comes back gets "unavailable" and tries again, and those that are live wait. Only a reader that is further behind reads on its own, and only a few of those reads run at once.
-- **Text takes two paths.** Small batches go at once to the live readers at the instance that gets them, and the text so far is committed at least once a second. The stored text is the truth. Readers at other instances get only that, so they see text about a second later. Offsets let a reader merge both without gaps or repeats. If a model call is repeated, its earlier text is marked void.
+- **One read for all.** Each instance reads what is new once for all its readers, when the bus says so and at every poll interval, and hands it out. If the bus says for which tenants something was stored, an instance without live readers of these leaves that read out. It keeps the last few thousand events, so a reader whose connection broke rarely needs the database. These are a cache. They are served only while the last read is recent, was of the same generation and left out the threads that are gone. While the log can't be read, a reader that comes back gets "unavailable" and tries again, and those that are live wait. Only a reader that is further behind reads on its own, and only a few of those reads run at once.
+- **Text takes two paths.** Small batches go at once to the live readers, and the text so far is committed at least once a second. The stored text is the truth. The instance that gets a batch hands it to its own readers, and once to the bus, which brings it to the other instances that have readers for it. If the bus carries no text or is away, readers at other instances get only the stored text, so they see it about a second later. Offsets let a reader merge both without gaps or repeats. If a model call is repeated, its earlier text is marked void.
   - A piece of text, early or stored, has the attempt of its step and its offset in bytes. A step that runs again has a higher attempt, and `step.retried` in the log says so. All text of lower attempts is void.
-  - An early piece is a preview and can get lost. Before the instance that gets one passes it on, it reads in the database that the runner still holds the thread and that the step runs, and adds the step's attempt. The read begins after the piece arrived. So a runner gets nothing through that it sent after the loss of its thread was committed. One query runs at a time and checks all pieces that wait, so the load doesn't grow with the number of steps.
+  - An early piece is a preview and can get lost. Before the instance that gets one passes it on, it reads in the database that the runner still holds the thread and that the step runs, and adds the step's attempt. It doesn't wait for the bus before it answers the runner. The read begins after the piece arrived. So a runner gets nothing through that it sent after the loss of its thread was committed. One query runs at a time and checks all pieces that wait, so the load doesn't grow with the number of steps.
   - A slow database costs early text and nothing else. At most 1,000 pieces wait for the next query. If more come, the oldest are dropped, and so is one whose runner no longer waits for the answer. If a query takes longer than 2 seconds, the pieces that it was for and those that wait are dropped.
   - Early text stores nothing, so this check can't be one with the act, as it is for a write. A thread can be taken over, or a turn can end, between the check and the moment the reader gets the piece. If the step runs again, the piece has the old attempt, and readers drop it with the void text. If the turn is over, there is no newer attempt. So once an instance has read the end of a turn from the log, it passes on no more early text of it, neither to live readers nor to those who join. The same goes for a deleted thread. A piece that comes before the instance has read the end is shown, and the end follows it.
-  - A runner's calls can reach any instance. A reader at one that gets only some of the pieces waits at the gap until the stored text fills it.
-  - Nothing orders the early pieces of a step but the runner, which sends one after the other has been answered. The SDKs do. If one sends them side by side, they can overtake each other, and a reader then waits at a gap in the same way. The stored text is right in any case.
+  - An instance can also have begun to follow the log after the end of a turn, or have let go of what it knew of it. So each piece carries what its check saw: the store generation, how far in the log it saw everything, and the store's count of deletes. An instance drops a piece of another generation. It also drops one of a step that it doesn't know, if the check saw less of the log than the place from which the instance knows everything, or fewer deletes than the instance knows of. That place is where the instance began to follow the log or last let go of something. The text then comes with the stored text. No rule compares two clocks, and all of them hold in the same way for a piece that the instance got itself.
+  - On Postgres, what a check knows of the log can be up to 20 ms old, so that the checks don't look it up each time. An instance that has just begun to follow the log can drop early text for that long.
+  - A runner's calls can reach any instance, so the pieces of one step can come from several. A reader that misses one, because it got lost or the bus carries no text, waits at the gap until the stored text fills it.
+  - Nothing orders the early pieces of a step but the runner, which sends one after the other has been answered. The SDKs do. If one sends them side by side, or if they come over the bus from two instances, they can overtake each other, and a reader then waits at a gap in the same way. The stored text is right in any case.
   - Only the store decides what is stored: it refuses a gap, and leaves out what it has.
 - On Postgres every transaction that botcore begins itself, and so every one that stores events, begins with a limit on how long it may sit idle and one on how long it may wait for a lock. A writer that hangs would otherwise hold up every reader until TCP gives its connection up. The limits are set in the transaction and not for the session, so they also work behind a connection pooler and don't reach the transactions of apps. Single statements outside of a transaction, such as a claim, a heartbeat or a look at the outbox, have neither limit. They store no events, so no reader waits for them. There is no limit on how long a statement may run, except for the one with which a write waits in line for its threads. The background loops give each call to the store 15 seconds, and so does a live reader that catches up, because it keeps a turn from others meanwhile.
 - Every cursor starts with a store generation number. When the generation is raised, readers reload their threads instead of skipping events. It is the time in seconds at which it was raised, or what it was before if that is higher, above 31 random bits. So it only grows, and a database that is restored and raised twice from the same backup gets two numbers, also within a second or with a clock that is behind. That two are the same has a chance of about one in two billion for each pair. To clients a cursor is text, and none reads the number.
@@ -332,17 +335,19 @@ Description and Scope:
 
 ### Component 8:
 Name: Message bus
-Purpose: wake instances
+Purpose: wake instances, and bring live text to all of them
 Description and Scope:
 
 | Bus | Used for |
 |---|---|
-| Memory | One process |
-| Polling, no bus | Any number of instances. What was stored arrives up to a poll interval later. |
-| Postgres `NOTIFY` | Low delay across instances, with nothing extra to run. Notifications are sent in small batches, outside the transaction that commits the events. |
+| Embedded NATS (`nats`) | Any number of instances on Postgres, with nothing extra to run. Wake-ups and live text arrive at once. |
+| Memory (`memory`) | One process |
+| Polling, no bus (`poll`) | Any number of instances. What was stored arrives up to a poll interval later. |
+| Postgres `NOTIFY` (`postgres`) | Wake-ups with low delay across instances, and no live text. Notifications are sent in small batches, outside the transaction that commits the events. |
 
-- `BOTCORE_BUS` picks one. The default is `postgres` on Postgres and `memory` on SQLite.
-- A message says that something of a kind happened, and nothing else: it names no thread, turn, runner or tenant, and has no text. An instance that hears one looks in the database and believes only what it finds there. The kinds are:
+- `BOTCORE_BUS` picks one. The default is `nats` on Postgres and `memory` on SQLite. `nats` on SQLite is refused at the start, because there is one instance.
+- All buses but `poll` carry wake-ups, and `nats` also carries pieces of early text. Events never go over a bus: readers get them from the database, in the order of the log.
+- A wake-up says that something of a kind happened. It names no thread, turn or runner, and has no text. With `nats`, one that says that something was stored also names the tenants that it was stored for, or none if there are more than 32, which means any. An instance that hears a wake-up looks in the database and believes only what it finds there. The kinds are:
 
   | Kind | What an instance does |
   |---|---|
@@ -356,12 +361,21 @@ Description and Scope:
 - Commit first, announce second, in one place: the store reports what each commit did to one function of the engine, which sends the kinds for it. Only a free slot is sent by the operation that frees it. The write has succeeded by then. If something goes wrong in one part of that, the caller doesn't hear of it, the other parts go out, and the sweep, a poll or a heartbeat makes up for the rest.
 - A cancel is always sent, also if the runner has a stream at the instance that took the call: that stream can be dead, and the runner connected elsewhere.
 - An instance that stops sends once more, after its last calls, what they have committed. It takes a second at most for that.
-- Any message may get lost. The poll, the sweep and the heartbeats find the same things later, so a dead bus never fails a call. What couldn't be sent is sent when the bus is back, whatever its kind: since a message has no content, any number of them melt into one.
-- An instance acts on messages of others a limited number of times: for each kind 5 at once, and then one every 25 ms. What is over that melts into one that comes when there is room, so the last one always counts. [`security.md`](security.md) says why.
-- With any bus, a reader gets the same: every stored event, and early text only at the instance that the runner sent it to.
-- A bus outside the database, such as NATS, is deferred indefinitely.
-- Each instance runs one shared poll for all its readers. After the bus returns, it reads the log once more to close the gap.
-- **Postgres `NOTIFY`** has two connections per instance outside the pool, one that listens and one that sends. Notifications are sent after an event's commit, in batches of their own every 10 ms at most, because Postgres lets commits that notify through one at a time in the whole cluster. A payload is a random id of the sending instance, by which that one knows its own, and a letter for each kind. An instance ignores a payload in any other form. `LISTEN` needs a direct connection or a pooler in session mode. Behind a pooler in transaction mode, use `poll`.
+- Any message may get lost. The poll, the sweep and the heartbeats find the same things later, so a dead bus never fails a call. What `postgres` couldn't send is sent when the bus is back, whatever its kind: since a wake-up has no content, any number of them melt into one. What `nats` can't send now is lost. For that, an instance that begins to hear another one acts as if every kind of wake-up had come from it.
+- An instance acts on wake-ups of others a limited number of times: for each kind 5 at once, and then one every 25 ms. What is over that melts into one that comes when there is room, so the last one always counts. [`security.md`](security.md) says why.
+- With any bus, a reader gets the same stored events. With `nats` it also gets early text at any instance, and with the others only at the one that the runner sent it to.
+- Each instance runs one shared poll for all its readers. After the bus returns, it reads the log once more to close the gap. With `nats` it also does that when it begins to hear another instance.
+- **Embedded NATS.** Each instance runs a NATS server in its own process. The servers of an installation are connected each to each, so a message goes straight to the instances that listen for it.
+  - Only the core of NATS is used. JetStream, its storage, is off, so there is no leader and nothing is stored. Monitoring, leaf nodes, gateways, WebSocket and MQTT are off too. The server's port for clients is a random one on 127.0.0.1, asks for the same secret as a connection between instances, and is of no use to anybody: the instance itself is connected within the process.
+  - **Finding each other.** Each instance writes its address into the table `instances` every 3 seconds, and reads who else is alive: whoever wrote in the last 10 seconds, by the database's clock. It connects to all of these. An instance that stops deletes its row, and the others delete one that is more than 200 seconds old. No list of addresses has to be configured. The table only leads to connections and never ends one: after an outage of the database, all rows are old for a moment.
+  - **Hearing each other.** A connection isn't enough, because the other side may not know yet what this instance listens to. So each instance says its id over the bus, and another one counts as heard once that has arrived.
+  - **Fallback.** If the table shows that an instance is alive and this one doesn't hear it, this one polls until it does. It logs a warning that names the port, and `botcore_bus_listening` is 0. The same happens if the instance can't listen on its port. Then it tries again after half a second, and up to 15 seconds later each time, and its row has no address meanwhile. Text and wake-ups from those that it does hear go on arriving.
+  - An instance with another bus on a Postgres database writes a row too, without an address. So those with `nats` know that there is one that they can't hear, and poll. If it sees that others are alive, it warns once that its bus carries no live text between them, or with `memory` nothing at all.
+  - **Text goes only where a reader is.** A piece has two labels, for its tenant and for the root of its thread's tree. For a selector `Thread` or `Tree` an instance listens to the root, and for `Under` to the tenant, which covers all of its roots. It listens to each label once, however many readers need it, and an instance without a reader for a piece doesn't get it. The instance listens before it tells a reader that it is `live`, or has tried for 2 seconds.
+  - Listening decides nothing about rights. Access is checked when a subscription begins, and which reader gets a piece is decided by its selector, in the same way for a piece from the bus as for one from the instance itself. One reader of a narrow scope makes its instance hear all live text of the tenant.
+  - A piece of more than 256 KiB doesn't go over the bus. Its text comes with the stored text.
+  - **Every message is sealed** with a key made from that of the installation, and labels are keyed hashes. [`security.md`](security.md) has what that keeps out and what it doesn't.
+- **Postgres `NOTIFY`** has two connections per instance outside the pool, one that listens and one that sends. Notifications are sent after an event's commit, in batches of their own every 10 ms at most, because Postgres lets commits that notify through one at a time in the whole cluster. A payload is a random id of the sending instance, by which that one knows its own, and a letter for each kind. An instance ignores a payload in any other form. `LISTEN` needs a direct connection or a pooler in session mode. Behind a pooler in transaction mode, use `nats` or `poll`.
 - Reconnecting readers are spread out in time, over a second from their first attempt on, and catch-up reads are limited, so an outage doesn't flood the database.
 - How many catch-up reads run at once follows the size of the instance's connection pool. One tenant gets at most half of them by default, and tenants that wait are served in turn, one read each. So a tenant with many readers slows down its own and not those of others.
 - A catch-up in a scope below a tenant reads only the threads in that scope. If they are too many for that, it goes through the events of the tenant.
@@ -427,7 +441,7 @@ Description and Scope:
 
 | What dies | What is lost |
 |---|---|
-| The bus | Nothing. What an instance learns from others it finds up to a poll interval later, or with the next sweep or heartbeat. |
+| The bus | Nothing. What an instance learns from others it finds up to a poll interval later, or with the next sweep or heartbeat. Live text from other instances comes with the stored text, about a second later. |
 | A botcore instance | Nothing. Runners and readers reconnect to another. |
 | A reader or BFF | Nothing. It resumes from its cursor. |
 | A runner, replayable runtime | Up to a second of text. The current model call runs again and is paid for again. |

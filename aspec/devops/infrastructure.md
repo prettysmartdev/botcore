@@ -10,7 +10,7 @@ Automation: the user's own
 |---|---|
 | Single binary | A Go program with botcore embedded, and SQLite |
 | One host | `botcore`, SQLite or Postgres, and runners |
-| Many hosts | Several `botcore` instances behind a load balancer, Postgres and runners. The Postgres `NOTIFY` bus carries wake-ups across instances. A reader sees a reply's text sooner if it is connected to the instance that the runner sends it to, and about a second later at the others. |
+| Many hosts | Several `botcore` instances behind a load balancer, Postgres and runners. The instances connect to each other, which brings wake-ups and live text to each of them. No other service is needed for that. |
 | Agent hosts on Kubernetes (experimental) | One of the above, and a pool of nodes with KVM on which pods with an awman daemon and `botcore-awman` run coding agents in microVMs |
 
 ## Kubernetes
@@ -22,6 +22,7 @@ Automation: the user's own
 - It brings no Postgres. The URL is in a Secret that is there already, and never in a value.
 - **Connections are bounded before anything starts.** The chart works out the most that botcore can have during a rolling update, and refuses values with which that is more than Postgres has. An autoscaler that goes over it would make the database refuse everybody, botcore's own instances included. So that no more than one old pod still has connections, a new one has to be ready for as long as an old one may take to stop.
 - **Migrations are a Job before the upgrade**, which the operator or the chart runs. The chart's changes tables only if it sees that no pod of the release runs. Else it makes tables only in an empty database, and the upgrade fails without having changed anything if there are older ones.
+- **The pods connect to each other** at port 6222, for the bus `nats`. Each tells the others its own address, which Kubernetes gives it in a variable. They find each other through the database, so there is no list of addresses and no Service for that port. The NetworkPolicy lets only the pods of the same installation reach it. This bus takes no connections to Postgres, so only `postgres` counts two for each pod.
 - Requests for CPU and memory, a limit for memory, and none for CPU: at a limit, botcore would be slowed down while the node has time left, and miss leases.
 - A pod that is told to stop says so at `/readyz` and works on for 10 seconds (`BOTCORE_DRAIN_DELAY`), and then has 15 to stop. A `preStop` hook isn't needed.
 - A new pod goes on trying to reach the database for 30 seconds (`--wait`, or `BOTCORE_WAIT`), because a network that enforces policies can refuse its first connections. After that it ends and is started again, so a database that is away shows as restarts.
@@ -87,5 +88,6 @@ Best practices:
 
 Security and RBAC:
 - Only botcore can reach the database. In Kubernetes the chart's NetworkPolicy says so for botcore's side. The database's own side is that of whoever runs it.
+- Only the instances of an installation need to reach each other's port for the bus, 6222 by default. If they can't, readers get live text about a second later, and nothing is lost.
 - Runners need outbound access to botcore, and no inbound port.
 - [`security.md`](../architecture/security.md) has what the operator for Kubernetes may do and read.
