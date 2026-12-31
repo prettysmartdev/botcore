@@ -58,6 +58,7 @@ const (
 const (
 	apiPort = 8080
 	OpsPort = 9090
+	busPort = 6222 // only with the bus nats
 )
 
 // The names of what is made for a resource.
