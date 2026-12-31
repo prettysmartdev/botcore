@@ -1,12 +1,54 @@
 package runtime
 
 import (
+	"context"
+	"errors"
+	"log/slog"
 	"testing"
 	"time"
 
 	"github.com/prettysmartdev/botcore/sdk/core"
 	"github.com/prettysmartdev/botcore/sdk/internal/wire"
 )
+
+// Stopping admission and stopping turns are separate cancellation relays. A
+// crash must fence ownership even if admission observes it before the turn
+// relay runs; otherwise an idle session can be paused as if this were a deploy.
+func TestCrashFencesOwnershipBeforeAdmissionStops(t *testing.T) {
+	for _, crash := range []bool{false, true} {
+		name := "graceful"
+		if crash {
+			name = "crash"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancelCause(t.Context())
+			defer cancel(nil)
+			// Deliberately leave the turn relay pending until the admission
+			// callback has run. No network request is made by a hold.
+			h := newHold(ctx, context.Background(), t.Context(), wire.New(wire.Options{}), wire.Offer{
+				Lease: wire.Lease{Thread: "th", RunnerID: "runner", Epoch: 1}, TTL: 5 * time.Second,
+			}, slog.Default())
+			defer h.release()
+			cause := error(context.Canceled)
+			if crash {
+				cause = wire.ErrCrashed
+			}
+			cancel(cause)
+			select {
+			case <-h.taking.Done():
+			case <-time.After(time.Second):
+				t.Fatal("admission did not stop")
+			}
+			if crash {
+				if !errors.Is(context.Cause(h.owned), core.ErrLeaseLost) || h.depart() {
+					t.Fatal("crash stopped admission before fencing ownership; Pause can run")
+				}
+			} else if h.owned.Err() != nil || !h.depart() {
+				t.Fatal("graceful stop lost the ownership needed to pause and save refs")
+			}
+		})
+	}
+}
 
 // A full runner gives back the thread that has been idle the longest, but none
 // that has a turn waiting. That state is too short to set up from outside.

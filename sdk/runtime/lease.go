@@ -95,7 +95,17 @@ func newHold(ctx, turns, grace context.Context, conn *wire.Conn, o wire.Offer, l
 	h.expiry.Stop()
 	taking, full := context.WithCancelCause(work)
 	h.taking = taking
-	undoTaking := context.AfterFunc(ctx, func() { full(context.Cause(ctx)) })
+	undoTaking := context.AfterFunc(ctx, func() {
+		cause := context.Cause(ctx)
+		if errors.Is(cause, wire.ErrCrashed) {
+			// This callback can beat the runner's turn-cancellation relay.
+			// Fence ownership before waking idle, or giveUp could Pause a
+			// crashed instance while the other callback is still pending.
+			h.lose(core.ErrLeaseLost)
+			return
+		}
+		full(cause)
+	})
 	undoWork := context.AfterFunc(turns, func() {
 		if errors.Is(context.Cause(turns), wire.ErrCrashed) {
 			h.lose(core.ErrLeaseLost)
