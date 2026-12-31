@@ -776,8 +776,10 @@ type RunningTurn struct {
 type Committed struct {
 	// Wakes are the threads that became ready, each once.
 	Wakes []driver.Wake
-	// Events says that events were stored.
-	Events bool
+	// Events says that events were stored, and Tenants for which tenants, each
+	// once.
+	Events  bool
+	Tenants []string
 	// Deleted says that threads were deleted, and their runtimes have to be told.
 	Deleted bool
 	// Running are the turns that a runner has under a live lease and that were
@@ -811,6 +813,14 @@ type TurnChange struct {
 	// was then.
 	Ran  bool
 	Took time.Duration
+}
+
+// StoredFor notes that events were stored for a tenant.
+func (c *Committed) StoredFor(tenant string) {
+	c.Events = true
+	if !slices.Contains(c.Tenants, tenant) {
+		c.Tenants = append(c.Tenants, tenant)
+	}
 }
 
 // Nothing reports whether nobody has to hear of the transaction.

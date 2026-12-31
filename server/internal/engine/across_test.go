@@ -90,7 +90,11 @@ func (s *failingSender) Send(ctx context.Context, payload string) error {
 // two is a pair of engines on one Postgres that find nothing by themselves: every
 // sweep, poll and lease is an hour away. So what one learns of the other came over
 // the bus.
-func two(t *testing.T) (a, b *rig, onB *looks) {
+func two(t *testing.T) (a, b *rig, onB *looks) { return twoOn(t, "") }
+
+// twoOn is two with the bus of that name between them. Without a name it is the
+// one that botcore chooses.
+func twoOn(t *testing.T, name string) (a, b *rig, onB *looks) {
 	t.Helper()
 	t.Parallel()
 	db := dbtest.Postgres(t)
@@ -100,7 +104,7 @@ func two(t *testing.T) (a, b *rig, onB *looks) {
 	on := func(db *dbtest.DB) (*rig, *looks) {
 		st := &looks{Store: db.Store}
 		e, err := engine.New(st, engine.Filled(engine.Options{LeaseTTL: time.Hour, SweepInterval: time.Hour, PollInterval: time.Hour, Workers: 4,
-			MaxAttempts: 3, Tree: model.DefaultTreeLimits, Logger: slog.New(slog.DiscardHandler)}))
+			Bus: name, MaxAttempts: 3, Tree: model.DefaultTreeLimits, Logger: slog.New(slog.DiscardHandler)}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -119,6 +123,9 @@ func two(t *testing.T) (a, b *rig, onB *looks) {
 	a, _ = on(db)
 	b, onB = on(db.Another(t))
 	await.Until(a, "both to listen", func() bool {
+		if name == "" {
+			return a.e.BusStatus().Connected == 2 && b.e.BusStatus().Connected == 2
+		}
 		var n int
 		db.Row(t, []any{&n}, `SELECT count(*) FROM pg_stat_activity WHERE application_name = 'botcore_' || md5(current_schema()) || '/listen' AND query ILIKE 'LISTEN%'`)
 		return n == 2
@@ -321,7 +328,7 @@ func (r *rig) listen() (said func(letter string) func() bool) {
 
 // A submit waits at one instance, and another one decides it.
 func TestSubmitDecidedElsewhere(t *testing.T) {
-	a, b, _ := two(t)
+	a, b, _ := twoOn(t, "postgres")
 	said := a.listen()
 	a.st.(*looks).movesNone.Store(true)
 	thread := a.thread("agent")
@@ -356,7 +363,7 @@ func TestSubmitDecidedElsewhere(t *testing.T) {
 // of the other get it from the log. And no notification says more than that
 // something of a kind happened.
 func TestNoticesHoldNoIDs(t *testing.T) {
-	a, b, _ := two(t)
+	a, b, _ := twoOn(t, "postgres")
 	said := a.listen()
 
 	acme := model.Selector{Under: model.Scope{"acme"}}
@@ -398,7 +405,7 @@ func TestNoticesHoldNoIDs(t *testing.T) {
 // reader and no runner sees anything of it, and an instance looks at the database
 // no more often than the limit.
 func TestForgedNotices(t *testing.T) {
-	a, b, onB := two(t)
+	a, b, onB := twoOn(t, "postgres")
 	reader, _ := b.follow(model.Selector{Under: model.Scope{"acme"}})
 	rn := b.connect("r1", "agent", "v1", 1)
 	thread, id := a.submit("agent")

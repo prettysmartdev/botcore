@@ -52,6 +52,13 @@ type Options struct {
 	Outbox []outbox.Target
 	// OutboxRedelivery is how long an instance has the jobs it took to send.
 	OutboxRedelivery time.Duration
+	// Carrier takes the place of the NATS server of the bus "nats". It is for
+	// tests.
+	Carrier bus.Carrier
+	// BusListen is where the bus "nats" takes the connections of other instances,
+	// and BusAdvertise where they reach it, if that is another address. Without
+	// BusListen it is a free port on this machine alone.
+	BusListen, BusAdvertise string
 	// Bus names the bus between instances. Empty is the best one that the
 	// database has.
 	Bus string
@@ -125,23 +132,22 @@ func New(st store.Store, o Options) (*Engine, error) {
 	}
 	e := &Engine{Turns: turns, Runners: dispatch.NewRegistry(outage.wait), st: st, o: o, log: o.Logger, deletions: pace.NewNudge(), cancels: pace.NewNudge(), joined: pace.NewNudge(),
 		turns: newTurnLog(o.Logger), waits: newWaiting(o.NoRunnerAfter), outage: outage}
-	e.Feed, err = feed.New(st, feed.Options{Poll: o.PollInterval, Checkpoint: o.Tuning.FeedCheckpoint, Page: o.Tuning.FeedPage,
-		Recent: o.Tuning.FeedRecent, Queue: o.Tuning.FeedQueue, CatchUps: o.CatchUps, TenantCatchUps: o.TenantCatchUps, Logger: o.Logger,
-		Tracer: o.Tracer, Metrics: o.Metrics})
-	if err != nil {
-		return nil, err
-	}
-	if e.bus, err = bus.New(o.Bus, st.Notifier(), e.heard, o.Logger); err != nil {
-		return nil, err
-	}
-	bus.Measure(e.bus, o.Metrics)
-	outage.over = func() { e.Nudge(context.Background()) }
-	e.offers = newOffers(outage.over)
 	id := make([]byte, 6)
 	if _, err := rand.Read(id); err != nil {
 		return nil, err
 	}
 	e.owner = ownerPrefix + hex.EncodeToString(id)
+	if err := e.newBus(); err != nil {
+		return nil, err
+	}
+	e.Feed, err = feed.New(st, feed.Options{Poll: o.PollInterval, Checkpoint: o.Tuning.FeedCheckpoint, Page: o.Tuning.FeedPage,
+		Recent: o.Tuning.FeedRecent, Queue: o.Tuning.FeedQueue, CatchUps: o.CatchUps, TenantCatchUps: o.TenantCatchUps, Logger: o.Logger,
+		Listen: e.bus.Want, Tracer: o.Tracer, Metrics: o.Metrics})
+	if err != nil {
+		return nil, err
+	}
+	outage.over = func() { e.Nudge(context.Background()) }
+	e.offers = newOffers(outage.over)
 	e.q, err = queue.New(st, queue.Options{Sweep: o.SweepInterval, Batch: o.Tuning.QueueBatch, PerTenant: o.Tuning.QueuePerTenant,
 		Runtimes: e.available, Runners: e.Runners.IDs, Paused: e.offers.paused, Asked: outage.asked, Driver: o.Queue, Logger: o.Logger, Tracer: o.Tracer})
 	if err != nil {
@@ -175,6 +181,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	// Calls that are open go on after this, but nobody moves the inbox any more.
 	wg.Go(func() { <-ctx.Done(); e.in.Stop() })
 	wg.Go(func() { e.bus.Run(ctx) })
+	wg.Go(func() { e.others(ctx) })
 	wg.Go(func() { e.Feed.Run(ctx) })
 	wg.Go(func() { e.reportWaiting(ctx) })
 	wg.Go(func() { e.writePresence(ctx) })
@@ -194,6 +201,10 @@ func (e *Engine) Run(ctx context.Context) error {
 // other instances, or has found that it can't, and the instance looks at the
 // database instead. It is false for a moment after Run has begun.
 func (e *Engine) Connected() bool { return e.bus.State() != bus.Starting }
+
+// BusStatus is how the bus stands with the other instances: whether it hears
+// them, how many the database lists as alive, and how many of those it hears.
+func (e *Engine) BusStatus() bus.Status { return e.bus.Status() }
 
 // Flush tells the other instances what was committed while Run was ending and
 // after it. Without it they find it with a poll, a sweep or a heartbeat. No call

@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/engine/bus"
 	"github.com/prettysmartdev/botcore/server/internal/telemetry"
 )
 
@@ -39,7 +41,12 @@ type reader struct {
 	textless bool
 	left     error // why it isn't live any more
 	joined   time.Time
-	dropped  int // steps whose text it didn't get because it was behind
+	// need is what the instance has to hear from the others for this reader's early
+	// text. listens is closed when it does, or can't for now, and is nil once the
+	// reader has noticed.
+	need    bus.Need
+	listens <-chan struct{}
+	dropped int // steps whose text it didn't get because it was behind
 }
 
 func (r *reader) push(it *item, most int) {
@@ -81,7 +88,7 @@ func (f *Feed) Follow(ctx context.Context, sel model.Selector, start Start, sink
 			tenant = p.Under.Tenant()
 		}
 	}
-	found, err := f.checkThreads(ctx, tenant, sel)
+	found, need, err := f.checkThreads(ctx, tenant, sel)
 	if err != nil {
 		return err
 	}
@@ -104,7 +111,7 @@ func (f *Feed) Follow(ctx context.Context, sel model.Selector, start Start, sink
 		return err
 	}
 	for {
-		r, err := f.catchUp(ctx, tenant, sel, &at, sink)
+		r, err := f.catchUp(ctx, tenant, sel, need, &at, sink)
 		if err == nil {
 			err = f.live(ctx, r, &at, sink)
 		}
@@ -153,19 +160,28 @@ func (d *discreet) Checkpoint(c model.Cursor, live bool) error {
 // checkThreads makes sure that the threads a selector names are there, and
 // that its trees are named by their roots. It doesn't say which root a thread
 // has, because that one can be outside of the caller's grant. It returns the
-// tenant of the first one.
-func (f *Feed) checkThreads(ctx context.Context, tenant string, sel model.Selector) (string, error) {
+// tenant of the first one, and what the instance has to hear from the others for
+// the selector's early text: the tenant of each scope, and the root of the tree of
+// each thread. A scope can cover threads that come later, and a thread's root never
+// changes.
+func (f *Feed) checkThreads(ctx context.Context, tenant string, sel model.Selector) (string, bus.Need, error) {
+	var need bus.Need
+	for _, p := range sel.Parts() {
+		if len(p.Under) > 0 && !slices.Contains(need.Tenants, p.Under.Tenant()) {
+			need.Tenants = append(need.Tenants, p.Under.Tenant())
+		}
+	}
 	ids := sel.Threads()
 	if len(ids) == 0 {
-		return "", nil
+		return "", need, nil
 	}
 	var threads []model.Thread
 	if err := f.read(ctx, tenant, func(ctx context.Context) (err error) { threads, err = f.st.Threads(ctx, ids); return err }); err != nil {
-		return "", err
+		return "", need, err
 	}
-	roots := map[string]string{}
+	roots := map[string]bus.Root{}
 	for _, th := range threads {
-		roots[th.ID] = th.RootID
+		roots[th.ID] = bus.Root{ID: th.RootID, Tenant: th.Scope.Tenant()}
 	}
 	for _, p := range sel.Parts() {
 		id := p.Thread + p.Tree
@@ -174,14 +190,17 @@ func (f *Feed) checkThreads(ctx context.Context, tenant string, sel model.Select
 		}
 		root, ok := roots[id]
 		if !ok {
-			return "", model.NoThread(id)
+			return "", need, model.NoThread(id)
 		}
-		if p.Tree != "" && root != p.Tree {
-			return "", &model.FixError{Err: fmt.Errorf("%w: thread %s is not the root of a tree", model.ErrInvalid, id),
+		if p.Tree != "" && root.ID != p.Tree {
+			return "", need, &model.FixError{Err: fmt.Errorf("%w: thread %s is not the root of a tree", model.ErrInvalid, id),
 				Fix: "follow the tree of its root, or the thread alone"}
 		}
+		if !slices.Contains(need.Roots, root) {
+			need.Roots = append(need.Roots, root)
+		}
 	}
-	return threads[0].Scope.Tenant(), nil
+	return threads[0].Scope.Tenant(), need, nil
 }
 
 // read runs a read of the database for one reader when it is its turn. One that
@@ -237,11 +256,11 @@ func (f *Feed) begin(ctx context.Context, tenant string, start Start) (at model.
 
 // catchUp sends what the database has after at, until the reader can join the
 // live feed.
-func (f *Feed) catchUp(ctx context.Context, tenant string, sel model.Selector, at *model.Cursor, sink Sink) (*reader, error) {
+func (f *Feed) catchUp(ctx context.Context, tenant string, sel model.Selector, need bus.Need, at *model.Cursor, sink Sink) (*reader, error) {
 	caughtUp := false
 	last := time.Now()
 	for {
-		if r, err := f.join(sel, *at, caughtUp); r != nil || err != nil {
+		if r, err := f.join(sel, need, *at, caughtUp); r != nil || err != nil {
 			return r, err
 		}
 		var p store.Page
@@ -285,7 +304,7 @@ func (f *Feed) catchUp(ctx context.Context, tenant string, sel model.Selector, a
 // nobody is live, one that has caught up says where the feed starts. Events that
 // no read has confirmed lately are not at hand: the reader asks the store, which
 // says what is still there or fails.
-func (f *Feed) join(sel model.Selector, at model.Cursor, caughtUp bool) (*reader, error) {
+func (f *Feed) join(sel model.Selector, need bus.Need, at model.Cursor, caughtUp bool) (*reader, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !f.active {
@@ -308,7 +327,7 @@ func (f *Feed) join(sel model.Selector, at model.Cursor, caughtUp bool) (*reader
 	if at.At.Before(f.from) || !fresh && !caughtUp {
 		return nil, nil
 	}
-	r := &reader{joined: time.Now(), sel: sel, signal: pace.NewNudge(), after: at.At, waits: true, dirty: map[*step]struct{}{}, has: map[stepKey]stored{}}
+	r := &reader{joined: time.Now(), sel: sel, need: need, signal: pace.NewNudge(), after: at.At, waits: true, dirty: map[*step]struct{}{}, has: map[stepKey]stored{}}
 	for _, it := range f.recent {
 		if at.At.Before(it.At) && r.covers(it.ThreadID, it.Root, it.Scope) {
 			r.queue = append(r.queue, it)
@@ -361,6 +380,11 @@ func (f *Feed) live(ctx context.Context, r *reader, at *model.Cursor, sink Sink)
 		f.readers.remove(r)
 		f.emptySince = time.Now()
 	}()
+	// The reader is in the log already. It hears that it has everything once the
+	// instance also listens for its early text, so that none of it is missed after
+	// that for want of asking.
+	defer f.listen(r)()
+	listens := r.listens
 	quiet := time.NewTimer(f.o.Checkpoint)
 	defer quiet.Stop()
 	soon := time.NewTimer(0) // for early text that waits for its round
@@ -373,7 +397,7 @@ func (f *Feed) live(ctx context.Context, r *reader, at *model.Cursor, sink Sink)
 		events := r.queue
 		r.queue, r.bytes = nil, 0
 		to := f.to
-		live := r.waits && f.current(&r.goal)
+		live := r.waits && listens == nil && f.current(&r.goal)
 		if live {
 			r.waits, r.goal = false, nil
 		}
@@ -418,6 +442,8 @@ func (f *Feed) live(ctx context.Context, r *reader, at *model.Cursor, sink Sink)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-listens:
+			listens = nil
 		case <-r.signal.C():
 		case <-soon.C:
 		case <-quiet.C:

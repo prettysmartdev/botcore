@@ -75,6 +75,9 @@ type Options struct {
 	// them, rounded up.
 	TenantCatchUps int
 	Logger         *slog.Logger
+	// Listen tells the bus what the readers here need the early text of, as
+	// bus.Bus.Want does. Without it, they get that of this instance only.
+	Listen func(bus.Need) (release func(), ready <-chan struct{})
 	// Tracer is off if it is nil.
 	Tracer *telemetry.Tracer
 	// Metrics is off if it is nil.
@@ -115,6 +118,13 @@ type Feed struct {
 	st  store.Store
 	o   Options
 	log *slog.Logger
+
+	// following counts the live readers by the tenants of what they follow. It
+	// has a lock of its own, because every commit asks.
+	following struct {
+		sync.Mutex
+		tenants map[string]int
+	}
 
 	news    pace.Nudge // something was stored
 	deleted pace.Nudge // a thread was deleted
@@ -205,13 +215,66 @@ func New(st store.Store, o Options) (*Feed, error) {
 	if o.TenantCatchUps <= 0 {
 		o.TenantCatchUps = (o.CatchUps + 1) / 2
 	}
-	return &Feed{st: st, o: o, log: o.Logger, news: pace.NewNudge(), deleted: pace.NewNudge(),
-		started: pace.NewNudge(), turns: newTurns(o.CatchUps, o.TenantCatchUps), readers: newIndex(), texts: map[stepKey]*step{}, gone: map[string]time.Time{}, ended: map[string]time.Time{}}, nil
+	if o.Listen == nil {
+		done := make(chan struct{})
+		close(done)
+		o.Listen = func(bus.Need) (func(), <-chan struct{}) { return func() {}, done }
+	}
+	f := &Feed{st: st, o: o, log: o.Logger, news: pace.NewNudge(), deleted: pace.NewNudge(),
+		started: pace.NewNudge(), turns: newTurns(o.CatchUps, o.TenantCatchUps), readers: newIndex(), texts: map[stepKey]*step{}, gone: map[string]time.Time{}, ended: map[string]time.Time{}}
+	f.following.tenants = map[string]int{}
+	return f, nil
+}
+
+// follows reports whether a live reader follows something of one of the tenants.
+// Without any tenant it could be any.
+func (f *Feed) follows(tenants []string) bool {
+	if len(tenants) == 0 {
+		return true
+	}
+	f.following.Lock()
+	defer f.following.Unlock()
+	for _, t := range tenants {
+		if f.following.tenants[t] > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// listen has the instance listen for what a live reader needs, and stop when the
+// returned function is called.
+func (f *Feed) listen(r *reader) (stop func()) {
+	tenants := slices.Clone(r.need.Tenants)
+	for _, root := range r.need.Roots {
+		if !slices.Contains(tenants, root.Tenant) {
+			tenants = append(tenants, root.Tenant)
+		}
+	}
+	f.following.Lock()
+	for _, t := range tenants {
+		f.following.tenants[t]++
+	}
+	f.following.Unlock()
+	release, ready := f.o.Listen(r.need)
+	r.listens = ready
+	return func() {
+		release()
+		f.following.Lock()
+		defer f.following.Unlock()
+		for _, t := range tenants {
+			if f.following.tenants[t]--; f.following.tenants[t] == 0 {
+				delete(f.following.tenants, t)
+			}
+		}
+	}
 }
 
 // Heard takes a message of the bus. It is only a reason to look at the store.
-func (f *Feed) Heard(k bus.Kind) {
-	if k.Has(bus.Stored | bus.Deleted) {
+// tenants are those that events were stored for, if the message says so. For
+// tenants without a reader here, the next look can wait for the poll.
+func (f *Feed) Heard(k bus.Kind, tenants ...string) {
+	if k.Has(bus.Deleted) || k.Has(bus.Stored) && f.follows(tenants) {
 		f.news.Poke()
 	}
 	if k.Has(bus.Deleted) {

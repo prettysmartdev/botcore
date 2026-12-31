@@ -34,6 +34,7 @@ var retry = pace.Backoff{First: 50 * time.Millisecond, Most: retryMost, Jitter: 
 // notify is a bus through the store's Notifier. What this instance publishes
 // it hears at once, and not again when it comes back.
 type notify struct {
+	noText
 	n     store.Notifier
 	h     Handler
 	heard *limited // for what others send
@@ -58,9 +59,18 @@ func newNotify(n store.Notifier, h Handler, log *slog.Logger) *notify {
 
 func (b *notify) State() State { return State(b.state.Load()) }
 
+func (b *notify) Status() Status { return Status{State: b.State()} }
+
 func (b *notify) Publish(k Kind) {
-	b.h(k, true)
+	b.h(k, nil, true)
 	b.wait(k)
+}
+
+// Stored says for whom to this instance only. Anyone who may use the database can
+// read a notification, so it names no tenant.
+func (b *notify) Stored(tenants []string) {
+	b.h(Stored, tenants, true)
+	b.wait(Stored)
 }
 
 // wait adds what is to be sent.
@@ -92,7 +102,7 @@ func (b *notify) listen(ctx context.Context) {
 					b.log.Info("bus: listening again")
 				}
 				// Anything may have happened meanwhile.
-				b.h(all, false)
+				b.h(all, nil, false)
 			}, b.receive)
 		}
 		err := pace.Caught(b.log, "listening to other instances", listen)
@@ -124,8 +134,8 @@ func (b *notify) receive(s string) {
 		return
 	}
 	if from != b.me {
-		b.metrics.BusReceived(context.Background())
-		b.heard.take(k)
+		b.metrics.BusReceived(context.Background(), len(s))
+		b.heard.take(k, nil)
 	}
 }
 
@@ -167,7 +177,7 @@ func (b *notify) send(ctx context.Context) {
 		})
 		if err == nil {
 			attempt = 0
-			b.metrics.BusSent(ctx)
+			b.metrics.BusSent(ctx, len(encode(b.me, k)))
 			pace.Sleep(ctx, sendGap)
 			continue
 		}
@@ -201,7 +211,7 @@ func (b *notify) Flush(ctx context.Context) {
 	if err != nil {
 		b.log.Warn("bus: can't tell other instances of the last changes; they look at the database instead", "err", err)
 	} else {
-		b.metrics.BusSent(ctx)
+		b.metrics.BusSent(ctx, len(encode(b.me, k)))
 	}
 }
 
@@ -209,7 +219,6 @@ func (b *notify) Flush(ctx context.Context) {
 // as "KW3V6Q2M7XA4:sc". The sender only serves to know one's own messages.
 // Nothing else may ever go into one.
 const (
-	senderLen = 12
 	// letters has the kinds in the order of their bits.
 	letters = "swdcfi"
 	// mostLetters leaves room for the kinds of later versions.

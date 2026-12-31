@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
-	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/engine/bus"
 	"github.com/prettysmartdev/botcore/server/internal/telemetry"
 )
 
@@ -14,13 +14,7 @@ import (
 // instance that got it from the runner has checked that the runner still has the
 // thread. It can be this one or another, and the piece can have been on its way
 // for any time.
-type Text struct {
-	model.EarlyText
-	Scope model.Scope
-	Root  string
-	// Seen is what the check knew of the store.
-	Seen store.Seen
-}
+type Text = bus.Text
 
 // Text passes a piece of early text on to the readers here. Pieces of one step
 // can only be joined if none is missing between them. After a gap, the text goes

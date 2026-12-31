@@ -66,6 +66,12 @@ type Metrics struct {
 	busReconnect metric.Int64Counter
 	busFallback  metric.Int64Counter
 	busListening metric.Int64ObservableGauge
+	// Of a bus outside the database.
+	busSentBytes     metric.Int64Counter
+	busReceivedBytes metric.Int64Counter
+	busDropped       metric.Int64Counter
+	busConnected     metric.Int64ObservableGauge
+	busAlive         metric.Int64ObservableGauge
 
 	transactions metric.Float64Histogram
 	lockWaits    metric.Float64Histogram
@@ -178,6 +184,12 @@ const (
 	DroppedUnknown = "unknown"
 	// The store has another generation than the piece.
 	DroppedGeneration = "generation"
+
+	// Why a message on the bus was not used. No instance of this installation
+	// made it or it was changed on the way, or one did in a form that this version
+	// doesn't know.
+	BusStranger   = "stranger"
+	BusUnreadable = "unreadable"
 )
 
 // What a submit came to, for LabelOutcome.
@@ -316,6 +328,16 @@ func (m *Metrics) build(b *builder) {
 		"How often the instance stopped hearing the others and began to poll.")
 	m.busListening = b.gauge("botcore_bus_listening", "{instance}",
 		"1 if the instance hears the others, and 0 if it polls.")
+	m.busSentBytes = b.counter("botcore_bus_sent_bytes_total", "By",
+		"Bytes of the messages sent to the other instances.")
+	m.busReceivedBytes = b.counter("botcore_bus_received_bytes_total", "By",
+		"Bytes of the messages received from the other instances.")
+	m.busDropped = b.counter("botcore_bus_dropped_total", "{message}",
+		"Messages on the bus that were not used, by why.", LabelReason)
+	m.busConnected = b.gauge("botcore_bus_instances_connected", "{instance}",
+		"Instances that this one hears on the bus, itself among them.")
+	m.busAlive = b.gauge("botcore_bus_instances_alive", "{instance}",
+		"Instances that the database lists as alive, this one among them.")
 
 	m.transactions = b.seconds("botcore_db_transaction_seconds", short,
 		"How long writes under a lease had their threads locked, until the end of the commit.")

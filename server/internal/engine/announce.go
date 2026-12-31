@@ -47,7 +47,7 @@ func (e *Engine) committed(ctx context.Context, did store.Committed) {
 		part(func() { _ = e.q.Wake(ctx, w) }, "thread", w.Thread)
 	}
 	if did.Events {
-		part(func() { e.bus.Publish(bus.Stored) })
+		part(func() { e.bus.Stored(did.Tenants) })
 	}
 	part(func() { e.tellRunning(ctx, did.Running) })
 	if did.Deleted {
@@ -64,8 +64,8 @@ func (e *Engine) committed(ctx context.Context, did store.Committed) {
 // heard takes what the bus delivers. It is only a reason to look at the database:
 // on Postgres, others than botcore can send it too. What this instance did
 // itself, it has acted on already, and only its readers need to know.
-func (e *Engine) heard(k bus.Kind, here bool) {
-	e.Feed.Heard(k)
+func (e *Engine) heard(k bus.Kind, tenants []string, here bool) {
+	e.Feed.Heard(k, tenants...)
 	if here {
 		return
 	}
@@ -192,12 +192,16 @@ func (e *Engine) SaveRefs(ctx context.Context, l model.Lease, refs map[string]st
 	return last, err
 }
 
-// EarlyText passes a piece of text on to the live readers here.
+// EarlyText checks a piece of text, and passes it on to the live readers here and,
+// once, to the other instances that have readers for it. It doesn't wait for the
+// bus: what that can't take now, the readers there get from the log.
 func (e *Engine) EarlyText(ctx context.Context, l model.Lease, turn, key string, offset int64, text string) error {
 	t, of, err := e.Turns.Early(ctx, l, turn, key, offset, text)
 	if err != nil {
 		return err
 	}
-	e.Feed.Text(feed.Text{EarlyText: t, Scope: of.Scope, Root: of.Root, Seen: of.Seen})
+	piece := feed.Text{EarlyText: t, Scope: of.Scope, Root: of.Root, Seen: of.Seen}
+	e.Feed.Text(piece)
+	e.bus.Text(piece)
 	return nil
 }
