@@ -101,9 +101,16 @@ func ways(t *testing.T, test func(t *testing.T, listen bool)) {
 // gives open calls so much time that no test passes only because it was up.
 func newRig(t *testing.T, listen bool, o command.AppOptions, prepare func(*rig)) *rig {
 	t.Helper()
+	return newRigWith(t, listen, o, prepare)
+}
+
+// newRigWith is newRig with more flags of "botcore serve".
+func newRigWith(t *testing.T, listen bool, o command.AppOptions, prepare func(*rig), flags ...string) *rig {
+	t.Helper()
 	r := &rig{T: t, db: dbtest.Open(t), out: &output{}, ended: make(chan error, 1), closed: make(chan struct{}),
 		bridge: &bridge{started: make(chan struct{}), told: make(chan struct{}), release: make(chan struct{}), last: func() {}}}
-	cfg, _, err := config.Resolve([]string{"--listen=127.0.0.1:0"}, func(k string) string {
+	// The instances of the tests are on this machine, and each wants a port for the bus.
+	cfg, _, err := config.Resolve(append([]string{"--listen=127.0.0.1:0", "--bus-listen=127.0.0.1:0"}, flags...), func(k string) string {
 		return map[string]string{"BOTCORE_TOKEN": testToken, "BOTCORE_DATABASE_URL": r.db.URL}[k]
 	})
 	if err != nil {
@@ -252,7 +259,7 @@ func TestOpenCallsFinish(t *testing.T) {
 // The bus stops with the engine, and what the last calls do comes after that. The
 // other instances hear of it all the same.
 func TestLastCallsAreAnnounced(t *testing.T) {
-	r := newRig(t, false, command.AppOptions{}, nil)
+	r := newRigWith(t, false, command.AppOptions{}, nil, "--bus=postgres")
 	if r.db.Pool() == nil {
 		r.free()
 		r.stop()

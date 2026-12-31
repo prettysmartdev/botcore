@@ -23,6 +23,7 @@ func defaults() config.Config {
 	return config.Config{Listen: "127.0.0.1:8080", LeaseTTL: 30 * time.Second, SweepInterval: time.Second,
 		Workers: 8, MaxAttempts: 5, MaxQueued: 100, MaxTenantTurns: 10000, Tree: model.DefaultTreeLimits,
 		AskHoldLimit: 15 * time.Minute, DeletionRedelivery: time.Minute, OutboxRedelivery: time.Minute, PollInterval: time.Second, NoRunnerAfter: 10 * time.Second,
+		BusListen:     ":6222",
 		Limits:        config.Limits{}.OrDefault(),
 		DBIdleTimeout: 10 * time.Second, DBLockTimeout: 10 * time.Second, StopTimeout: 15 * time.Second, TraceBackground: 0.01}
 }
@@ -44,7 +45,7 @@ func TestEverySettingFromTheEnvironment(t *testing.T) {
 		"BOTCORE_MAX_ATTEMPTS", "3", "BOTCORE_MAX_QUEUED", "4", "BOTCORE_MAX_TENANT_TURNS", "11", "BOTCORE_TREE_DEPTH", "5",
 		"BOTCORE_TREE_CHILDREN", "6", "BOTCORE_TREE_THREADS", "7",
 		"BOTCORE_ASK_HOLD_LIMIT", "8m", "BOTCORE_DELETION_REDELIVERY", "9s", "BOTCORE_OUTBOX_REDELIVERY", "10s",
-		"BOTCORE_BUS", "poll", "BOTCORE_POLL_INTERVAL", "11s", "BOTCORE_NO_RUNNER_AFTER", "14s",
+		"BOTCORE_BUS", "poll", "BOTCORE_BUS_LISTEN", "10.0.0.1:7", "BOTCORE_BUS_ADVERTISE", "bus.example:8", "BOTCORE_POLL_INTERVAL", "11s", "BOTCORE_NO_RUNNER_AFTER", "14s",
 		"BOTCORE_TLS_CERT", "c.pem", "BOTCORE_TLS_KEY", "k.pem",
 		"BOTCORE_MAX_REQUEST_BYTES", "12", "BOTCORE_MAX_INPUT_BYTES", "13", "BOTCORE_MAX_RESULT_BYTES", "14", "BOTCORE_MAX_EVENT_BYTES", "15",
 		"BOTCORE_MAX_OUTBOX_BYTES", "16", "BOTCORE_MAX_TEXT_BYTES", "17", "BOTCORE_MAX_STREAMS", "18",
@@ -59,6 +60,7 @@ func TestEverySettingFromTheEnvironment(t *testing.T) {
 		SweepInterval: 50 * time.Millisecond, Workers: 2, MaxAttempts: 3, MaxQueued: 4, MaxTenantTurns: 11,
 		Tree: model.TreeLimits{Depth: 5, Children: 6, Threads: 7}, AskHoldLimit: 8 * time.Minute,
 		DeletionRedelivery: 9 * time.Second, OutboxRedelivery: 10 * time.Second, Bus: "poll", PollInterval: 11 * time.Second, NoRunnerAfter: 14 * time.Second,
+		BusListen: "10.0.0.1:7", BusAdvertise: "bus.example:8",
 		TLSCert: "c.pem", TLSKey: "k.pem", DBPoolSize: 21, CatchUps: 19, TenantCatchUps: 20,
 		Limits:        config.Limits{Request: 12, Input: 13, Result: 14, Event: 15, Outbox: 16, Text: 17, Streams: 18}.OrDefault(),
 		DBIdleTimeout: 12 * time.Second, DBLockTimeout: 13 * time.Second,
