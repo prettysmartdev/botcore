@@ -295,3 +295,44 @@ func TestUnreadTenantIsReadForAReaderWhoComes(t *testing.T) {
 	r.add(other, ev("for the other"))
 	r.events(keeps, "for the other")
 }
+
+// A reader can be ahead of the feed: it begins where the log ends now, or its own
+// read of the database went that far, and the feed has not read the end of a turn
+// yet whose early text it still keeps. That text is not for this reader, for whom
+// the turn is over.
+func TestNoEarlyTextForAReaderAheadOfTheFeed(t *testing.T) {
+	r := newRig(t, feed.Options{Poll: time.Hour})
+	a := r.thread("acme")
+	turn := r.turnOf(a)
+	keeps := r.follow(acme, feed.Start{})
+	r.live(keeps)
+	r.feed.Text(r.checked(a, turn, "k", 1, 0, "Hel"))
+	r.until(keeps, "the early text", func() bool { return keeps.texts[a+"k"] == "Hel" })
+	// The turn ends, and nobody tells the feed.
+	r.mu.Lock()
+	l := r.leases[a]
+	r.mu.Unlock()
+	r.ok(r.db.Store.Fenced(t.Context(), l, func(f store.Fenced) error {
+		_, err := f.Append(t.Context(), turn, "", ev(model.EventTurnEnded))
+		return err
+	}))
+	ahead := r.follow(model.Selector{Thread: a}, feed.Start{}) // from after the end
+	r.until(ahead, "a checkpoint", func() bool { return len(ahead.checks) > 0 })
+	time.Sleep(150 * time.Millisecond) // several rounds of early text
+	ahead.mu.Lock()
+	got := ahead.texts[a+"k"]
+	ahead.mu.Unlock()
+	if got != "" {
+		t.Fatalf("the reader got the early text %q after the end of its turn", got)
+	}
+	// Once the feed has read the end too, it goes on for both.
+	r.feed.Heard(bus.Stored)
+	r.events(keeps, model.EventTurnEnded)
+	r.add(a, ev("more"))
+	r.events(ahead, "more")
+	ahead.mu.Lock()
+	defer ahead.mu.Unlock()
+	if got := ahead.texts[a+"k"]; got != "" {
+		t.Fatalf("the reader got the early text %q after the end of its turn", got)
+	}
+}
