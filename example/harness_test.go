@@ -170,7 +170,8 @@ type envOptions struct {
 	instances int
 	leaseTTL  time.Duration
 	attempts  int
-	env       []string // more settings for botcore
+	env       []string   // more settings for botcore
+	each      [][]string // optional; more for each instance, by its number
 	// embedded starts cmd/embedded, which is botcore and the example runner in
 	// one process, instead of botcore.
 	embedded bool
@@ -237,6 +238,9 @@ func tryEnv(t *testing.T, o envOptions) (*env, error) {
 			env: append([]string{"BOTCORE_DATABASE_URL=" + e.dsn, "BOTCORE_TOKEN=" + e.token,
 				"BOTCORE_LEASE_TTL=" + o.leaseTTL.String(), "BOTCORE_SWEEP_INTERVAL=100ms",
 				"BOTCORE_MAX_ATTEMPTS=" + fmt.Sprint(o.attempts), "EXAMPLE_SERVICES_URL=" + e.svcURL}, o.env...)}
+		if i < len(o.each) {
+			p.env = append(p.env, o.each[i]...)
+		}
 		p.run(t)
 		e.botcores = append(e.botcores, p)
 		if err := addr.Await(p.process(), serving); err != nil {
