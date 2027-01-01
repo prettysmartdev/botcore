@@ -228,44 +228,49 @@ func TestMigrationsAtOnce(t *testing.T) {
 			want := fresh(t, open)
 			for version := schema.First; version < schema.Version; version++ {
 				for round := range 5 {
-					db := open(t)
-					at(t, db, version)
-					var mu sync.Mutex
-					var applied []int
-					var all sync.WaitGroup
-					begin := make(chan struct{})
-					for range 3 {
-						migrate := func() ([]int, error) { return schema.MigratePostgres(t.Context(), db.Pool()) }
-						if db.Pool() == nil {
-							file, err := sql.Open("sqlite", "file:"+strings.TrimPrefix(db.URL, "sqlite:")+"?_txlock=immediate&_pragma=busy_timeout(10000)")
-							if err != nil {
-								t.Fatal(err)
+					// Each round has a test of its own, so that its database and the
+					// connections to it go when it ends. All of them together were
+					// close to what Postgres allows.
+					t.Run(fmt.Sprintf("from %d, round %d", version, round), func(t *testing.T) {
+						db := open(t)
+						at(t, db, version)
+						var mu sync.Mutex
+						var applied []int
+						var all sync.WaitGroup
+						begin := make(chan struct{})
+						for range 3 {
+							migrate := func() ([]int, error) { return schema.MigratePostgres(t.Context(), db.Pool()) }
+							if db.Pool() == nil {
+								file, err := sql.Open("sqlite", "file:"+strings.TrimPrefix(db.URL, "sqlite:")+"?_txlock=immediate&_pragma=busy_timeout(10000)")
+								if err != nil {
+									t.Fatal(err)
+								}
+								defer file.Close()
+								migrate = func() ([]int, error) { return schema.MigrateSQLite(t.Context(), file) }
 							}
-							defer file.Close()
-							migrate = func() ([]int, error) { return schema.MigrateSQLite(t.Context(), file) }
+							all.Go(func() {
+								<-begin
+								did, err := migrate()
+								if err != nil {
+									t.Errorf("from %d in round %d: %v", version, round, err)
+								}
+								mu.Lock()
+								defer mu.Unlock()
+								applied = append(applied, did...)
+							})
 						}
-						all.Go(func() {
-							<-begin
-							did, err := migrate()
-							if err != nil {
-								t.Errorf("from %d in round %d: %v", version, round, err)
-							}
-							mu.Lock()
-							defer mu.Unlock()
-							applied = append(applied, did...)
-						})
-					}
-					close(begin)
-					all.Wait()
-					slices.Sort(applied)
-					var versions []int
-					for v := version + 1; v <= schema.Version; v++ {
-						versions = append(versions, v)
-					}
-					if !slices.Equal(applied, versions) {
-						t.Errorf("from %d they applied %v; want %v", version, applied, versions)
-					}
-					right(t, db, want)
+						close(begin)
+						all.Wait()
+						slices.Sort(applied)
+						var versions []int
+						for v := version + 1; v <= schema.Version; v++ {
+							versions = append(versions, v)
+						}
+						if !slices.Equal(applied, versions) {
+							t.Errorf("from %d they applied %v; want %v", version, applied, versions)
+						}
+						right(t, db, want)
+					})
 				}
 			}
 		})
