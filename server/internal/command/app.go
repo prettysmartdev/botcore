@@ -355,6 +355,8 @@ type CLICommand struct {
 	Options []CLIOption
 	// NoDatabase says that it doesn't read the database's URL.
 	NoDatabase bool
+	// Key says that it reads the installation key.
+	Key bool
 	// Group says that this is no command by itself. It is the first word of
 	// those that follow it.
 	Group bool
@@ -395,9 +397,9 @@ func Catalogue() []CLICommand {
 		{Name: "key", Group: true, Help: "the installation key, which every instance of an installation needs"},
 		{Name: "key create", Takes: "[--output FILE]", NoDatabase: true,
 			Help: "make an installation key and print it, once; with --output, write it to a new file that only its owner can read instead, and never over a file; for scripts, where \"botcore init\" can't ask"},
-		{Name: "key replace",
+		{Name: "key replace", Key: true,
 			Help: "make the key in " + instkey.EnvFile + " or " + instkey.Env + " the installation's, in place of one that was lost; it refuses while an instance runs, and changes the identifiers in metrics and traces"},
-		{Name: "doctor", Help: "check the database, the clock, the port and whether a runner and a client can connect, and say what to change", Options: []CLIOption{
+		{Name: "doctor", Key: true, Help: "check the database, the clock, the port and whether a runner and a client can connect, and say what to change", Options: []CLIOption{
 			{"url", "URL", "the botcore to check, with the token in BOTCORE_TOKEN; by default BOTCORE_URL, or else the one of botcore dev"},
 			{"dir", "DIR", "the directory of botcore dev; by default " + config.DevDir + " in this directory"},
 			{"json", "", "print the result as JSON"},
@@ -416,13 +418,13 @@ func Catalogue() []CLICommand {
 		{Name: "token create", Takes: "service --scope TENANT[/TIER...] --verbs read,write,decide | " +
 			"runner --runtime NAME... --tenant NAME... [--spawn NAME...] | admin  [--name TEXT] [--json]",
 			Help: "create a token and print it, once; --runtime, --tenant and --spawn can be repeated, and --spawn names other runtimes that the runner's turns may start children on"},
-		{Name: "token add", Takes: "service|runner|admin --id ID --sha256 HEX [the flags of token create for its kind] [--wait DURATION] [--json] [--output FILE]",
-			Help: "store a token that was made elsewhere, by its id and the SHA-256 of the whole token; a repeat changes nothing, exit code 3 says that the id has another token, and 4 that it was revoked; --wait is that of migrate"},
+		{Name: "token add", Key: true, Takes: "service|runner|admin --id ID --sha256 HEX [the flags of token create for its kind] [--wait DURATION] [--json] [--output FILE]",
+			Help: "store a token that was made elsewhere, by its id and the SHA-256 of the whole token; a repeat changes nothing, exit code 3 says that the id has another token, and 4 that it was revoked; --wait is that of migrate; with the installation key, --json also has the identifiers of a runner's runtimes"},
 		{Name: "token list", Takes: "[--json]", Help: "list the tokens, also the revoked ones"},
 		{Name: "token revoke", Takes: "ID [--if-exists] [--wait DURATION] [--json] [--output FILE]",
 			Help: "end a token; every instance refuses it within 5 seconds; with --if-exists it is no failure if there is none, and --wait is that of migrate"},
-		{Name: "tenants", Takes: "[ID...] [--json]", Help: "list the tenants with their identifiers in the metrics, or those behind the given ones"},
-		{Name: "runtimes", Takes: "[ID...] [--json]", Help: "list the runtimes with their identifiers in the metrics, or those behind the given ones"},
+		{Name: "tenants", Key: true, Takes: "[ID...] [--json]", Help: "list the tenants with their identifiers in the metrics, or those behind the given ones"},
+		{Name: "runtimes", Key: true, Takes: "[ID...] [--json]", Help: "list the runtimes with their identifiers in the metrics, or those behind the given ones"},
 		{Name: "generation", Group: true, Help: "the store generation, which tells live readers whether their place still counts"},
 		{Name: "generation raise", Help: "after a restore or a move of the database: make live readers load everything again"},
 	}
@@ -434,6 +436,8 @@ type SettingHelp struct {
 	Secret                   bool
 	// Database says that it names the database, which every command needs.
 	Database bool
+	// Key says that it is the installation key or its file.
+	Key bool
 }
 
 // Settings lists every setting for the CLI's help.
@@ -441,7 +445,7 @@ func Settings() []SettingHelp {
 	var out []SettingHelp
 	for _, s := range config.Settings() {
 		out = append(out, SettingHelp{Flag: s.Name, Env: s.Env, Default: s.Default, Help: s.Help, Secret: s.Secret,
-			Database: s.Env == config.DatabaseEnv})
+			Database: s.Env == config.DatabaseEnv, Key: s.Env == instkey.Env || s.Env == instkey.EnvFile})
 	}
 	return out
 }

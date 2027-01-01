@@ -72,15 +72,24 @@ var errWrongKey = errors.New("this instance has another installation key than th
 // replaced while this instance started is found then, because whoever replaces it looks
 // for instances that are alive, and either saw this one or had stored the new check
 // value before this one reads it. Until that is done, it tells nobody who else is there.
+//
+// It is compared again after a time in which nobody could see that this instance is alive,
+// as when it was cut off from the database: the key can have been replaced meanwhile.
 func (e *Engine) verifying() func(ctx context.Context, address string) ([]store.Instance, error) {
-	var verified, wrong atomic.Bool
+	var wrong atomic.Bool
+	var seen atomic.Pointer[time.Time] // before the last sign of life of a time with the right key
 	return func(ctx context.Context, address string) ([]store.Instance, error) {
 		if wrong.Load() {
 			return nil, errWrongKey
 		}
+		began := time.Now()
 		found, err := e.st.Beat(ctx, e.instance(), address, natsbus.Alive)
-		if err != nil || e.o.Verify == nil || verified.Load() {
+		if err != nil || e.o.Verify == nil {
 			return found, err
+		}
+		if last := seen.Load(); last != nil && !apart(*last, time.Now(), natsbus.Alive) {
+			seen.Store(&began)
+			return found, nil
 		}
 		ok, err := e.o.Verify(ctx)
 		if err != nil {
@@ -93,9 +102,15 @@ func (e *Engine) verifying() func(ctx context.Context, address string) ([]store.
 		if !ok {
 			return nil, errors.New("the installation key could not be compared with the database yet")
 		}
-		verified.Store(true)
+		seen.Store(&began)
 		return found, nil
 	}
+}
+
+// apart reports whether so much time lies between two moments, by either of the two clocks:
+// the one that can't be set stands still while the machine sleeps.
+func apart(from, to time.Time, d time.Duration) bool {
+	return to.Sub(from) >= d || to.Round(0).Sub(from.Round(0)) >= d
 }
 
 func cmpOr(a, b string) string {

@@ -15,6 +15,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/internal/command"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
+	"github.com/prettysmartdev/botcore/server/internal/data/instkey"
 	"github.com/prettysmartdev/botcore/server/internal/telemetry"
 )
 
@@ -190,7 +191,8 @@ func isHelp(arg string) bool { return arg == "-h" || arg == "-help" || arg == "-
 
 // misused reports a command line or a setting that is wrong.
 func misused(e Env, name string, err error) int {
-	fmt.Fprintf(e.Stderr, "botcore %s: %v\nSee \"botcore %s --help\".\n", name, err, name)
+	// Somebody can type the key where it doesn't belong.
+	fmt.Fprintf(e.Stderr, "botcore %s: %s\nSee \"botcore %s --help\".\n", name, instkey.Hide(err.Error()), name)
 	return 2
 }
 
@@ -269,13 +271,13 @@ func commandUsage(w io.Writer, c command.CLICommand) {
 		fmt.Fprintln(w, "\nEnvironment:")
 	}
 	for _, s := range command.Settings() {
-		if !c.Flags && !s.Database {
+		if !c.Flags && !s.Database && !(c.Key && s.Key) {
 			continue
 		}
 		flag := ""
 		if s.Secret {
 			flag = "(secret)"
-		} else {
+		} else if c.Flags {
 			flag = "--" + s.Flag
 		}
 		def := ""

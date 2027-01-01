@@ -172,7 +172,7 @@ func TestHelpOfACommand(t *testing.T) {
 				_, listed, _ = strings.Cut(out, "\nSettings (")
 			}
 			for _, s := range command.Settings() {
-				if want := c.Flags || s.Env == "BOTCORE_DATABASE_URL" && !c.NoDatabase; strings.Contains(listed, " "+s.Env+" ") != want {
+				if want := c.Flags || s.Env == "BOTCORE_DATABASE_URL" && !c.NoDatabase || s.Key && c.Key; strings.Contains(listed, " "+s.Env+" ") != want {
 					t.Errorf("%q shows %s: %v", args, s.Env, !want)
 				}
 				if s.Flag == "wait" && strings.HasPrefix(c.Name, "token") {

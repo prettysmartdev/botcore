@@ -39,3 +39,6 @@ CREATE TABLE installation (
     key_check bytea NOT NULL CHECK (octet_length(key_check) = 32)
 );
 UPDATE known_names SET id = NULL WHERE id IS NOT NULL;
+-- Whoever fills them in takes them in the order of their names, 1000 at a time. In
+-- known_names_id they have no order, so each time all that are left would be sorted.
+CREATE INDEX IF NOT EXISTS known_names_unnamed ON known_names (kind, name) WHERE id IS NULL;

@@ -443,3 +443,35 @@ func TestNewNamesWithoutADeadlock(t *testing.T) {
 		t.Errorf("there were %d deadlocks", after-before)
 	}
 }
+
+// With many names that have no identifier yet, each time that some get theirs reads only
+// those, in the order of an index, and doesn't sort all that are left.
+func TestMissingIDsPlan(t *testing.T) {
+	db := dbtest.Postgres(t)
+	if err := db.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	db.Exec(t, `INSERT INTO known_names (kind, name) SELECT 'tenant', 'customer-' || gen_random_uuid() FROM generate_series(1, 20000)`)
+	db.Exec(t, `ANALYZE known_names`)
+	rows, err := db.Pool().Query(t.Context(), `EXPLAIN SELECT name FROM known_names WHERE kind = 'tenant' AND id IS NULL AND name > 'customer-5' ORDER BY name LIMIT 1000 FOR UPDATE`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan := strings.Join(lines, "\n"); !strings.Contains(plan, "known_names_unnamed") || strings.Contains(plan, "Sort") {
+		t.Errorf("the plan is\n%s", plan)
+	}
+	last := "customer-zzz" // stored after the others, and found with the first look
+	db.Exec(t, `INSERT INTO known_names (kind, name) VALUES ('tenant', $1)`, last)
+	got, err := db.Store.KnownNames(t.Context(), dbtest.IDs, store.NameFilter{Kind: model.NameTenant, IDs: []string{dbtest.IDs.Tenant(last)}}, "", 10)
+	if err != nil || len(got) != 1 || got[0].Name != last {
+		t.Errorf("it is found as %v, %v", got, err)
+	}
+	var left int
+	if db.Row(t, []any{&left}, `SELECT count(*) FROM known_names WHERE id IS NULL`); left != 0 {
+		t.Errorf("%d names have no identifier", left)
+	}
+}

@@ -18,6 +18,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"unique"
 )
 
 // Size is the length of the key in bytes.
@@ -51,22 +52,31 @@ const HowToMake = "make one with \"botcore init\", or \"botcore key create\" in 
 var enc = base32.StdEncoding.WithPadding(base32.NoPadding)
 
 // Key is the key of an installation. The zero value is no key.
-type Key struct {
-	k  [Size]byte
-	ok bool
+//
+// The bytes are behind a handle. fmt doesn't call the methods below for a field that isn't
+// exported, and prints what is in it: then that is an address and not the key. Two equal
+// keys have the same handle, so == works.
+type Key struct{ k unique.Handle[[Size]byte] }
+
+func keyOf(k [Size]byte) Key { return Key{unique.Make(k)} }
+
+// bytes is the key itself. There must be one.
+func (k Key) bytes() []byte {
+	b := k.k.Value()
+	return b[:]
 }
 
 // New makes a key from the system's random numbers.
 func New() Key {
-	k := Key{ok: true}
-	if _, err := rand.Read(k.k[:]); err != nil {
+	var k [Size]byte
+	if _, err := rand.Read(k[:]); err != nil {
 		panic(fmt.Sprintf("instkey: no random bytes: %v", err)) // which crypto/rand doesn't let happen
 	}
-	return k
+	return keyOf(k)
 }
 
 // IsZero reports whether there is no key.
-func (k Key) IsZero() bool { return !k.ok }
+func (k Key) IsZero() bool { return k == Key{} }
 
 // String is a placeholder, so that a key that is printed or logged by mistake isn't there.
 func (k Key) String() string {
@@ -82,7 +92,7 @@ func (k Key) GoString() string { return k.String() }
 // Format prints the placeholder for every verb.
 func (k Key) Format(f fmt.State, _ rune) { _, _ = f.Write([]byte(k.String())) }
 
-// MarshalText refuses, so that no encoder writes a key.
+// MarshalText is the same placeholder, so that no encoder writes a key.
 func (k Key) MarshalText() ([]byte, error) { return []byte(k.String()), nil }
 
 // Reveal is the text of the key, for the one who made it to store. Nothing else calls it.
@@ -90,7 +100,7 @@ func (k Key) Reveal() string {
 	if k.IsZero() {
 		return ""
 	}
-	return Prefix + formVersion + "_" + enc.EncodeToString(k.k[:]) + "_" + enc.EncodeToString(checksum(k.k[:]))
+	return Prefix + formVersion + "_" + enc.EncodeToString(k.bytes()) + "_" + enc.EncodeToString(checksum(k.bytes()))
 }
 
 // Equal compares two keys in constant time.
@@ -98,7 +108,7 @@ func (k Key) Equal(o Key) bool {
 	if k.IsZero() || o.IsZero() {
 		return k.IsZero() && o.IsZero()
 	}
-	return subtle.ConstantTimeCompare(k.k[:], o.k[:]) == 1
+	return subtle.ConstantTimeCompare(k.bytes(), o.bytes()) == 1
 }
 
 func checksum(key []byte) []byte {
@@ -155,7 +165,7 @@ func Parse(text string) (Key, error) {
 	if err != nil || !bytes.Equal(sum, checksum(key)) {
 		return Key{}, ErrCharacter
 	}
-	return Key{k: [Size]byte(key), ok: true}, nil
+	return keyOf([Size]byte(key)), nil
 }
 
 // keyLike finds a key of any version in a text, also one that is not whole.
@@ -164,6 +174,13 @@ var keyLike = regexp.MustCompile(Prefix + `[0-9]+_`)
 // IsText reports whether a text has a key in it, right or wrong, and so must not be
 // repeated in a message: somebody can set the key where the name of its file belongs.
 func IsText(text string) bool { return keyLike.MatchString(text) }
+
+// keyWhole finds a key of any version in a text with all that belongs to it.
+var keyWhole = regexp.MustCompile(Prefix + `[0-9]+_[A-Za-z0-9_]*`)
+
+// Hide puts a placeholder in the place of every key in a text, right or wrong. It is for
+// messages that repeat what somebody has typed.
+func Hide(text string) string { return keyWhole.ReplaceAllString(text, "[installation key]") }
 
 // FromSettings reads the key that the settings name: the text itself, or a file that
 // holds it. Both at once is an error, and so is neither.
@@ -219,7 +236,7 @@ func (k Key) derive(purpose string, n int) []byte {
 	if k.IsZero() {
 		panic("instkey: a key is derived from no installation key")
 	}
-	out, err := hkdf.Key(sha256.New, k.k[:], nil, purpose, n)
+	out, err := hkdf.Key(sha256.New, k.bytes(), nil, purpose, n)
 	if err != nil {
 		panic(fmt.Sprintf("instkey: %v", err)) // only for a length that HKDF can't make
 	}

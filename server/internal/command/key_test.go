@@ -1,6 +1,7 @@
 package command
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
@@ -231,4 +233,60 @@ func TestReplaceKey(t *testing.T) {
 		db.Row(t, []any{&rows}, `SELECT count(*) FROM instances`)
 		return rows == 0
 	})
+}
+
+// An instance that could not say for a while that it is alive, as when it is cut off from
+// the database, finds out that the key was replaced meanwhile, and stops.
+func TestReplaceKeyBesideOneThatWasCutOff(t *testing.T) {
+	t.Parallel()
+	db := dbtest.Postgres(t)
+	if err := db.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	cfg := (&accessRig{}).cfg(t)
+	cfg.DatabaseURL, cfg.BusListen, cfg.InstallationKey = db.URL, "127.0.0.1:0", instkey.New()
+	app, err := OpenApp(t.Context(), cfg, AppOptions{Logger: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { closeApp(t, app) })
+	r := &accessRig{T: t, app: app}
+	r.run()
+	alive := func() (n int) {
+		db.Row(t, []any{&n}, `SELECT count(*) FROM instances WHERE seen_at > clock_timestamp() - interval '10 seconds'`)
+		return n
+	}
+	await.Until(t, "the instance to be alive", func() bool { return alive() == 1 })
+	time.Sleep(time.Second) // it has compared its key by now
+
+	// Its row is locked, so it can't say that it is alive.
+	tx, err := db.Pool().Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(t.Context(), `SELECT FROM instances FOR UPDATE`); err != nil {
+		t.Fatal(err)
+	}
+	next := cfg
+	next.InstallationKey = instkey.New()
+	await.Until(t, "nobody to see that it is alive, and the key to be replaced", func() bool {
+		_, err := ReplaceKey(t.Context(), next)
+		if e := (*Error)(nil); err != nil && !errors.As(err, &e) {
+			t.Fatal(err)
+		}
+		return err == nil
+	})
+	if err := tx.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case err := <-app.WrongKey():
+		if !errors.Is(err, ErrWrongKey) {
+			t.Errorf("it noticed %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Errorf("10 s later it still works with the old key, and %d instances are alive", alive())
+	}
 }

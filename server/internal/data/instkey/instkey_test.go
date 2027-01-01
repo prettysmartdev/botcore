@@ -17,11 +17,11 @@ import (
 
 // fixed is the key 00 01 02 … 1f, for the vectors.
 func fixed() Key {
-	k := Key{ok: true}
-	for i := range k.k {
-		k.k[i] = byte(i)
+	var k [Size]byte
+	for i := range k {
+		k[i] = byte(i)
 	}
-	return k
+	return keyOf(k)
 }
 
 const fixedText = "bck_1_AAAQEAYEAUDAOCAJBIFQYDIOB4IBCEQTCQKRMFYYDENBWHA5DYPQ_U2ZDTTSR"
@@ -136,6 +136,31 @@ func TestNeverPrinted(t *testing.T) {
 	}
 }
 
+// Nor is it there when somebody prints a struct with a key in a field that isn't exported,
+// where fmt calls no method.
+func TestNeverPrintedFromInside(t *testing.T) {
+	type config struct{ key Key }
+	c := config{fixed()}
+	for _, out := range []string{fmt.Sprintf("%v %+v %#v", c, c, c), fmt.Sprintf("%+v", &c)} {
+		if strings.Contains(out, "0 1 2 3") || strings.Contains(out, "0x0, 0x1, 0x2") {
+			t.Errorf("a printed key shows: %s", out)
+		}
+	}
+}
+
+func TestHide(t *testing.T) {
+	key := fixed().Reveal()
+	for text, want := range map[string]string{
+		`unexpected argument "` + key + `"`: `unexpected argument "[installation key]"`,
+		key[:30] + " " + key + "x":          "[installation key] [installation key]",
+		"bck_ and nothing else":             "bck_ and nothing else",
+	} {
+		if got := Hide(text); got != want {
+			t.Errorf("Hide made %q; want %q", got, want)
+		}
+	}
+}
+
 // The first bytes of every derived key, for the fixed key. Whoever changes how a key is
 // made changes every identifier, every page token and what instances of two versions
 // say to each other, so this must fail then.
@@ -162,7 +187,7 @@ func TestVectors(t *testing.T) {
 		}
 	}
 	// No two are the same, and none is the key.
-	all := [][]byte{k.k[:], k.Check(), k.Pages(), k.IDs(), bus.Seal, bus.Labels, bus.Join, k.derive(forAuthority, 32)}
+	all := [][]byte{k.bytes(), k.Check(), k.Pages(), k.IDs(), bus.Seal, bus.Labels, bus.Join, k.derive(forAuthority, 32)}
 	for i := range all {
 		for j := range all[:i] {
 			if bytes.Equal(all[i], all[j]) {

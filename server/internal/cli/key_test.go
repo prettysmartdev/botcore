@@ -253,3 +253,14 @@ func fileMode(t *testing.T, path string) fs.FileMode {
 	}
 	return info.Mode()
 }
+
+// A key that somebody types as an argument is refused, and isn't in the message.
+func TestKeyAsAnArgument(t *testing.T) {
+	key := instkey.New().Reveal()
+	for _, args := range [][]string{{"serve", key}, {"key", "replace", key}, {"key", "create", key}, {"init", key}, {"migrate", key}, {"doctor", key}} {
+		exit, out, errs := run(t, args...)
+		if exit != 2 || !strings.Contains(errs, "[installation key]") || strings.Contains(out+errs, key[6:20]) {
+			t.Errorf("%q: exit %d, and the message shows the key or says nothing of it", args[:len(args)-1], exit)
+		}
+	}
+}

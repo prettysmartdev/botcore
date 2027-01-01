@@ -75,13 +75,21 @@ func (a *asker) yes(question string) (bool, error) {
 }
 
 // kubectl is the person's own kubectl. botcore has no Kubernetes library for this.
-type kubectl struct{ path string }
+type kubectl struct {
+	path string
+	// context is the one that every call names, once it is known. The current one can
+	// change in another terminal while the person reads the question.
+	context string
+}
 
 // run calls kubectl. What it is given on its standard input is in no argument, so no
 // other program of the machine sees it.
 func (k kubectl) run(ctx context.Context, stdin []byte, args ...string) (stdout string, stderr string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
+	if k.context != "" {
+		args = append(args, "--context", k.context)
+	}
 	cmd := exec.CommandContext(ctx, k.path, args...)
 	var out, errs bytes.Buffer
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = bytes.NewReader(stdin), &out, &errs
@@ -188,12 +196,13 @@ func initSecret(ctx context.Context, e Env, ask *asker, key instkey.Key) (*keyPl
 			return nil, nil
 		}
 	}
-	k := kubectl{path}
+	k := kubectl{path: path}
 	kctx, _, err := k.run(ctx, nil, "config", "current-context")
 	if err != nil || kctx == "" {
 		fmt.Fprintln(out, "kubectl has no current context, so no Kubernetes Secret is made.")
 		return nil, nil
 	}
+	k.context = kctx
 	cluster, _, _ := k.run(ctx, nil, "config", "view", "--minify", "--output", "jsonpath={.clusters[0].name}")
 	namespace, _, _ := k.run(ctx, nil, "config", "view", "--minify", "--output", "jsonpath={..namespace}")
 	namespace = cmpString(namespace, "default")

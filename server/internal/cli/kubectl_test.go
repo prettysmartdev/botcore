@@ -31,13 +31,15 @@ for a in "$@"; do printf '%s\n' "$a"; done > "calls/$n"
 case "$1 $2" in
 "config current-context") cat context 2>/dev/null || { echo "error: current-context is not set" >&2; exit 1; } ;;
 "config view") case "$5$4" in *clusters*) echo the-cluster ;; *namespace*) cat namespace 2>/dev/null ;; esac ;;
-"auth can-i") if [ -e "may/$6" ]; then echo yes; else echo no; exit 1; fi ;;
+"auth can-i") if [ -e switched ]; then cp switched context; fi; if [ -e "may/$6" ]; then echo yes; else echo no; exit 1; fi ;;
 "create --namespace")
 	cat > "stdin/$n"
 	name=$(sed -n 's/.*"name":"\([^"]*\)".*/\1/p' "stdin/$n")
 	if [ -e broken ]; then echo "error: the server is on fire" >&2; exit 1; fi
 	if [ -e "secrets/$3.$name" ]; then echo "Error from server (AlreadyExists): error when creating \"STDIN\": secrets \"$name\" already exists" >&2; exit 1; fi
 	cp "stdin/$n" "secrets/$3.$name"
+	in=$(cat context); while [ $# -gt 0 ]; do if [ "$1" = --context ]; then in=$2; fi; shift; done
+	echo "$in" > "made-in"
 	echo "secret/$name created" ;;
 *) echo "unexpected: $*" >&2; exit 9 ;;
 esac
@@ -198,6 +200,22 @@ func TestInitChangesThePlace(t *testing.T) {
 	says(t, "without access to the other namespace", out, "may not create Secrets in the namespace prod")
 	k.inSecret("bots", "mine", key)
 	empty(t)
+}
+
+// The Secret goes to the cluster that the person has seen, also if somebody changes the
+// current context of kubectl meanwhile.
+func TestInitKeepsToTheContextThatItShowed(t *testing.T) {
+	k := newStandin(t, "bots")
+	k.write("switched", "production\n") // in another terminal, right after botcore has asked
+	exit, out, errs, key := k.answers("y", "y")
+	if exit != 0 || !strings.Contains(out, "context:   the-context\n") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", exit, out, errs)
+	}
+	k.inSecret("bots", "botcore-installation-key", key)
+	in, err := os.ReadFile(filepath.Join(k.dir, "made-in"))
+	if err != nil || string(in) != "the-context\n" {
+		t.Errorf("the Secret was made in the context %q, %v", in, err)
+	}
 }
 
 // An existing Secret stays as it is, however often somebody says yes.

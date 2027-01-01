@@ -22,8 +22,9 @@ func Known(ctx context.Context, ids *model.NameIDs, r Reader, inTx InTx, f store
 
 var (
 	missingIDs = SQL(`SELECT name FROM known_names WHERE kind = $1 AND id IS NULL ORDER BY name LIMIT $2`)
-	// Two that do this at once lock the names in the same order.
-	lockMissingIDs = SQL(`SELECT name FROM known_names WHERE kind = $1 AND id IS NULL ORDER BY name LIMIT $2 {lock known_names}`)
+	// Two that do this at once lock the names in the same order. Each time begins after the
+	// last name of the one before, and so reads none of what that has left in the index.
+	lockMissingIDs = SQL(`SELECT name FROM known_names WHERE kind = $1 AND id IS NULL AND name > $3 ORDER BY name LIMIT $2 {lock known_names}`)
 	storeID        = SQL(`UPDATE known_names SET id = $3 WHERE kind = $1 AND name = $2`)
 )
 
@@ -41,22 +42,27 @@ const missingAtOnce = 1000
 // skips them. A transaction that creates a thread meanwhile only adds names, and waits
 // for nothing here.
 func storeIDs(ctx context.Context, ids *model.NameIDs, r Reader, inTx InTx, kind model.NameKind) error {
+	last := ""
 	for {
 		missing := false
 		if err := each(ctx, r, []any{new(string)}, func() { missing = true }, missingIDs, string(kind), 1); err != nil || !missing {
 			return r.Dialect().Err(ctx, err)
 		}
+		next := ""
 		if err := inTx(ctx, func(t Tx) error {
-			var name string
+			name := ""
 			var stmts []Stmt
 			if err := each(ctx, t, []any{&name}, func() {
 				stmts = append(stmts, Stmt{Query: t.Dialect().Text(storeID), Args: []any{string(kind), Key(name), ids.Of(kind, name)}})
-			}, lockMissingIDs, string(kind), missingAtOnce); err != nil || len(stmts) == 0 {
+			}, lockMissingIDs, string(kind), missingAtOnce, Key(last)); err != nil || len(stmts) == 0 {
+				next = "" // what is left was stored meanwhile, before this place
 				return err
 			}
+			next = name
 			return t.All(ctx, stmts...)
 		}); err != nil {
 			return err
 		}
+		last = next
 	}
 }
