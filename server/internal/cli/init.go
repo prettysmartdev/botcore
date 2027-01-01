@@ -44,10 +44,15 @@ func initialize(ctx context.Context, e Env, args []string) int {
 type asker struct {
 	in  *bufio.Reader
 	out io.Writer
+	// stop ends when the person wants no more questions, as with Ctrl-C.
+	stop <-chan struct{}
 }
 
-// errNoAnswer is for an input that ended.
-var errNoAnswer = errors.New("the input ended before an answer came")
+var (
+	// errNoAnswer is for an input that ended.
+	errNoAnswer = errors.New("the input ended before an answer came")
+	errStopped  = errors.New("it was stopped before an answer came")
+)
 
 // line asks a question and returns the answer, or the default for an empty one.
 func (a *asker) line(question, byDefault string) (string, error) {
@@ -56,7 +61,19 @@ func (a *asker) line(question, byDefault string) (string, error) {
 	} else {
 		fmt.Fprintf(a.out, "%s: ", question)
 	}
-	text, err := a.in.ReadString('\n')
+	var text string
+	var err error
+	read := make(chan struct{})
+	go func() { // a read from a terminal goes on when the command is stopped
+		defer close(read)
+		text, err = a.in.ReadString('\n')
+	}()
+	select {
+	case <-a.stop:
+		fmt.Fprintln(a.out)
+		return "", errStopped
+	case <-read:
+	}
 	if err != nil && text == "" {
 		fmt.Fprintln(a.out)
 		return "", errNoAnswer
@@ -113,7 +130,7 @@ func initInstallation(ctx context.Context, e Env) int {
 		return 1
 	}
 	out := e.Stdout
-	ask := &asker{in: bufio.NewReader(e.Stdin), out: out}
+	ask := &asker{in: bufio.NewReader(e.Stdin), out: out, stop: ctx.Done()}
 	key := instkey.New()
 
 	fmt.Fprintln(out, "This sets up a botcore installation. It makes the installation key, which every instance of the installation needs, and helps to store it.")

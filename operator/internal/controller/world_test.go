@@ -94,10 +94,11 @@ type world struct {
 	loadErr   error
 	// installation is the key that the instances have, and that the Secret has at first.
 	installation installation.Key
-	silent       []string // installations whose instances never answer
-	unready      bool     // new pods don't get ready
-	byHand       bool     // somebody has a token revoked that pods still use
-	restored     bool     // the database has forgotten tokens, which is not the operator's fault
+	silent       []string                // installations whose instances never answer
+	unready      bool                    // new pods don't get ready
+	trouble      *corev1.ContainerStatus // what such a pod says about its container
+	byHand       bool                    // somebody has a token revoked that pods still use
+	restored     bool                    // the database has forgotten tokens, which is not the operator's fault
 	events       *recorder
 	logs         logs
 	logger       logr.Logger
@@ -644,6 +645,9 @@ func (w *world) instance(d *appsv1.Deployment, hash string) {
 		ContainerStatuses: []corev1.ContainerStatus{{Name: p.Spec.Containers[0].Name, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.Now()}}}}}
 	if !w.unready && fits {
 		p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue, LastTransitionTime: metav1.Now()}}
+	}
+	if w.trouble != nil && w.unready {
+		p.Status.ContainerStatuses[0].State, p.Status.ContainerStatuses[0].LastTerminationState = w.trouble.State, w.trouble.LastTerminationState
 	}
 	w.must(w.c.Client.Status().Update(w.ctx(), p))
 }

@@ -26,6 +26,8 @@ const (
 	defaultPauseTimeout = 30 * time.Second
 	minReconnect        = 100 * time.Millisecond
 	maxReconnect        = 5 * time.Second
+	// quietStop is how long a stop may take before the runner says what it waits for.
+	quietStop = 2 * time.Second
 )
 
 // errOutOfTime ends what a runner still does for a thread after PauseTimeout.
@@ -247,7 +249,15 @@ func (r *runner) run(ctx context.Context) error {
 		r.stopBy = time.Now().Add(r.pauseTimeout)
 		r.mu.Unlock()
 		limit := time.AfterFunc(r.pauseTimeout, func() { endGrace(errOutOfTime) })
+		// Without botcore that can take all of the time, and looks as if it hung.
+		patience := time.AfterFunc(quietStop, func() {
+			r.mu.Lock()
+			n := len(r.held)
+			r.mu.Unlock()
+			r.log.Info("still stopping: waiting until the turns have stopped and botcore has the threads back", "threads", n, "at_most", r.pauseTimeout)
+		})
 		<-done
+		patience.Stop()
 		limit.Stop()
 		late.Stop()
 		stopTurns(nil)
@@ -256,10 +266,17 @@ func (r *runner) run(ctx context.Context) error {
 		beating.Wait()
 	}()
 
+	names := make([]string, len(r.hello.Runtimes))
+	for i, info := range r.hello.Runtimes {
+		names[i] = info.Name
+	}
 	for try := 0; ; try++ {
 		opened := false
 		err := r.conn.Work(ctx, r.hello, wire.Notices{
-			Opened:  func() { try, opened = 0, true },
+			Opened: func() {
+				try, opened = 0, true
+				r.log.Info("connected to botcore", "runtimes", names)
+			},
 			Offer:   func(o wire.Offer) { r.offered(ctx, o) },
 			Cancel:  r.cancelled,
 			Wake:    r.woken,

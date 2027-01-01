@@ -4,7 +4,8 @@ This chart installs botcore, and by default its operator, which looks after botc
 its tokens and its runners. You bring Postgres. [The guide](../../../docs/kubernetes.md)
 goes through an installation step by step, with upgrades, gateways and the pooler.
 
-It needs Kubernetes 1.30 or newer, and Helm 3 or 4.
+It needs Kubernetes 1.30 or newer, and Helm 3 or 4. **Nothing is released yet:** until then, install it
+[from a clone](../../../docs/kubernetes.md#before-the-first-release).
 
 ```sh
 kubectl create namespace botcore

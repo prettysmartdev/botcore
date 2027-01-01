@@ -134,7 +134,7 @@ func TestJobsWithoutDatabase(t *testing.T) {
 		if got["result"] != "unreachable" || strings.Contains(got["message"].(string), "hunter22") {
 			t.Errorf("%q: %v", args, got)
 		}
-		if got := job(t, "", 1, args...); got["result"] != "failed" {
+		if got := job(t, "", 2, args...); got["result"] != "failed" {
 			t.Errorf("%q without a URL: %v", args, got)
 		}
 	}
@@ -243,7 +243,7 @@ func TestWait(t *testing.T) {
 		want int
 		url  string
 		args []string
-	}{{1, wrong.String(), []string{"migrate"}}, {4, db.URL, []string{"migrate"}}, {4, db.URL, []string{"migrate", "--check"}}, {1, "", []string{"migrate"}},
+	}{{1, wrong.String(), []string{"migrate"}}, {4, db.URL, []string{"migrate"}}, {4, db.URL, []string{"migrate", "--check"}}, {2, "", []string{"migrate"}},
 		{2, db.URL, []string{"migrate", "--wait", "-1s"}}, {2, db.URL, []string{"migrate", "--wait", "soon"}}, {2, db.URL, append(add, "--wait", "-1s")}} {
 		began := time.Now()
 		args := tc.args

@@ -23,7 +23,8 @@ import (
 // their place.
 type Feeds interface {
 	// Tail reads the events of all threads after a position, at most limit of
-	// them. With 0, it only finds the end.
+	// them. With 0, it only finds the end. A page ends before that, and has More, when
+	// it has PageBytes of data, and so do those of Feed.
 	Tail(ctx context.Context, after model.Position, limit int) (Page, error)
 	// Feed reads the events of the threads that a selector covers. It looks at
 	// about limit events and returns those that match, so a page can be empty
@@ -52,6 +53,10 @@ type Feeds interface {
 	// because somebody else has raised it, and says whether it did.
 	NoteHistory(ctx context.Context, c *HistoryChanged) (raised bool, err error)
 }
+
+// PageBytes is about how much data of events a page of a feed has at most, because a
+// reader keeps a whole page in memory. One event more than that is possible.
+const PageBytes = 16 << 20
 
 // History tells one history of a database from another. Where two differ, commits
 // can have been lost or taken back in between. On Postgres it has all but File,

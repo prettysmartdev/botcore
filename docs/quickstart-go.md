@@ -30,7 +30,7 @@ Use three terminals, all in the directory `my-agent`. The first one runs botcore
 botcore dev
 ```
 
-It keeps its data in `.botcore/` in your project, and needs no database and no set-up. It says where it listens and with which token, and writes both to `.botcore/dev.env`, where the starter finds them. Then it shows the threads in the terminal, with the log below them: `enter` opens one, `?` shows the keys, and `q` stops botcore.
+It keeps its data in `.botcore/` in your project, and needs no database and no set-up. It writes its address and its token to `.botcore/dev.env`, where the starter finds them. Then it shows the threads in the terminal, with the log below them: `enter` opens one, `?` shows the keys, and `q` stops botcore.
 
 The second one runs the agent:
 
@@ -65,13 +65,49 @@ The package `botcoretest` gives a test a real botcore, in the test's own process
 go get github.com/prettysmartdev/botcore/server
 ```
 
+For the starter, this is `starter/agent_test.go`, and `go test ./starter` runs it:
+
 ```go
+package main
+
+import (
+	"testing"
+
+	"github.com/prettysmartdev/botcore/sdk/client"
+	"github.com/prettysmartdev/botcore/sdk/runtime"
+	"github.com/prettysmartdev/botcore/server"
+	"github.com/prettysmartdev/botcore/server/botcoretest"
+)
+
 func TestAgent(t *testing.T) {
 	bc := botcoretest.Start(t, server.Options{})
-	go runtime.Run(t.Context(), runtime.Config{Handler: bc.Handler(), Runtimes: []runtime.Runtime{myRuntime}})
+	agent := runtime.Custom("echo", runtime.Capabilities{Replay: true}, echo)
+	go runtime.Run(t.Context(), runtime.Config{Handler: bc.Handler(), Runtimes: []runtime.Runtime{agent}})
 
 	c := client.New(client.Config{Handler: bc.Handler()})
-	// Create a thread, submit a turn and read its events, as the starter's client does.
+	thread, err := c.Create(t.Context(), client.NewThread{Scope: []string{"demo"}, Runtime: "echo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Submit(t.Context(), thread, client.Input{Text: "hi"}); err != nil {
+		t.Fatal(err)
+	}
+	var texts client.Texts
+	said := ""
+	for update, err := range c.Subscribe(client.Thread(thread), client.Beginning()).Updates(t.Context()) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if step, ok := texts.Add(update); ok {
+			said = step.Text
+		}
+		if update.Event != nil && update.Event.Type == "turn.ended" {
+			break
+		}
+	}
+	if said != "You said: hi " {
+		t.Errorf("it said %q", said)
+	}
 }
 ```
 
@@ -97,3 +133,5 @@ go mod edit -replace github.com/prettysmartdev/botcore/proto=/path/to/botcore/pr
             -replace github.com/prettysmartdev/botcore/sdk=/path/to/botcore/sdk \
             -replace github.com/prettysmartdev/botcore/server=/path/to/botcore/server
 ```
+
+Without these lines, `go mod tidy` takes the SDK of `main` on GitHub, which can be older or newer than the `botcore` of your clone.

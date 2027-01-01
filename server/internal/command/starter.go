@@ -182,7 +182,7 @@ func moduleName(dir string) string {
 		}
 		return '-'
 	}, dir), "-")
-	if name == "" {
+	if name == "" || name == "go" || name == "toolchain" { // Go keeps these for itself
 		return "app"
 	}
 	return name
@@ -190,8 +190,6 @@ func moduleName(dir string) string {
 
 // nodePackage adds the scripts to package.json, or makes one.
 func (s *Starter) nodePackage(dir string, w *writing) error {
-	s.Next = []string{"npm install @botcore/sdk", "npm install --save-dev @botcore/cli",
-		"npm run botcore", "npm run starter:runner", `npm run starter:client -- "Hello"`}
 	file := filepath.Join(dir, "package.json")
 	old, err := os.ReadFile(file)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -200,6 +198,14 @@ func (s *Starter) nodePackage(dir string, w *writing) error {
 	if err != nil {
 		return err
 	}
+	var has struct{ Dependencies, DevDependencies map[string]json.RawMessage }
+	_ = json.Unmarshal(old, &has) // addScripts says what is wrong with it
+	for _, p := range []struct{ name, install string }{{"@botcore/sdk", "npm install "}, {"@botcore/cli", "npm install --save-dev "}} {
+		if has.Dependencies[p.name] == nil && has.DevDependencies[p.name] == nil {
+			s.Next = append(s.Next, p.install+p.name)
+		}
+	}
+	s.Next = append(s.Next, "npm run botcore", "npm run starter:runner", `npm run starter:client -- "Hello"`)
 	next, taken, err := addScripts(old)
 	if i, lerr := os.Lstat(file); lerr == nil && !i.Mode().IsRegular() {
 		err = errors.New("it is a link")

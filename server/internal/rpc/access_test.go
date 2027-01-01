@@ -140,6 +140,18 @@ func TestRunnerTokenOverTheWire(t *testing.T) {
 	rt := botcorev1connect.NewRuntimeServiceClient(dial(http.DefaultClient, s, with(auth)))
 	req := &botcorev1.WorkRequest{RunnerId: "r1", MaxTurns: 5, Runtimes: []*botcorev1.RuntimeInfo{{Name: "r",
 		Capabilities: &botcorev1.Capabilities{Replay: true, Park: true}}}}
+	// A runner that is refused isn't told first that it is connected.
+	refused, err := rt.Work(t.Context(), &botcorev1.WorkRequest{RunnerId: "r0", MaxTurns: 1, Runtimes: []*botcorev1.RuntimeInfo{{Name: "another"}}})
+	if err == nil {
+		var m *botcorev1.WorkResponse
+		if m, err = refused.Receive(); err == nil {
+			t.Errorf("a runtime that the token doesn't name: the stream begins with %v", m)
+		}
+		refused.Close()
+	}
+	if err != nil && errorCode(t, err) != botcorev1.ErrorCode_ERROR_CODE_DENIED {
+		t.Errorf("a runtime that the token doesn't name: %v", err)
+	}
 	stream, err := rt.Work(t.Context(), req)
 	if err != nil {
 		t.Fatal(err)

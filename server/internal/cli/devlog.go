@@ -69,12 +69,14 @@ func (h *devLog) Handle(_ context.Context, r slog.Record) error {
 	case model.LogTurnParked:
 		line = turnLine("waits", take) + "  for an answer or for its children"
 	case model.LogTurnEnded:
-		line = turnLine(take("status"), take)
+		status := take("status")
+		line = turnLine(status, take)
 		if d := take("duration"); d != "" {
 			line += "  after " + d
 		}
-		if n := take("error_bytes"); n != "" {
-			line += "  with an error of " + n + " bytes"
+		// botcore logs no error of a turn, because it can have anything in it.
+		if status == "failed" {
+			line += "  see the thread or its runner's log for the error"
 		}
 	default:
 		if r.Level >= slog.LevelError {

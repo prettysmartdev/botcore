@@ -75,11 +75,16 @@ func alive(t *testing.T, db *dbtest.DB, want int) {
 // post makes a call as any program can, and returns the status and the answer.
 func post(t *testing.T, at, name, body string) (int, string) {
 	t.Helper()
+	return postAs(t, at, keyTestToken, name, body)
+}
+
+func postAs(t *testing.T, at, token, name, body string) (int, string) {
+	t.Helper()
 	req, err := http.NewRequestWithContext(t.Context(), "POST", at+"/botcore.v1.ClientService/"+name, strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Header = http.Header{"Content-Type": {"application/json"}, "Authorization": {"Bearer " + keyTestToken}, "Botcore-Protocol-Version": {command.ProtocolVersion}}
+	req.Header = http.Header{"Content-Type": {"application/json"}, "Authorization": {"Bearer " + token}, "Botcore-Protocol-Version": {command.ProtocolVersion}}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -741,6 +746,18 @@ func TestKeyStaysOutOfTheOutput(t *testing.T) {
 	}
 	own := secrets(t, "the key of botcore dev", key)
 	page := get(t, info.URL+"/metrics")
+	// A turn that is cancelled is logged at the debug level, without a runner.
+	var made struct{ ThreadID string }
+	status, answer := postAs(t, info.URL, info.Token, "CreateThread", `{"scope": ["acme"], "runtime": "echo"}`)
+	if err := json.Unmarshal([]byte(answer), &made); status != http.StatusOK || err != nil {
+		t.Fatal(status, answer, err)
+	}
+	for _, call := range [][2]string{{"Submit", `, "input": [{"role": "user", "text": "hi"}]`}, {"Cancel", ""}} {
+		if status, answer := postAs(t, info.URL, info.Token, call[0], fmt.Sprintf(`{"threadId": %q%s}`, made.ThreadID, call[1])); status != http.StatusOK {
+			t.Fatal(call[0], status, answer)
+		}
+	}
+	p.until(t, "the log to have the turn", func() bool { return strings.Contains(p.log.String(), `"level":"DEBUG"`) })
 	p.end(t)
 	variables, err := os.ReadFile(info.EnvFile)
 	if err != nil {

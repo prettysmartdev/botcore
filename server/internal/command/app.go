@@ -40,6 +40,8 @@ var (
 	ErrUnreachable = model.ErrUnreachable
 	// ErrConfig: a setting or an option is wrong.
 	ErrConfig = model.ErrConfig
+	// ErrRefused: the server of the database refused the connection. It is an ErrConfig too.
+	ErrRefused = model.ErrRefused
 )
 
 // Invalid makes err an ErrConfig. Its text stays the same.

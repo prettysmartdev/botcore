@@ -120,6 +120,20 @@ func TestFromSettings(t *testing.T) {
 	}
 }
 
+// A key that somebody else has made, as for a container, names the user who can't read it.
+func TestFileOfAnotherUser(t *testing.T) {
+	if os.Geteuid() <= 0 {
+		t.Skip("root can read every file, and Windows has no such users")
+	}
+	p := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(p, []byte(fixedText), 0o200); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := FromSettings("", p); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("the user %d here", os.Geteuid())) {
+		t.Errorf("got %v", err)
+	}
+}
+
 // However a key is printed, it isn't there.
 func TestNeverPrinted(t *testing.T) {
 	k := fixed()

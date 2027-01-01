@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -102,6 +103,15 @@ const DatabaseEnv = "BOTCORE_DATABASE_URL"
 // MinToken is how long the admin token in the environment must be at least.
 const MinToken = 16
 
+// storedToken is how a token of "botcore token" begins.
+const storedToken = "bct_"
+
+// ForClients reports whether a token in BOTCORE_TOKEN is there for a runner or a client,
+// which read the same variable, and not as an admin token for an instance.
+func ForClients(token string) bool {
+	return token == DevToken || strings.HasPrefix(token, storedToken)
+}
+
 // Setting is one setting. A secret is read from the environment only, so
 // it doesn't show up in a process list.
 type Setting struct {
@@ -155,6 +165,9 @@ func Settings() []Setting {
 			set: func(c *Config, v string) error {
 				if v == DevToken {
 					return errors.New("this is the token of \"botcore dev\", which everybody knows; use a long random one, such as \"openssl rand -hex 24\" prints, or none")
+				}
+				if ForClients(v) {
+					return errors.New("this is a token that \"botcore token\" made, for a runner or a client; here it would be an admin token that nobody can revoke, whatever it allows now. Leave it out: the database has it already")
 				}
 				if len(v) < MinToken {
 					return fmt.Errorf("the token is shorter than %d bytes, so it could be guessed; use a long random one, such as \"openssl rand -hex 24\" prints, or none", MinToken)
@@ -333,6 +346,18 @@ type invalid struct{ error }
 
 func (e invalid) Unwrap() []error { return []error{e.error, model.ErrConfig} }
 
+// oneDash is a flag in an error of the package flag, after the words before it.
+var oneDash = regexp.MustCompile(`^(flag provided but not defined: |flag needs an argument: |invalid (?:boolean )?value ".*" for (?:flag )?)-`)
+
+// FlagError is an error of the package flag with the name of the flag as botcore has it:
+// that package writes it with one dash, and botcore with two.
+func FlagError(err error) error {
+	if text := oneDash.ReplaceAllString(err.Error(), "$1--"); text != err.Error() {
+		return errors.New(text)
+	}
+	return err
+}
+
 // Resolve reads the settings from flags, then the environment, then the
 // defaults. A flag wins over the environment. It returns the arguments
 // that are not flags. Any error but flag.ErrHelp is a model.ErrConfig.
@@ -370,7 +395,7 @@ func resolve(args []string, getenv func(string) string) (Config, []string, error
 		}
 	}
 	if err := fs.Parse(args); err != nil {
-		return c, nil, err
+		return c, nil, FlagError(err)
 	}
 	given := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })

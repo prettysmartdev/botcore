@@ -42,6 +42,10 @@ var (
 	ErrUnreachable = errors.New("can't reach the database")
 	// ErrConfig: a setting or an option is wrong.
 	ErrConfig = errors.New("bad configuration")
+	// ErrRefused: the server of the database answered, and the connection can't be used,
+	// for example because it knows no such user or database. It is an ErrConfig too, but
+	// somebody can change the server and not the setting.
+	ErrRefused = errors.New("refused by the database")
 )
 
 // FixError adds what the caller can do about an error.

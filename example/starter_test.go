@@ -176,6 +176,22 @@ func TestStarter(t *testing.T) {
 			t.Errorf("the log has no %q", want)
 		}
 	}
+
+	// The other way round: botcore is gone first. The runner can't give its thread back then, and
+	// tries for a while, but a second Ctrl-C ends it.
+	runner = run("runner")
+	if asked = run("client", "bye"); !asked.Wait(time.Minute) {
+		t.Fatal("the client got no reply at the end")
+	}
+	d.Kill()
+	runner.Signal(syscall.SIGINT)
+	if !runner.Wait(time.Second) {
+		runner.Signal(syscall.SIGINT)
+		// It gives up by itself once the lease has run out, and then ends well.
+		if !runner.Wait(5*time.Second) || runner.Code() == 0 {
+			t.Error("the runner goes on after a second Ctrl-C")
+		}
+	}
 }
 
 // Killing both sides loses nothing: the turn goes on once the lease has run out.

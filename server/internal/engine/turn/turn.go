@@ -784,6 +784,10 @@ func (t *Turns) Commit(ctx context.Context, l model.Lease, turnID, key string, v
 	err := t.st.Fenced(ctx, l, func(f store.Fenced) error {
 		f = n.in(f)
 		last = f.Thread().LastSeq
+		cur, err := f.Turn(ctx, turnID) // first, because Step needs to know whose it is
+		if err != nil {
+			return err
+		}
 		st, err := f.Step(ctx, turnID, key)
 		if err != nil {
 			return err
@@ -796,10 +800,6 @@ func (t *Turns) Commit(ctx context.Context, l model.Lease, turnID, key string, v
 		}
 		// The lease outlives a turn, so the fence alone would let a late
 		// commit for an ended turn through.
-		cur, err := f.Turn(ctx, turnID)
-		if err != nil {
-			return err
-		}
 		if !accepted(&cur, l) {
 			return notRunning(cur)
 		}

@@ -59,7 +59,7 @@ Help:
 ### Tenants and runtimes
 - `botcore tenants [ID...]` and `botcore runtimes [ID...]` print the identifier and the name of each tenant or runtime that has or had a thread, sorted by name. With identifiers from the metrics or the traces, such as `t_lmqmuyzth33n`, they print only those. One that nothing has is left out.
 - With `--json`, they print a list of objects with `id` and `name`. In the table the names are quoted, because a client can put any characters into the name of a runtime.
-- They work directly on the database in `BOTCORE_DATABASE_URL`, like `botcore token`, so whoever can use them can read everything there anyway. They also need the installation key, because the identifiers are made from it. Without one they fail with 1, and with another one than the database's with 7.
+- They work directly on the database in `BOTCORE_DATABASE_URL`, like `botcore token`, so whoever can use them can read everything there anyway. They also need the installation key, because the identifiers are made from it. Without one they fail with 2, and with another one than the database's with 7.
 
 ### `botcore dev`
 `botcore dev [--dir DIR] [--port PORT] [--reset] [--postgres URL] [--json] [--no-tui] [--stop-with-stdin] [--listen HOST] [--unsafe-listen]`
@@ -163,7 +163,7 @@ I/O Guidance:
 - stdout: results. `--json` for machine use. A new token is printed once.
 - stderr: logs and errors, and the usage after a mistake
 - The exit code is 0 on success, 2 for a mistake in the command line or in the value of a setting, 7 for a wrong installation key, and 1 on any other failure. `migrate`, `token add` and `token revoke` tell some failures apart, see above.
-- 7 means that the installation key isn't the one that the database was set up with. `serve`, `dev`, `tenants` and `runtimes` can end with it. Trying again doesn't help. A key that is malformed, or both settings at once, is a mistake in a setting, so that is 2. `serve` without any key ends with 1.
+- 7 means that the installation key isn't the one that the database was set up with. `serve`, `dev`, `tenants` and `runtimes` can end with it. Trying again doesn't help. A key that is malformed, or both settings at once, is a mistake in a setting, so that is 2, and so is `serve` without any key. A URL of the database that is missing, or that can't be one, is 2 too. If the server refuses the connection, for example because there is no such user or database yet, that is 1, because it can change while the setting stays.
 
 ### Errors
 An error says what is wrong and what to do about it. These come first for most people, so they have advice of their own:

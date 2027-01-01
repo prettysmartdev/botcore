@@ -547,3 +547,62 @@ func TestPoolOfAnotherAutoscaler(t *testing.T) {
 	})
 	w.run(false, func() bool { return w.replicas("p-runner") == 2 && !w.has("p-runner", so) })
 }
+
+// What stops pods from getting ready is in the status at once, and not only once Kubernetes
+// has given the Deployment up. What a container wrote is there only for botcore's own.
+func TestPodsThatDontGetOn(t *testing.T) {
+	t.Parallel()
+	pull := &corev1.ContainerStatus{State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff", Message: `Back-off pulling image "typo"`}}}
+	crash := &corev1.ContainerStatus{State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff", Message: "back-off 10s"}},
+		LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 7, Message: "a line before\nthe reason is here\n"}}}
+	for _, c := range []struct {
+		name       string
+		trouble    *corev1.ContainerStatus
+		pool, both string // what the status of the pool and that of the installation have to say
+	}{
+		{"image", pull, `ImagePullBackOff Back-off pulling image "typo"`, `ImagePullBackOff Back-off pulling image "typo"`},
+		{"crash", crash, "exit code 7", "the reason is here"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			w.botcore("b", nil)
+			w.pool("p", nil)
+			w.run(false, w.poolRuns("p"))
+			w.unready, w.trouble = true, c.trouble
+			w.changePool("p", func(p *v1alpha1.RunnerPool) { p.Spec.Image = "runner:typo" })
+			w.change("b", func(b *v1alpha1.Botcore) {
+				b.Spec.Resources = &corev1.ResourceRequirements{Requests: corev1.ResourceList{"cpu": resource.MustParse("2")}}
+			})
+			degraded := func(all []metav1.Condition) string {
+				if c := meta.FindStatusCondition(all, v1alpha1.Degraded); c != nil && c.Status == metav1.ConditionTrue {
+					return c.Message
+				}
+				return ""
+			}
+			var pool, both string
+			w.run(false, func() bool {
+				p, b := &v1alpha1.RunnerPool{}, &v1alpha1.Botcore{}
+				w.get("p", p)
+				w.get("b", b)
+				pool, both = degraded(p.Status.Conditions), degraded(b.Status.Conditions)
+				return pool != "" && both != ""
+			})
+			if !strings.Contains(pool, c.pool) || strings.Contains(pool, "the reason is here") {
+				t.Errorf("the pool says %q", pool)
+			}
+			if !strings.Contains(both, c.both) || strings.Contains(both, "a line before") {
+				t.Errorf("the installation says %q", both)
+			}
+			w.unready = false
+			w.changePool("p", func(p *v1alpha1.RunnerPool) { p.Spec.Image = "runner:2" })
+			w.change("b", func(b *v1alpha1.Botcore) { b.Spec.Resources = nil })
+			w.run(false, func() bool {
+				p, b := &v1alpha1.RunnerPool{}, &v1alpha1.Botcore{}
+				w.get("p", p)
+				w.get("b", b)
+				return degraded(p.Status.Conditions) == "" && degraded(b.Status.Conditions) == "" && w.poolRuns("p")()
+			})
+		})
+	}
+}

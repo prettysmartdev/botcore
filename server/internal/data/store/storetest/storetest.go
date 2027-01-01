@@ -142,6 +142,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"GivingUp", testGivingUp},
 		{"FeedSelectors", testFeedSelectors},
 		{"FeedNarrowScope", testFeedNarrowScope},
+		{"FeedLargeEvents", testFeedLargeEvents},
 		{"FeedLateCommit", testFeedLateCommit},
 		{"FeedOrderInThread", testFeedOrderInThread},
 		{"FeedGeneration", testFeedGeneration},
@@ -302,13 +303,6 @@ func (t *suite) expired(threads ...string) {
 	for _, id := range threads {
 		await.Until(t, "the lease to run out", func() bool { return t.peek(id).LeaseExpired })
 	}
-}
-
-// renewFor has a lease end after ttl from now, also if it had longer.
-func (t *suite) renewFor(l model.Lease, ttl time.Duration) {
-	t.Helper()
-	_, err := t.s.Renew(t.ctx, []model.Lease{l}, ttl)
-	t.ok(err)
 }
 
 // redeliver makes every deletion due again that was handed out, as if the time to
@@ -798,8 +792,8 @@ func testClaim(t *suite) {
 	t.ok(err)
 	t.equal(held, 1)
 
-	t.renewFor(first, short)
-	t.expired(thread)
+	// Renew can't shorten it for sure: it refuses a turn that has waited longer than that.
+	t.db.Exec(t, `UPDATE threads SET lease_until = $2 WHERE id = $1`, thread, t.db.Time(time.Now().Add(-time.Second)))
 	held, err = t.s.Held(t.ctx, "w1")
 	t.ok(err)
 	t.equal(held, 0)

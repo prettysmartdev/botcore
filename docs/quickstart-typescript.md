@@ -26,7 +26,7 @@ Use three terminals, all in the directory `my-agent`. The first one runs botcore
 npx botcore dev
 ```
 
-It keeps its data in `.botcore/` in your project, and needs no database and no set-up. It says where it listens and with which token, and writes both to `.botcore/dev.env`, where the starter finds them. Then it shows the threads in the terminal, with the log below them: `enter` opens one, `?` shows the keys, and `q` stops botcore.
+It keeps its data in `.botcore/` in your project, and needs no database and no set-up. It writes its address and its token to `.botcore/dev.env`, where the starter finds them. Then it shows the threads in the terminal, with the log below them: `enter` opens one, `?` shows the keys, and `q` stops botcore.
 
 The second one runs the agent:
 
@@ -90,18 +90,23 @@ Each turn is one trace of OpenTelemetry, from the submit to the last step. [Trac
 
 ## Before the first release
 
-In a clone of this repository, build both packages and the binaries they need. That takes Go 1.27:
+In a clone of this repository, build `bin/botcore` and the SDK. That takes Go 1.27, and some minutes the first time. Put the directory `bin` on your `PATH`:
 
 ```sh
-make dist npm-packages VERSION=v0.0.0-local.1
+cd /path/to/botcore && make botcore
+(cd ts && npm ci && npm run build)
+export PATH="$PWD/bin:$PATH"
 ```
 
-In your project, install the two files instead of the names. The variable says where the binary is, in place of a release on GitHub, and only this one command needs it:
+In your project, install the SDK of the clone, and go on without `@botcore/cli`:
 
 ```sh
-npm install /path/to/botcore/dist/npm/botcore-sdk-0.0.0-local.1.tgz
-BOTCORE_TEST_CLI_RELEASE=/path/to/botcore/dist/release \
-  npm install --save-dev /path/to/botcore/dist/npm/botcore-cli-0.0.0-local.1.tgz
+mkdir my-agent && cd my-agent
+npm init -y
+npm install /path/to/botcore/ts
+botcore new --lang ts
 ```
 
-The checksums are in the package here too, so build both again together: a binary from another build is refused.
+From there, this page holds with `botcore` in place of `npx botcore`, in each terminal with that `PATH`. `@botcore/sdk/testing` finds the binary there too. The project has a link to the clone, so after a change there, build again and nothing else.
+
+To try the npm packages themselves as a release has them, `make dist npm-packages VERSION=v0.0.0-local.1` builds them for all systems. Install `dist/npm/botcore-sdk-0.0.0-local.1.tgz`, and then `dist/npm/botcore-cli-0.0.0-local.1.tgz` with the variable `BOTCORE_TEST_CLI_RELEASE=/path/to/botcore/dist/release`, which says where the binary is in place of a release on GitHub. The checksums are in the package, so build both again together: a binary from another build is refused.

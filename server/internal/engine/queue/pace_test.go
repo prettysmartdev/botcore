@@ -25,8 +25,8 @@ func (s *timed) Ready(ctx context.Context, runtimes []store.RuntimeVersion, runn
 	return s.source.Ready(ctx, runtimes, runners, limit, perTenant)
 }
 
-// A wake doesn't move the sweeps, and what comes during a look causes one more. A
-// failure changes nothing.
+// A wake doesn't move the sweeps, and what comes during a look causes one more, after an
+// interval at most. A failure changes nothing.
 func TestHowOftenTheQueueLooks(t *testing.T) {
 	for name, err := range map[string]error{"": nil, "with failures": errors.New("no answer")} {
 		t.Run(name, func(t *testing.T) {
@@ -49,7 +49,7 @@ func TestHowOftenTheQueueLooks(t *testing.T) {
 					t.Error(err)
 				}
 				var want []time.Duration
-				for _, ms := range []time.Duration{0, 1000, 1300, 2000, 3000, 4500, 4500, 5000} {
+				for _, ms := range []time.Duration{0, 1000, 1300, 2000, 3000, 4000, 4000, 4500, 5000} {
 					want = append(want, ms*time.Millisecond)
 				}
 				if !slices.Equal(src.at, want) {

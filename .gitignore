@@ -40,8 +40,9 @@ node_modules/
 # Built by `go build` in tools/
 /tools/layers/layers
 /tools/outside/outside
-# The database of docs/install.md and of `make dev`
+# The databases of docs/install.md and of `make dev`
 /botcore.db*
+/make-dev.db*
 
 # Built by `make dist` and `make npm-packages`, and fetched by @botcore/cli
 /dist/

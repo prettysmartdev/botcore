@@ -309,6 +309,68 @@ func (r *Base) jobState(ctx context.Context, j *batchv1.Job) (jobState, error) {
 	return s, nil
 }
 
+// podsTrouble is why pods with these labels aren't getting ready, or empty if it isn't
+// known that something is wrong. It is only about one of them: what stops several is
+// mostly the same. With said, it has the last line that a container wrote before it ended.
+// That is only for botcore's own, because nobody knows what others write.
+func (r *Base) podsTrouble(ctx context.Context, namespace string, labels map[string]string, said bool) (string, error) {
+	pods := &corev1.PodList{}
+	if err := r.Live.List(ctx, pods, client.InNamespace(namespace), client.MatchingLabels(labels)); err != nil {
+		return "", err
+	}
+	for _, p := range pods.Items {
+		if !p.DeletionTimestamp.IsZero() || p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
+			continue
+		}
+		for _, c := range p.Status.Conditions {
+			if c.Type == corev1.PodScheduled && c.Status == corev1.ConditionFalse && c.Reason == corev1.PodReasonUnschedulable {
+				return fmt.Sprintf("no node takes the pod %s: %s", p.Name, c.Message), nil
+			}
+		}
+		for _, c := range p.Status.ContainerStatuses {
+			if c.Ready {
+				continue
+			}
+			ended := c.State.Terminated
+			if w := c.State.Waiting; w != nil {
+				if w.Reason == "" || w.Reason == "ContainerCreating" || w.Reason == "PodInitializing" {
+					continue
+				}
+				if w.Reason != "CrashLoopBackOff" || c.LastTerminationState.Terminated == nil {
+					return fmt.Sprintf("the pod %s waits: %s %s", p.Name, w.Reason, w.Message), nil
+				}
+				ended = c.LastTerminationState.Terminated
+			}
+			if ended == nil {
+				continue
+			}
+			lines := strings.Split(strings.TrimSpace(ended.Message), "\n")
+			if last := lines[len(lines)-1]; said && last != "" {
+				return fmt.Sprintf("the pod %s ended: %s", p.Name, last), nil
+			}
+			return fmt.Sprintf("the pod %s ends again and again, the last time with the exit code %d. \"kubectl logs %s --previous\" says more", p.Name, ended.ExitCode, p.Name), nil
+		}
+	}
+	return "", nil
+}
+
+// gettingOn adds to an outcome why the pods with these labels aren't getting ready, if that
+// is known, and has the operator look again soon.
+func (r *Base) gettingOn(ctx context.Context, out *outcome, namespace string, labels map[string]string, said bool) error {
+	what, err := r.podsTrouble(ctx, namespace, labels, said)
+	if err != nil {
+		return err
+	}
+	out.again = min(out.again, pollEvery)
+	if what != "" {
+		out.degraded = true
+		out.message += notGettingOn + what
+	}
+	return nil
+}
+
+const notGettingOn = ". It isn't getting on: "
+
 // started reports whether a container of a Job has ever run.
 func (r *Base) started(ctx context.Context, j *batchv1.Job) (bool, error) {
 	if j.Status.Succeeded+j.Status.Failed > 0 {

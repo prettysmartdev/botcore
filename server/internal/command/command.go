@@ -264,6 +264,8 @@ type RunnerHello struct {
 	RunnerID string
 	Runtimes map[string]model.RuntimeInfo
 	MaxTurns int
+	// Connected is called once the runner isn't refused any more. It may be nil.
+	Connected func()
 }
 
 // Work registers a connected runner until ctx ends or its token is revoked.
@@ -324,6 +326,9 @@ func (c *Commands) work(ctx context.Context, id Identity, h RunnerHello, conn Ru
 	remove := c.eng.Connect(ctx, &dispatch.Runner{ID: id.owner(h.RunnerID), Runtimes: h.Runtimes, Tenants: tenants,
 		MaxTurns: h.MaxTurns, Conn: ownConn{conn, id}, Name: h.RunnerID, Token: id.token, Protocol: ProtocolVersion, Drop: drop})
 	defer remove()
+	if h.Connected != nil {
+		h.Connected()
+	}
 	log := c.log.With("runner", h.RunnerID, "token", id.tokenName())
 	began := time.Now()
 	log.InfoContext(ctx, "a runner has connected", "runtimes", slices.Sorted(maps.Keys(h.Runtimes)), "tenants", tenants, "max_turns", h.MaxTurns)

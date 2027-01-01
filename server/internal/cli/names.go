@@ -71,7 +71,7 @@ func printNames(out io.Writer, all []model.KnownName, asJSON bool) error {
 func parseMixed(fs *flag.FlagSet, args []string) (pos []string, err error) {
 	for rest := args; len(rest) > 0; {
 		if err := fs.Parse(rest); err != nil {
-			return nil, err
+			return nil, config.FlagError(err)
 		}
 		if rest = fs.Args(); len(rest) > 0 {
 			pos, rest = append(pos, rest[0]), rest[1:]

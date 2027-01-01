@@ -218,6 +218,51 @@ func TestWakeDuringALook(t *testing.T) {
 	})
 }
 
+// A thread that takes long, such as one whose parent is locked, holds up the others for
+// one interval at most, and isn't looked at twice at once.
+func TestThreadThatTakesLongHoldsUpNoOther(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		src := &source{}
+		src.set(nil, "slow")
+		free := make(chan struct{})
+		var mu sync.Mutex
+		looks := map[string]int{}
+		q, _ := start(t, src, queue.Options{}, 2, func(_ context.Context, w driver.Wake) error {
+			mu.Lock()
+			looks[w.Thread]++
+			mu.Unlock()
+			if w.Thread == "slow" {
+				<-free
+			}
+			return nil
+		})
+		looked := func(thread string) int {
+			synctest.Wait()
+			mu.Lock()
+			defer mu.Unlock()
+			return looks[thread]
+		}
+		if n := looked("slow"); n != 1 {
+			t.Fatalf("the slow thread was looked at %d times; want 1", n)
+		}
+		src.set(nil, "slow", "other")
+		wake(t, q)
+		time.Sleep(sweep)
+		if looked("other") == 0 {
+			t.Error("the other thread waits for the slow one")
+		}
+		if n := looked("slow"); n != 1 {
+			t.Errorf("the slow thread is looked at %d times at once", n)
+		}
+
+		// It was listed meanwhile, so it is looked at again right after that.
+		close(free)
+		if n := looked("slow"); n != 2 {
+			t.Errorf("the slow thread was looked at %d times; want 2", n)
+		}
+	})
+}
+
 func TestSweep(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		src := &source{}

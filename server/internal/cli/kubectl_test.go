@@ -1,7 +1,10 @@
 package cli_test
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -9,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/cli"
 	"github.com/prettysmartdev/botcore/server/internal/data/instkey"
@@ -330,6 +334,38 @@ func TestInitWaitsUntilTheKeyIsSaved(t *testing.T) {
 		exit, _, errs, _ := k.answers(lines...)
 		if exit != 1 || !strings.Contains(errs, "input ended") || k.creates() != 0 {
 			t.Errorf("%d: an input that ends after %q: exit %d, %q, %d Secrets", i, lines, exit, errs, k.creates())
+		}
+		empty(t)
+	}
+}
+
+// Ctrl-C ends it at each question, although the terminal goes on waiting for a line, and
+// nothing is stored.
+func TestInitStops(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, typed := range []string{"", "y\n", "y\nc\n", "y\nn\n", "y\nn\ny\n"} {
+		k := newStandin(t, "bots")
+		ctx, stop := context.WithCancel(t.Context())
+		in, keyboard := io.Pipe()
+		defer keyboard.Close()
+		go func() {
+			_, _ = io.WriteString(keyboard, typed)
+			_, _ = keyboard.Write(nil) // returns once somebody reads the line that never comes
+			stop()
+		}()
+		var out, errs bytes.Buffer
+		ended := make(chan int, 1)
+		go func() {
+			ended <- cli.Run(ctx, cli.Env{Args: []string{"init"}, Kubectl: k.path, Terminal: true, InputTerminal: true,
+				Stdin: in, Stdout: &out, Stderr: &errs})
+		}()
+		select {
+		case exit := <-ended:
+			if exit != 1 || !strings.Contains(errs.String(), "it was stopped") || k.creates() != 0 {
+				t.Errorf("after %q: exit %d, %q, %d Secrets", typed, exit, errs.String(), k.creates())
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("after %q: it goes on", typed)
 		}
 		empty(t)
 	}

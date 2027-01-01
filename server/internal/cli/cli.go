@@ -125,10 +125,10 @@ func Run(ctx context.Context, e Env) int {
 		return tui(ctx, e, args)
 	}
 	if getenv := e.Getenv; c.Name != "serve" {
-		// These commands take no calls. Somebody who has the variables of dev.env in
-		// the shell can use them.
+		// These commands take no calls. Somebody who has the variables of a runner or of
+		// dev.env in the shell can use them.
 		e.Getenv = func(name string) string {
-			if v := getenv(name); name != "BOTCORE_TOKEN" || v != config.DevToken {
+			if v := getenv(name); name != "BOTCORE_TOKEN" || !config.ForClients(v) {
 				return v
 			}
 			return ""
@@ -205,6 +205,9 @@ func failed(e Env, name string, err error) int {
 	}
 	if errors.Is(err, command.ErrWrongKey) {
 		return ExitWrongKey
+	}
+	if errors.Is(err, command.ErrConfig) && !errors.Is(err, command.ErrRefused) {
+		return 2 // as in misused: the URL of the database is only looked at when it is opened
 	}
 	return 1
 }
@@ -307,8 +310,7 @@ func parse(c string, args []string, values map[string]any) error {
 		}
 	}
 	if err := fs.Parse(args); err != nil {
-		// The package writes a flag with one dash, and botcore with two.
-		return errors.New(strings.Replace(err.Error(), "defined: -", "defined: --", 1))
+		return config.FlagError(err)
 	}
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))

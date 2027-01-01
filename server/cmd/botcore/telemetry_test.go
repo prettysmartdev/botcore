@@ -283,9 +283,12 @@ func migrated(t *testing.T) config.Config {
 	return cfg
 }
 
-// "botcore dev" has them too.
+// "botcore dev" has them too, and its log says nothing of how they are made.
 func TestDevMetrics(t *testing.T) {
 	p, d := dev(t, t.TempDir())
+	if log := p.log.String(); !strings.Contains(log, "botcore is serving") || strings.Contains(log, "Meter") {
+		t.Errorf("the log is\n%s", log)
+	}
 	if !regexp.MustCompile(`(?m)^botcore_db_connections_max\{.*\} \d+$`).MatchString(get(t, d.URL+"/metrics")) {
 		t.Error("there are no metrics")
 	}

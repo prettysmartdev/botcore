@@ -25,7 +25,7 @@ func keyCreate(e Env, args []string) int {
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&output, "output", "", "")
 	if err := fs.Parse(args); err != nil {
-		return misused(e, name, err)
+		return misused(e, name, config.FlagError(err))
 	}
 	if fs.NArg() > 0 {
 		return misused(e, name, fmt.Errorf("unexpected argument %q", fs.Arg(0)))

@@ -8,7 +8,7 @@
  * import { Feed } from "@botcore/sdk/browser";
  *
  * for await (const update of new Feed(`/botcore/events?thread=${thread}`, { start: "beginning" })) {
- *   if (update.type === "text") show(update.text);
+ *   if ((update.type === "event" || update.type === "text") && update.text) show(update.text);
  * }
  * ```
  *

@@ -459,7 +459,7 @@ func trouble(s jobState) string {
 	if s.trouble == "" {
 		return ""
 	}
-	return ". It isn't getting on: " + s.trouble
+	return notGettingOn + s.trouble
 }
 
 // again deletes a Job that has failed, once it has been there for long enough, so that
@@ -801,6 +801,12 @@ func (r *BotcoreReconciler) keep(ctx context.Context, b *v1alpha1.Botcore, d *ap
 	case d.Status.ReadyReplicas < wanted:
 		out.reason, out.progressing = "WaitingForInstances", true
 		out.message = fmt.Sprintf("%d of %d instances are ready", d.Status.ReadyReplicas, wanted)
+	}
+	if out.progressing {
+		// Kubernetes itself only says after 10 minutes that a Deployment isn't getting on.
+		if err := r.gettingOn(ctx, &out, b.Namespace, render.ServerSelector(b.Name), true); err != nil {
+			return outcome{}, err
+		}
 	}
 	for _, c := range d.Status.Conditions {
 		if c.Type == appsv1.DeploymentProgressing && c.Status == corev1.ConditionFalse || c.Type == appsv1.DeploymentReplicaFailure && c.Status == corev1.ConditionTrue {

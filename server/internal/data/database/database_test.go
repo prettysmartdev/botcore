@@ -2,6 +2,7 @@ package database_test
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -79,6 +80,36 @@ func TestSQLiteFile(t *testing.T) {
 		if _, err := os.Stat(file); err != nil {
 			t.Errorf("%s: %v", url, err)
 		}
+	}
+}
+
+// It says what is missing, and not only that the file can't be opened.
+func TestMigrateWithoutTheDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "none")
+	_, err := database.Migrate(t.Context(), "sqlite:"+filepath.Join(dir, "x.db"), false)
+	if err == nil || !strings.Contains(err.Error(), "no directory "+dir) || !errors.Is(err, model.ErrUnreachable) {
+		t.Errorf("got %v", err)
+	}
+}
+
+// A role that may not make tables in the schema, as each new one from Postgres 15 on.
+func TestMigrateWithoutTheRight(t *testing.T) {
+	db := dbtest.Postgres(t)
+	u, err := url.Parse(db.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	role := "role_" + strings.ToLower(rand.Text())
+	db.Exec(t, `CREATE ROLE `+role+` LOGIN PASSWORD 'pw'`)
+	schema := u.Query().Get("search_path")
+	db.Exec(t, `GRANT USAGE ON SCHEMA `+schema+` TO `+role)
+	defer func() {
+		db.Exec(t, `REVOKE USAGE ON SCHEMA `+schema+` FROM `+role)
+		db.Exec(t, `DROP ROLE `+role)
+	}()
+	u.User = url.UserPassword(role, "pw")
+	if _, err := database.Migrate(t.Context(), u.String(), false); err == nil || !strings.Contains(err.Error(), "GRANT USAGE, CREATE") {
+		t.Errorf("got %v", err)
 	}
 }
 

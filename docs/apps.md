@@ -14,6 +14,27 @@ In TypeScript, a runner is `run({ url, token, runtimes })` from [`@botcore/sdk/r
 
 Before the first release, a Go program of your own can take a commit on main: `go get github.com/prettysmartdev/botcore/sdk@main`, and the same for `server`. Right after a change to `proto` or `sdk`, main may not build that way until the next commit there: then take an earlier commit. To use a clone with changes of your own, join your program with the clone's modules in a `go.work` file: `go work init . ../botcore/proto ../botcore/sdk ../botcore/server`.
 
+## What the events say
+
+A thread is a log of events, and following it gives them in their order. These are botcore's own. Their data is JSON, which is decoded in `data` in TypeScript, and in base64 in plain HTTP calls:
+
+| Type | Data | When |
+|---|---|---|
+| `turn.started` | `{"attempt": 1, "input": [{"role": "user", "text": "…"}]}` | A runner begins the turn, or goes on with it |
+| `step.text` | `{"attempt": 1, "offset": 0, "text": "…"}` | A piece of a step's text is stored. `Texts` in both SDKs puts the pieces together |
+| `step.retried` | `{"attempt": 2}` | The step runs again, and its text so far is void |
+| `question` | `{"key": "…", "question": {"text": "…", "data": …}}` | The turn asks. `Answer` takes the thread, the turn and the `key` |
+| `answer` | `{"key": "…", "answer": …}` | Somebody answered |
+| `question.expired` | `{"key": "…", "error": "…"}` | Nobody answered in time |
+| `turn.parked` | `{"on": "ask", "key": "…"}`, or `"join"` in place of `"ask"` | The turn waits and holds no runner |
+| `turn.requeued` | `{"attempt": 1}` | The last start is undone, and the turn waits for another runner |
+| `turn.steered` | `{"key": "…", "input": […]}` | The turn took input that came while it ran |
+| `child.spawned` | `{"key": "…", "thread_id": "…"}` | The turn started a child |
+| `child.joined` | `{"results": […]}` | The children that the turn waited for have ended |
+| `turn.ended` | `{"status": "done", "result": …}`, or `"failed"` or `"cancelled"` with `"error"` | The last event of a turn |
+
+Every other type is the agent's own, from `Emit`. Pass over types that you don't know.
+
 ## Front ends
 
 For a front end, `Bff` from [`/bff`](../ts/src/bff) serves the browser from the app's own origin. The app says what the user may do, and botcore enforces it:
@@ -33,6 +54,17 @@ http.createServer(nodeHandler(bff)).listen(3000);
 The BFF asks `login` again every 30 seconds for each open stream, and ends the stream when there is no login any more or it has another grant. To end the streams at logout already, return a `key` next to the grant, for example the id of the session, and call `bff.closeStreams(key)` after ending the session. That reaches the streams of this process.
 
 In Go, [`sdk/bff`](../sdk/bff) is the same as an `http.Handler`, with the same requests and the same bytes.
+
+A page sends input and answers to the BFF as JSON, and gets the events from it:
+
+| Request | Body |
+|---|---|
+| `POST /botcore/threads/{thread}/submit` | `{"text": "…", "key": "…"}`, with a new `key` for each message, so that a repeat adds nothing |
+| `POST /botcore/threads/{thread}/answer` | `{"turn": "…", "key": "…", "answer": …}`. The login needs the verb `decide` |
+| `POST /botcore/threads/{thread}/cancel` | `{}` |
+| `GET /botcore/events?thread={thread}` | |
+
+The header `Content-Type: application/json` has to be there. Creating a thread is up to your app's own backend, with the client. [`apis.md`](../aspec/architecture/apis.md#bff-requests) has the details.
 
 In the browser, [`/browser`](../ts/src/browser) reads the events. It reconnects by itself and carries on in the middle of a reply:
 

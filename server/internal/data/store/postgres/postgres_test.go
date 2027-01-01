@@ -686,7 +686,131 @@ func TestReadyReadsWhatItLists(t *testing.T) {
 	}
 }
 
+// asked records the statements that go to the server, with their arguments.
+type asked struct {
+	mu    sync.Mutex
+	stmts []pgx.QueuedQuery
+}
+
+func (a *asked) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d pgx.TraceQueryStartData) context.Context {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.stmts = append(a.stmts, pgx.QueuedQuery{SQL: d.SQL, Arguments: d.Args})
+	return ctx
+}
+func (a *asked) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (a *asked) TraceBatchStart(ctx context.Context, _ *pgx.Conn, d pgx.TraceBatchStartData) context.Context {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, q := range d.Batch.QueuedQueries {
+		a.stmts = append(a.stmts, pgx.QueuedQuery{SQL: q.SQL, Arguments: q.Arguments})
+	}
+	return ctx
+}
+func (a *asked) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+func (a *asked) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData)     {}
+
+// What starts and ends a turn finds it by its id, and looks for children only if there
+// are some, also if Postgres takes the indexes of the unfinished turns for empty. It
+// does as long as its statistics are from a moment without any. A turn would cost more
+// with every other one that is unfinished then, whoever's it is.
+func TestTurnsDontReadTheOthers(t *testing.T) {
+	const others = 3000
+	ctx := t.Context()
+	db := dbtest.Postgres(t)
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"threads", "turns"} {
+		db.Exec(t, `ALTER TABLE `+table+` SET (autovacuum_enabled = false)`)
+	}
+	run := func() {
+		db.Exec(t, `INSERT INTO threads (id, root_id, tenant, scope, runtime)
+			SELECT id, id, 'other', 'other/', 'r1' FROM (SELECT gen_random_uuid() AS id FROM generate_series(1, $1::int)) s`, others)
+		db.Exec(t, `INSERT INTO turns (thread_id, tenant, root_id, n, input, status)
+			SELECT id, tenant, id, 1, '[]', 'running' FROM threads WHERE NOT EXISTS (SELECT FROM turns WHERE thread_id = threads.id)`)
+	}
+	run()
+	db.Exec(t, `UPDATE turns SET status = 'done'`)
+	db.Exec(t, `VACUUM ANALYZE turns`)
+	db.Exec(t, `VACUUM ANALYZE threads`)
+	run()
+
+	cfg := db.Pool().Config()
+	seen := &asked{}
+	cfg.ConnConfig.Tracer = seen
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	st := postgres.New(pool)
+	defer st.Close()
+	th, err := st.CreateThread(ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: "r1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent, _, err := st.Submit(ctx, th.ID, store.Submission{Input: []model.Message{{Role: "user", Text: "hi"}}, MaxQueued: 100, Room: dbtest.Room(1000)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := st.Claim(ctx, th.ID, "w1", time.Minute)
+	if err != nil || l == nil {
+		t.Fatal(l, err)
+	}
+	seen.stmts = nil
+	turn := sent.Turn.ID
+	if err := st.FencedTree(ctx, *l, func(f store.Fenced) error {
+		if _, err := f.StartTurn(ctx, turn, "", model.Capabilities{Park: true}); err != nil {
+			return err
+		}
+		if err := f.ParkTurn(ctx, turn); err != nil {
+			return err
+		}
+		if _, err := f.StartTurn(ctx, turn, "", model.Capabilities{Park: true}); err != nil {
+			return err
+		}
+		if err := f.EndTurn(ctx, turn, model.TurnDone, nil, ""); err != nil {
+			return err
+		}
+		if err := f.CancelChildren(ctx, turn); err != nil {
+			return err
+		}
+		return f.NotifyParent(ctx, turn)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.TextSteps(ctx, []store.TextKey{{Lease: *l, Turn: turn, Step: "s"}}); err != nil {
+		t.Fatal(err)
+	}
+	found := 0
+	for _, q := range seen.stmts {
+		if !strings.Contains(q.SQL, "turns") {
+			continue
+		}
+		found++
+		var plan []struct{ Plan planNode }
+		tx, err := db.Pool().Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = tx.QueryRow(ctx, `EXPLAIN (ANALYZE, FORMAT JSON) `+q.SQL, q.Arguments...).Scan(&plan)
+		_ = tx.Rollback(ctx)
+		if err != nil {
+			t.Fatal(q.SQL, err)
+		}
+		if n := plan[0].Plan.read("turns"); n > 10 {
+			t.Errorf("this read %v turns:\n%s", n, q.SQL)
+		}
+	}
+	if found < 7 {
+		t.Errorf("%d statements were about turns, so some are missing here", found)
+	}
+}
+
 type planNode struct {
+	Type     string  `json:"Node Type"`
 	Relation string  `json:"Relation Name"`
 	Rows     float64 `json:"Actual Rows"`
 	Filtered float64 `json:"Rows Removed by Filter"`
@@ -696,7 +820,7 @@ type planNode struct {
 
 // read counts the rows of a table that the plan looked at.
 func (p planNode) read(table string) (n float64) {
-	if p.Relation == table {
+	if p.Relation == table && p.Type != "ModifyTable" {
 		n = (p.Rows + p.Filtered) * p.Loops
 	}
 	for _, c := range p.Plans {

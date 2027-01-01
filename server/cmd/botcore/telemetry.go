@@ -75,7 +75,7 @@ func newTelemetry(ctx context.Context, getenv func(string) string, version strin
 	}
 	// Both are one for the whole process, which is this binary's.
 	otel.SetErrorHandler(&complaints{log: log})
-	otel.SetLogger(logr.FromSlogHandler(log.Handler()))
+	otel.SetLogger(logr.FromSlogHandler(warnings{log.Handler()}))
 
 	// What the variables say about the service comes last, and wins.
 	about, err := resource.New(ctx, resource.WithTelemetrySDK(), resource.WithAttributes(
@@ -194,6 +194,17 @@ func exports(getenv func(string) string, signal string) (bool, error) {
 	}
 	return true, nil
 }
+
+// warnings leaves out what OpenTelemetry's own code says of its work at the debug level,
+// which "botcore dev" logs. What it warns of is one level above that.
+type warnings struct{ slog.Handler }
+
+func (h warnings) Enabled(ctx context.Context, l slog.Level) bool {
+	return l > slog.LevelDebug && h.Handler.Enabled(ctx, l)
+}
+
+func (h warnings) WithAttrs(as []slog.Attr) slog.Handler { return warnings{h.Handler.WithAttrs(as)} }
+func (h warnings) WithGroup(name string) slog.Handler    { return warnings{h.Handler.WithGroup(name)} }
 
 // complaints logs what goes wrong with the export, but not each time.
 type complaints struct {

@@ -15,6 +15,7 @@ import (
 	"encoding/base32"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"regexp"
 	"strings"
@@ -193,6 +194,10 @@ func FromSettings(text, file string) (Key, error) {
 			return Key{}, fmt.Errorf("%s: this is an installation key and not the name of a file: a key goes into %s", EnvFile, Env)
 		}
 		b, err := os.ReadFile(file)
+		if uid := os.Geteuid(); errors.Is(err, fs.ErrPermission) && uid >= 0 {
+			// In a container that is seldom the user who made the file.
+			return Key{}, fmt.Errorf("%s: read the file of the installation key: %w; botcore runs as the user %d here, who has to be able to read it", EnvFile, err, uid)
+		}
 		if err != nil {
 			return Key{}, fmt.Errorf("%s: read the file of the installation key: %w", EnvFile, err)
 		}

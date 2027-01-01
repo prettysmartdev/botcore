@@ -244,7 +244,10 @@ export interface Turn {
   send(queue: string, kind: string, data?: unknown): void;
 }
 
-/** What {@link Turn.ask} asks. Clients see it as a JSON object with the same fields. */
+/**
+ * What {@link Turn.ask} asks. Clients get it in an event of the type "question", whose data is
+ * `{ key, question }`: the key of `ask`, and an object with the same fields as this one.
+ */
 export interface Question {
   text: string;
   /** Optional JSON for the client, such as the choices. */
