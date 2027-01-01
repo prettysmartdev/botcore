@@ -27,10 +27,10 @@ ENVTEST_SHA512_linux_arm64  := ca9ed43ac0d1d8eac0cb7f88b582c0fcc5580845c6ae64b23
 ENVTEST_SHA512_darwin_arm64 := 5b44d798b84c05793e8bf805876dbbe959de8a2ce843b1ff42e6ae1f0dd756d3e41abd84838f94f83d28f1a95f353ac4ad4ac399116abd0ab7308e05a7cbb31b
 
 # kind, which makes the cluster of `make e2e` in CI. The checksums are those of its release.
-KIND_VERSION := v0.30.0
-KIND_SHA256_linux_amd64  := 517ab7fc89ddeed5fa65abf71530d90648d9638ef0c4cde22c2c11f8097b8889
-KIND_SHA256_linux_arm64  := 7ea2de9d2d190022ed4a8a4e3ac0636c8a455e460b9a13ccf19f15d07f4f00eb
-KIND_SHA256_darwin_arm64 := ceaf40df1d1551c481fb50e3deb5c3deecad5fd599df5469626b70ddf52a1518
+KIND_VERSION := v0.33.0
+KIND_SHA256_linux_amd64  := aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
+KIND_SHA256_linux_arm64  := 20022bee6cfcd5086cb7234d218e3454e6090022f2a8f55d1fa7fcf42c3867a2
+KIND_SHA256_darwin_arm64 := 0c8c7dbe5e23594a198b786c4bc13dacc101fa6196b0cb0b23a1ca44e61f4b4f
 
 # Database tests run on the Postgres that BOTCORE_TEST_DATABASE_URL names.
 # Without it they run on SQLite, and those only for Postgres skip, unless
