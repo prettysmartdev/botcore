@@ -105,10 +105,14 @@ func (e *env) local(instance int, id string, hc *http.Client, maxTurns int, rts 
 		e.t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	net := &severable{next: http.DefaultTransport}
+	net := &severable{}
 	net.gone, net.cut = context.WithCancel(context.Background())
 	if hc != nil {
 		net.next = hc.Transport
+	} else {
+		transport := localTransport()
+		net.next = transport
+		e.t.Cleanup(transport.CloseIdleConnections)
 	}
 	r := &localRunner{cancel: cancel, done: make(chan struct{}), net: net}
 	go func() {

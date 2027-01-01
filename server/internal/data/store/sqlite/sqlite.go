@@ -49,8 +49,10 @@ const (
 	sharedFor = 10 * time.Second
 	// Without a sign, somebody could still be waiting for a first turn. So it
 	// takes one break after aloneAfter that is longer than SQLite ever sleeps
-	// before it asks for a lock again, which is 100 ms.
-	aloneAfter = 2 * time.Second
+	// before it asks for a lock again, which is 100 ms. Do this often enough
+	// for several first-time waiters to get a turn within busyTimeout even
+	// when their short transactions leave no changed data_version to see.
+	aloneAfter = 500 * time.Millisecond
 	aloneBreak = 110 * time.Millisecond
 )
 

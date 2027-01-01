@@ -270,9 +270,14 @@ func TestOpenCannotRestore(t *testing.T) {
 	ctx := testContext(t)
 	c := e.client(0)
 	e.probeRunner("a", probeOptions{caps: allCaps, idle: -1})
-	th, turns := newThread(ctx, t, c, "probe", "ref broken x", "say two")
-	// The first turn ends on an open instance, and the second runs on it too.
-	wantEnd(ctx, t, c, th, turns[1], "done")
+	th, turns := newThread(ctx, t, c, "probe", "ref broken x; hold queued")
+	e.awaitCall(ctx, th, "hold", 1)
+	second := submit(ctx, t, c, th, "say two")
+	// Queue the second turn before the first ends: a negative idle timeout
+	// otherwise permits release between the two Submit calls.
+	e.open("queued")
+	wantEnd(ctx, t, c, th, turns[0], "done")
+	wantEnd(ctx, t, c, th, second, "done")
 	e.awaitReleased(ctx, th)
 	for range 2 {
 		_, data := wantEnd(ctx, t, c, th, submit(ctx, t, c, th, "say three"), "failed")

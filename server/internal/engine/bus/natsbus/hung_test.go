@@ -93,6 +93,12 @@ func (g *timed) all() []time.Duration {
 	return slices.Clone(g.took)
 }
 
+func (g *timed) count() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return len(g.took)
+}
+
 // An instance hangs: its connections stay open and it takes nothing. The text for
 // it fills the buffers of the sender, and what the sender has for a healthy
 // instance must not wait for that.
@@ -129,16 +135,20 @@ func TestHungInstanceDoesNotSlowTheOthers(t *testing.T) {
 	}
 	await.Until(t, "text to reach b and c", func() bool {
 		a.Text(label("acme"), label("root"), msg())
-		return len(healthy.all()) > 0 && len(c.r.(*timed).all()) > 0
+		return healthy.count() > 0 && c.r.(*timed).count() > 0
 	})
 
 	// One at a time, so that each is timed alone: the next goes when b has the
 	// last, or has clearly lost it.
 	send := func(n int) {
 		for range n {
-			had := len(healthy.all())
+			had := healthy.count()
 			a.Text(label("acme"), label("root"), msg())
-			for wait := time.Now(); len(healthy.all()) == had && time.Since(wait) < 100*time.Millisecond; {
+			// Poll only the count. Copying every prior timing on each poll
+			// adds a growing allocation and race-detector workload to the
+			// measured path, larger after filling the hung connection than
+			// during the baseline. Snapshot timings only for analysis.
+			for wait := time.Now(); healthy.count() == had && time.Since(wait) < 100*time.Millisecond; {
 				time.Sleep(20 * time.Microsecond)
 			}
 		}
@@ -146,14 +156,18 @@ func TestHungInstanceDoesNotSlowTheOthers(t *testing.T) {
 	// How long a piece takes while all is well. Under the race detector that is
 	// more than the 2 ms itself.
 	send(measured)
-	usual := median(healthy.all()[len(healthy.all())-measured*9/10:])
+	baseline := healthy.all()
+	if len(baseline) < measured*9/10 {
+		t.Fatalf("only %d baseline pieces arrived", len(baseline))
+	}
+	usual := median(baseline[len(baseline)-measured*9/10:])
 
 	way.hangs.Store(true)
 	// The first ones fill what the sender keeps for the hung instance.
 	send(fill)
-	before := len(healthy.all())
+	before := healthy.count()
 	send(measured)
-	if got := len(healthy.all()) - before; got < measured*9/10 {
+	if got := healthy.count() - before; got < measured*9/10 {
 		t.Fatalf("%d of %d pieces reached the healthy instance", got, measured)
 	}
 	took := healthy.all()[before:]

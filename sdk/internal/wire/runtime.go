@@ -12,9 +12,15 @@ import (
 	"github.com/prettysmartdev/botcore/sdk/core"
 )
 
-// silenceLimit is how long the Work stream may say nothing before the
-// connection counts as dead. botcore pings well within it.
-const silenceLimit = time.Minute
+const (
+	// An opening can be stuck on a connection to a vanished service endpoint.
+	// Give it the same half-budget as an ordinary app call's first attempt,
+	// so an old dial cannot prevent recovery after the service is ready again.
+	streamOpenTimeout = clientRetryFor / 2
+	// Established streams may be idle much longer. botcore pings or sends
+	// checkpoints well within this limit.
+	silenceLimit = time.Minute
+)
 
 // Hello is what a runner says when it dials in.
 type Hello struct {
@@ -184,7 +190,7 @@ func (c *Conn) Work(ctx context.Context, h Hello, on Notices) error {
 
 	stream, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
-	silence := time.AfterFunc(silenceLimit, func() {
+	silence := time.AfterFunc(streamOpenTimeout, func() {
 		stop(&TransportError{Err: errors.New("the work stream went silent")})
 	})
 	defer silence.Stop()

@@ -137,9 +137,10 @@ func (c *Conn) subscribe(ctx context.Context, sub Subscribe, connection int, fn 
 	}
 	stream, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
-	// botcore sends a checkpoint when there is nothing else, so silence means
-	// that the connection is dead.
-	silence := time.AfterFunc(silenceLimit, func() {
+	// Bound the opening separately: a dead dial must not keep a ready
+	// service out of reach. After the first message, checkpoints distinguish
+	// an established quiet stream from a dead connection.
+	silence := time.AfterFunc(streamOpenTimeout, func() {
 		stop(&TransportError{Err: errors.New("the subscription went silent")})
 	})
 	defer silence.Stop()

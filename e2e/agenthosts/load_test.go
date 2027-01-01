@@ -76,6 +76,12 @@ var lost = regexp.MustCompile(`lost its runner|execution_lost|could not follow t
 	`cancelled in awman|^stopping a command|^waiting for a command|started the agent's command again|closed the clone|could not set up|` +
 	`without pushing its work|cleanup_timeout|push_failed`)
 
+// A deliberately killed daemon can miss the owner-lease renewal before it is back.
+// The command is fenced rather than replayed; TestLeaseRunsOut covers this outcome.
+// Keep this exact message local to the soak's fault model.
+var soakLost = regexp.MustCompile(lost.String() +
+	`|^awman stopped the agent's command before it was done \(lease_expired\)$`)
+
 // TestSoak has many turns while pods and nodes go away at random, one after the other.
 // SOAK_TURNS is how many, and SOAK_SEED repeats the order of an earlier run.
 func TestSoak(t *testing.T) {
@@ -87,7 +93,7 @@ func TestSoak(t *testing.T) {
 	note(t, "%d turns with SOAK_SEED=%d", turns, seed)
 	dice := rand.New(rand.NewPCG(seed, 0))
 	p := install(t, "soak", 3)
-	p.mayFail = lost
+	p.mayFail = soakLost
 	most := 10*time.Minute + time.Duration(turns)*10*time.Second
 	p.load(6, turns, long(1), func() {
 		began := time.Now()
@@ -129,6 +135,13 @@ func TestSoak(t *testing.T) {
 				until(t, "Kubernetes misses it", 3*time.Minute, func() (bool, error) {
 					now, err := p.host(h.name())
 					return err == nil && !now.isReady(), err
+				})
+				// A Ready node can still have an eviction queued from its outage.
+				// Wait for that decision before reconnecting, as TestLostNode does,
+				// so the next fault cannot target a pod about to be replaced.
+				until(t, "the lost pod is told to go", 3*time.Minute, func() (bool, error) {
+					now, err := p.host(h.name())
+					return err == nil && now.str("metadata", "deletionTimestamp") != "", err
 				})
 				gone(t, h.node(), 2*time.Minute)
 				join(t, h.node())

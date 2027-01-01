@@ -352,6 +352,11 @@ func TestFloodIsLimited(t *testing.T) {
 			}
 		}
 		took := time.Since(start) // a second
+		// A timer at the flood's final clock tick may have delivered either
+		// kind already. Settle it, then send a final message while the burst
+		// allowance is spent, so both kinds must be delivered after the drain.
+		synctest.Wait()
+		w.forge("KW3V6Q2M7XA4:sc")
 		most := burst + int(took/heardGap)
 		var stored, cancelled int
 		for _, k := range hb.take() {

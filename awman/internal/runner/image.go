@@ -1,8 +1,10 @@
 package runner
 
 import (
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/prettysmartdev/botcore/awman/internal/daemon"
 )
@@ -21,8 +23,8 @@ const imageText = "awman could not get the agent's image (%s): with awman's buil
 const notReadyText = "awman made the clone and could not get ready to run the agent (%s); the runner's log says why"
 
 // imageStarts is how awman's message begins if the setup of a session failed
-// because of an image. awman 0.15.3 has no code for that, only the stage, which
-// also stands for a machine without its microVMs, or for a bad setting.
+// because of an image. Some readiness failures have no code, only the stage,
+// which also stands for a machine without its microVMs, or for a bad setting.
 var imageStarts = []string{
 	"Agent image", "Image source", "Build image", "Import image", // the failed line of its summary
 	"a required image stage", "image ", "no image source", "registry ",
@@ -71,4 +73,31 @@ func imageFailed(end daemon.Command) bool {
 	// Some of these failures have no code of their own. In this stage a prompt has
 	// no others.
 	return strings.HasPrefix(c, "image_") || end.Result.FailureStage == daemon.StageSetup && c == "internal"
+}
+
+// The daemon reports a concurrent first image import as a failed setup,
+// without a structured code. Only that exact pre-command lock refusal is
+// temporary; missing images, registry denial and exhausted setup deadlines are
+// still final. No command is retried by this classification.
+var errImageBusy = errors.New("awman is preparing the agent's image")
+
+func (f *setupFailed) Is(target error) bool {
+	if target != errImageBusy || f.stage != daemon.StageReady || f.code != "" {
+		return false
+	}
+	const prefix = "Agent image: the builtin runtime is unavailable: builtin runtime is busy: another awman process held image-"
+	rest, ok := strings.CutPrefix(f.why, prefix)
+	if !ok {
+		return false
+	}
+	hash, rest, ok := strings.Cut(rest, ".lock for ")
+	if !ok || len(hash) != 64 || strings.Trim(hash, "0123456789abcdef") != "" {
+		return false
+	}
+	waited, ok := strings.CutSuffix(rest, "; retry shortly")
+	if !ok {
+		return false
+	}
+	duration, err := time.ParseDuration(waited)
+	return err == nil && duration >= 0
 }
