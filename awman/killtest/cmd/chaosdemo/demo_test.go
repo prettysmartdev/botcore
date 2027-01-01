@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -153,12 +154,12 @@ func demoRun(t *testing.T, fault string, args ...string) (string, int) {
 	return out.String(), cmd.ProcessState.ExitCode()
 }
 
-// TestDemo runs the demo as `make chaos-demo` does where there is no KVM. The
-// job's actions reach the ledger once at most, and the retry loop repeats one
-// for each kill.
+// TestDemo runs the demo as `make chaos-demo` does where there is no KVM, and kills
+// everything at once, too. The job's actions reach the ledger once at most, the retry
+// loop repeats one for each kill, and each turn with the journal is done.
 func TestDemo(t *testing.T) {
 	t.Parallel()
-	out, code := demoRun(t, "none")
+	out, code := demoRun(t, "none", "-kill-machine")
 	t.Log(out)
 	if code != 0 {
 		t.Fatalf("the demo ended with %d", code)
@@ -167,32 +168,43 @@ func TestDemo(t *testing.T) {
 	if !strings.Contains(first, "STAND-INS") {
 		t.Errorf("the first line doesn't say that the stand-ins are used: %s", first)
 	}
-	for _, want := range []string{
-		"the sandbox dies (SIGKILL", "the runner dies (SIGKILL", "botcore dies (SIGKILL",
-		"awman is not killed.", "Not shown: a kill of awman.",
-		"sandbox/2 reached the ledger from the retry loop, FOR THE SECOND TIME",
-		"runner/2 reached the ledger from the retry loop, FOR THE SECOND TIME",
-		"botcore/2 reached the ledger from the retry loop, FOR THE SECOND TIME",
-		"the turn sandbox is failed", "the turn runner is failed", "the turn last is done",
-		"0 of them more than once.", "actions reached the ledger, 3 of them more than once.",
+	want := []string{
+		"the sandbox dies (SIGKILL", "the runner dies (SIGKILL", "botcore dies (SIGKILL", "the stand-in for awman dies (it plays that",
+		"everything dies at once",
+		"the turn sandbox is failed", "the turn runner is failed", "the turn last is done", "the turn aw-last is done",
+		"0 of them more than once.", "actions reached the ledger, 5 of them more than once.", "7 done.",
 		"The sandboxes:  none is running.", "The job kept its promise",
-	} {
+	}
+	for _, victim := range []string{"sandbox", "runner", "awman", "botcore", "machine"} {
+		want = append(want, victim+"/2 reached the ledger from the retry loop, FOR THE SECOND TIME",
+			"aw-"+victim+"/2 reached the ledger from the retry loop, FOR THE SECOND TIME", "the turn aw-"+victim+" is done")
+	}
+	for _, want := range want {
 		if !strings.Contains(out, want) {
 			t.Errorf("the output lacks %q", want)
 		}
 	}
-	if strings.Contains(out, "from the job, FOR THE") {
-		t.Error("an action of the job arrived twice")
-	}
-	// A cut-off call is never done: the second action of a turn that failed is
-	// unknown, and so are those after it.
-	for line := range strings.Lines(out) {
-		fields := strings.Fields(line)
-		if len(fields) < 4 || !(strings.HasPrefix(fields[0], "sandbox/") || strings.HasPrefix(fields[0], "runner/")) || strings.HasSuffix(fields[0], "/1") {
-			continue
+	for _, not := range []string{"from the job, FOR THE", "is not killed"} {
+		if strings.Contains(out, not) {
+			t.Errorf("the output has %q", not)
 		}
-		if !strings.Contains(line, "unknown: its turn was cut off") {
-			t.Errorf("an action of a turn that was cut off is not unknown: %s", line)
+	}
+	// A cut-off call is never done: without the journal, the second action of a turn
+	// that failed is unknown, and so are those after it. With it, only the call is
+	// that was cut off, and those after it are done.
+	_, rows, _ := strings.Cut(out, "THE JOB SAYS\n")
+	says := map[string]string{}
+	for line := range strings.Lines(rows) {
+		if fields := strings.Fields(line); len(fields) > 3 && strings.Contains(fields[0], "/") {
+			says[fields[0]] = line
+		}
+	}
+	for _, victim := range []string{"sandbox", "runner", "machine"} {
+		for act, want := range map[string]string{victim + "/2": "unknown: its turn was cut off", victim + "/3": "unknown: its turn was cut off",
+			"aw-" + victim + "/2": "unknown: its call was cut off", "aw-" + victim + "/1": " done", "aw-" + victim + "/3": " done", "aw-" + victim + "/4": " done"} {
+			if !strings.Contains(says[act], want) {
+				t.Errorf("the table doesn't say %q of %s: %q", want, act, says[act])
+			}
 		}
 	}
 }
@@ -264,12 +276,28 @@ func TestCrash(t *testing.T) {
 	}
 }
 
-// TestKillAwmanStandIn kills the stand-in for awman when it is asked to. The
-// stand-in forgets everything, so the demo fails, and says why.
-func TestKillAwmanStandIn(t *testing.T) {
+// TestKillAwmanNo leaves awman alive when it is told to, and says so.
+func TestKillAwmanNo(t *testing.T) {
 	t.Parallel()
-	out, code := demoRun(t, "none", "-kill-awman", "yes")
-	if code != 1 || !strings.Contains(out, "the stand-in for awman dies (SIGKILL") {
+	out, code := demoRun(t, "none", "-kill-awman", "no")
+	if code != 0 || strings.Contains(out, "the stand-in for awman dies") || strings.Count(out, "Not shown: awman is not killed alone") != 1 {
 		t.Errorf("the demo ended with %d:\n%s", code, out)
+	}
+}
+
+// The flags for a cluster say what is wrong before anything starts.
+func TestFlags(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"-kill-awman", "maybe"}, "-kill-awman is auto, yes or no"},
+		{[]string{"-context", "c", "-namespace", "n", "-kill-machine"}, "-kill-machine are for one machine"},
+		// awman can be killed there.
+		{[]string{"-context", "c", "-namespace", "n", "-kill-awman", "yes"}, "-botcore-image and -host-image are missing"},
+	} {
+		if err := command(tc.args, io.Discard, options{}); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%q gives %v, and should say %q", tc.args, err, tc.want)
+		}
 	}
 }

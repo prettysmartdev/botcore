@@ -23,8 +23,9 @@ import (
 // ours marks the namespace that the demo made. It touches no other.
 const ours = "botcore.prettysmart.dev/chaos-demo"
 
-// The ports in the namespace: of the ledger, the Git server and the registry.
-const ledgerPort, gitPort, registryPort = 9000, 3000, 5000
+// The ports in the namespace: of the ledger, the Git server, the registry, and of
+// the journal in the pod of the agent host, which the chart sets.
+const ledgerPort, gitPort, registryPort, journalPort = 9000, 3000, 5000, 7071
 
 // clusterOptions are what the command line says of a cluster.
 type clusterOptions struct {
@@ -33,10 +34,11 @@ type clusterOptions struct {
 	charts             string // the directory with the two charts
 	botcore            string // the program for this machine, which makes the installation key
 	// The images: botcore's, that of the agent hosts with this program in it,
-	// the registry's, and that of the guests as Docker has it here.
-	botcoreImage, hostImage, registryImage, guest string
-	kvmGID                                        int
-	keep                                          bool
+	// the registry's, and those of the guests as Docker has them here.
+	botcoreImage, hostImage, registryImage string
+	guest                                  guestImages
+	kvmGID                                 int
+	keep                                   bool
 }
 
 // cluster is the world of a namespace in a cluster: botcore and the agent
@@ -48,16 +50,17 @@ type cluster struct {
 	dir  string
 	made bool // the namespace is the demo's own
 
-	c                     *client.Client
-	botcoreAt, ledgerAt   string
-	stopForwards          context.CancelFunc
-	forwarding            sync.WaitGroup
-	awmanVersion, hostPod string
+	c                   *client.Client
+	botcoreAt, ledgerAt string
+	stopForwards        context.CancelFunc
+	forwarding          sync.WaitGroup
+	hostPod             string
+	killers             int // how many pods have killed awman
 }
 
 func (c *cluster) title() string {
 	return fmt.Sprintf("Chaos demo in the CLUSTER of the context %s, in the namespace %s and in no other, with botcore and the agent hosts from their charts and awman's real microVMs. "+
-		"It deletes pods in place of processes. The agent in each microVM is a shell script, so no model is called.", c.o.context, c.o.namespace)
+		"It deletes pods in place of the processes of the runner and of botcore. "+agentsAre, c.o.context, c.o.namespace)
 }
 
 func (c *cluster) bound() time.Duration   { return 8 * time.Minute }
@@ -75,14 +78,14 @@ func (c *cluster) host(name string) string {
 	return fmt.Sprintf("%s.%s.svc.cluster.local", name, c.o.namespace)
 }
 
-func (c *cluster) bot() client.NewBot {
-	return client.NewBot{Name: "shop", Runtime: "coder", Refs: map[string]string{"repo": fmt.Sprintf("http://%s:%d/shop.git", c.host("git"), gitPort), "base": "main"}}
+func (c *cluster) bot(runtime string) client.NewBot {
+	return client.NewBot{Name: "shop-" + runtime, Runtime: runtime, Refs: map[string]string{"repo": fmt.Sprintf("http://%s:%d/shop.git", c.host("git"), gitPort), "base": "main"}}
 }
 
-// prompt is the shell script of the kvm world, with the ledger at the port of
-// the pod that the chart's network.hostPorts opens.
-func (c *cluster) prompt(name string, acts []string) string {
-	return guestScript(name, acts, ledgerPort)
+// prompt is that of the kvm world, with the ledger at the port of the pod that the
+// chart's network.hostPorts opens.
+func (c *cluster) prompt(runtime, name string, acts []string) string {
+	return guestPrompt(runtime, name, acts, ledgerPort)
 }
 
 // run runs a program and returns what it printed. If it fails, the error has
@@ -230,7 +233,7 @@ func (c *cluster) start(ctx context.Context) error {
 	repository, tag := splitImage(c.o.botcoreImage)
 	err = c.helmInstall(ctx, "botcore", "botcore", object{
 		"image": object{"repository": repository, "tag": tag}, "replicas": 1, "autoscaling": object{"enabled": false}, "operator": object{"enabled": false},
-		"settings": object{"BOTCORE_LEASE_TTL": "20s"}, "resources": object{"requests": object{"cpu": "100m"}},
+		"settings": object{"BOTCORE_LEASE_TTL": "30s"}, "resources": object{"requests": object{"cpu": "100m"}},
 	}, "-f", filepath.Join(c.o.charts, "botcore", "examples", "values-in-cluster.yaml"))
 	if err != nil {
 		return fmt.Errorf("botcore: %w", err)
@@ -253,7 +256,7 @@ func (c *cluster) start(ctx context.Context) error {
 	c.stopForwards = stop
 	registryAt := freeAddr()
 	c.forward(forwarding, "service/registry", registryAt, registryPort)
-	if err := c.pushGuest(ctx, registryAt); err != nil {
+	if err := c.pushGuests(ctx, registryAt); err != nil {
 		return err
 	}
 	c.ledgerAt, c.botcoreAt = freeAddr(), freeAddr()
@@ -261,7 +264,7 @@ func (c *cluster) start(ctx context.Context) error {
 	c.forward(forwarding, "service/botcore", c.botcoreAt, 8080)
 
 	// The tokens: the runner's in a Secret, and the demo's own.
-	runnerToken, err := c.token(ctx, "runner", "--runtime", "coder", "--tenant", "chaos-demo")
+	runnerToken, err := c.token(ctx, "runner", "--runtime", plain, "--runtime", journaled, "--tenant", "chaos-demo")
 	if err != nil {
 		return err
 	}
@@ -274,25 +277,42 @@ func (c *cluster) start(ctx context.Context) error {
 	}
 	c.c = client.New(client.Config{URL: "http://" + c.botcoreAt, Token: admin})
 
-	// The agent hosts.
+	if err := c.helmInstall(ctx, "hosts", "botcore-agent-hosts", c.hostValues()); err != nil {
+		return fmt.Errorf("the agent hosts: %w", err)
+	}
+	// In the pod of the agent host, this program takes the ledger's port on the
+	// loopback to the ledger. It ends with the pod, and starts again in the next one.
+	c.hostPod = "hosts-botcore-agent-hosts-0"
+	c.keepRunning(forwarding, "guest-way", "exec", c.hostPod, "-c", "runner", "--", "chaosdemo", "forward",
+		"-listen", fmt.Sprintf("127.0.0.1:%d", ledgerPort), "-to", fmt.Sprintf("%s:%d", c.host("ledger"), ledgerPort))
+	return c.hostReady(ctx)
+}
+
+// hostValues are the values of the chart botcore-agent-hosts.
+func (c *cluster) hostValues() object {
 	to := func(app string, port int) object {
 		return object{"to": []object{{"podSelector": object{"matchLabels": object{"app": app}}}}, "ports": []object{{"port": port, "protocol": "TCP"}}}
 	}
-	repository, tag = splitImage(c.o.hostImage)
-	err = c.helmInstall(ctx, "hosts", "botcore-agent-hosts", object{
+	repository, tag := splitImage(c.o.hostImage)
+	repos := []string{fmt.Sprintf("http://%s:%d/*", c.host("git"), gitPort)}
+	return object{
 		"image":    object{"repository": repository, "tag": tag},
 		"replicas": 1,
 		"botcore":  object{"url": fmt.Sprintf("http://botcore.%s.svc:8080", c.o.namespace), "tokenSecret": object{"name": "botcore-runner", "key": "token"}},
-		"runtimes": []object{{"name": "coder", "agent": "scripted", "onInterrupt": "stop", "repos": []string{fmt.Sprintf("http://%s:%d/*", c.host("git"), gitPort)}}},
-		"slots":    1,
-		"guest":    object{"memory": 512, "rootDisk": "2GiB", "mountQuota": "1GiB"},
-		"kvm":      object{"gid": c.o.kvmGID},
+		"runtimes": []object{
+			{"name": plain, "agent": "scripted", "onInterrupt": "stop", "repos": repos},
+			{"name": journaled, "agent": "aw", "journal": true, "manifest": manifestName, "repos": repos},
+		},
+		"slots": 1,
+		"guest": object{"memory": 512, "rootDisk": "2GiB", "mountQuota": "1GiB"},
+		"kvm":   object{"gid": c.o.kvmGID},
 		// The ledger is at a port of the pod's own loopback for the guest, and
 		// this program forwards it from there.
 		"network":     object{"allow": []string{"example.com"}, "hostPorts": []int{ledgerPort}},
 		"agentImages": object{"registry": fmt.Sprintf("%s:%d", c.host("registry"), registryPort), "insecure": true},
 		"awman": object{"config": object{"agents": object{"auth": object{"mode": "none", "refresh": object{"enabled": false}}}},
-			"agents": object{"scripted": scripted}, "resources": object{"requests": object{"cpu": "100m"}}},
+			"agents":    object{"scripted": scripted},
+			"manifests": object{manifestName: awManifest(guestHost, ledgerPort, journalPort)}, "resources": object{"requests": object{"cpu": "100m"}}},
 		"persistence": object{"size": "5Gi", "minFree": "1Gi"},
 		"drain":       object{"timeout": 20},
 		// The chart wants nodes of their own for the hosts. The demo takes any.
@@ -304,16 +324,7 @@ func (c *cluster) start(ctx context.Context) error {
 			"public":      object{"enabled": false},
 			"extraEgress": []object{to("git", gitPort), to("registry", registryPort), to("ledger", ledgerPort)},
 		},
-	})
-	if err != nil {
-		return fmt.Errorf("the agent hosts: %w", err)
 	}
-	// In the pod of the agent host, this program takes the ledger's port on the
-	// loopback to the ledger. It ends with the pod, and starts again in the next one.
-	c.hostPod = "hosts-botcore-agent-hosts-0"
-	c.keepRunning(forwarding, "guest-way", "exec", c.hostPod, "-c", "runner", "--", "chaosdemo", "forward",
-		"-listen", fmt.Sprintf("127.0.0.1:%d", ledgerPort), "-to", fmt.Sprintf("%s:%d", c.host("ledger"), ledgerPort))
-	return c.hostReady(ctx)
 }
 
 func mustJSON(v any) []byte {
@@ -361,15 +372,23 @@ func (c *cluster) keepRunning(ctx context.Context, log string, args ...string) {
 	}()
 }
 
-// pushGuest puts the image of the guests into the namespace's registry, under
-// the name that awman looks for, through a way that only this machine has.
-func (c *cluster) pushGuest(ctx context.Context, registryAt string) error {
+// pushGuests puts the images of the guests into the namespace's registry, under
+// the names that awman looks for, through a way that only this machine has.
+func (c *cluster) pushGuests(ctx context.Context, registryAt string) error {
 	if err := waitFor(ctx, time.Minute, "the way to the registry", func() bool { return dials(registryAt) }); err != nil {
 		return err
 	}
-	name := registryAt + "/awman-shop-scripted:latest"
-	if _, err := c.run(ctx, nil, "docker", "tag", c.o.guest, name); err != nil {
-		return fmt.Errorf("Docker doesn't have the image %s of the guests, which `make chaos-demo-images` builds: %w", c.o.guest, err)
+	for name, image := range c.o.guest.byName() {
+		if err := c.push(ctx, image, registryAt+"/"+name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *cluster) push(ctx context.Context, image, name string) error {
+	if _, err := c.run(ctx, nil, "docker", "tag", image, name); err != nil {
+		return fmt.Errorf("Docker doesn't have the image %s of the guests, which `make chaos-demo-images` builds: %w", image, err)
 	}
 	defer c.run(context.WithoutCancel(ctx), nil, "docker", "rmi", name)
 	var err error
@@ -410,12 +429,6 @@ func (c *cluster) hostReady(ctx context.Context) error {
 	}
 	if _, err := c.kubectl(ctx, nil, "wait", "--for=condition=Ready", "--timeout=600s", "pod/"+c.hostPod); err != nil {
 		return err
-	}
-	if c.awmanVersion == "" {
-		out, _ := c.kubectl(ctx, nil, "exec", c.hostPod, "-c", "runner", "--", "botcore-awman", "version")
-		if _, v, ok := strings.Cut(out, "awman "); ok {
-			c.awmanVersion = strings.TrimSpace(v)
-		}
 	}
 	return c.guestWay(ctx)
 }
@@ -493,12 +506,119 @@ func (c *cluster) sandboxes(ctx context.Context) ([]string, error) {
 	return out, err
 }
 
-func (c *cluster) skip(_ context.Context, victim string) string {
-	if victim == awman {
-		return "The API of Kubernetes can't kill one container of a pod, so awman died with the runner's pod in the step before. " +
-			"What awman " + c.awmanVersion + " does when it alone dies is not shown here."
+// awmanContainer is awman's container in the pod of the agent host, as Kubernetes sees
+// it: its id, how often it has started again, and whether it has started.
+type awmanContainer struct {
+	ContainerID  string `json:"containerID"`
+	RestartCount int    `json:"restartCount"`
+	Started      bool   `json:"started"`
+	node         string
+}
+
+func (c *cluster) awman(ctx context.Context) (awmanContainer, error) {
+	raw, err := c.kubectl(ctx, nil, "get", "pod", c.hostPod, "-o", "json")
+	if err != nil {
+		return awmanContainer{}, err
 	}
-	return ""
+	var pod struct {
+		Spec   struct{ NodeName string }
+		Status struct {
+			// awman's container is a sidecar, and those are among the init containers.
+			InitContainerStatuses []struct {
+				Name string
+				awmanContainer
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(raw), &pod); err != nil {
+		return awmanContainer{}, err
+	}
+	for _, s := range pod.Status.InitContainerStatuses {
+		if s.Name == "awman" {
+			s.node = pod.Spec.NodeName
+			return s.awmanContainer, nil
+		}
+	}
+	return awmanContainer{}, fmt.Errorf("the pod %s has no container awman", c.hostPod)
+}
+
+// killScript kills the first process of a container on a node, which it is told the id
+// of. The kernel then ends all others of the container.
+const killScript = `for p in /proc/[0-9]*; do
+	grep -qs "$1" $p/cgroup && grep -Eqs '^NSpid:.*[[:space:]]1$' $p/status || continue
+	kill -KILL ${p#/proc/} && echo ${p#/proc/}
+	exit
+done
+echo "the node has no process of the container $1" >&2
+exit 1`
+
+// killAwman kills awman alone, and the runner in the same pod goes on. The API of
+// Kubernetes has nothing for that, and in its own container awman is process 1, which
+// the kernel lets nobody kill from inside. So a pod on the same node does it, which
+// sees the node's processes. It has awman's user, and is privileged only because
+// AppArmor may forbid the signal otherwise.
+func (c *cluster) killAwman(ctx context.Context) (string, error) {
+	before, err := c.awman(ctx)
+	if err != nil {
+		return "", err
+	}
+	_, id, ok := strings.Cut(before.ContainerID, "://")
+	if !ok || id == "" {
+		return "", fmt.Errorf("awman's container has the id %q", before.ContainerID)
+	}
+	c.killers++
+	name := fmt.Sprintf("kill-awman-%d", c.killers)
+	err = c.apply(ctx, object{"apiVersion": "v1", "kind": "Pod", "metadata": object{"name": name, "labels": object{"app": "kill-awman"}}, "spec": object{
+		"nodeName": before.node, "hostPID": true, "restartPolicy": "Never",
+		"automountServiceAccountToken": false, "enableServiceLinks": false, "terminationGracePeriodSeconds": 1,
+		"tolerations": []object{{"operator": "Exists"}},
+		"containers": []object{{"name": "kill", "image": c.o.hostImage, "imagePullPolicy": "IfNotPresent", "command": []string{"sh", "-c", killScript, "sh", id},
+			"securityContext": object{"runAsNonRoot": true, "runAsUser": 1000, "runAsGroup": 1000, "privileged": true, "readOnlyRootFilesystem": true}}}}})
+	if err != nil {
+		return "", err
+	}
+	phase := ""
+	err = waitFor(ctx, 3*time.Minute, "the pod "+name+" to kill awman", func() bool {
+		phase, _ = c.kubectl(ctx, nil, "get", "pod", name, "-o", "jsonpath={.status.phase}")
+		if phase == "Succeeded" || phase == "Failed" {
+			return true
+		}
+		time.Sleep(300 * time.Millisecond)
+		return false
+	})
+	said, _ := c.kubectl(ctx, nil, "logs", name)
+	if err == nil && phase != "Succeeded" {
+		err = errors.New("the pod " + name + " could not kill awman")
+	}
+	if err != nil {
+		return "", fmt.Errorf("%w: %s", err, said)
+	}
+	err = waitFor(ctx, 2*time.Minute, "awman's container to be gone", func() bool {
+		now, err := c.awman(ctx)
+		if err != nil || !now.Started || now.ContainerID != before.ContainerID || now.RestartCount > before.RestartCount {
+			return err == nil
+		}
+		time.Sleep(300 * time.Millisecond)
+		return false
+	})
+	return fmt.Sprintf("awman dies (SIGKILL to the process %s on the node %s), and its microVM with it. The runner in the same pod goes on", said, before.node), err
+}
+
+// awmanBack waits until Kubernetes has started awman's container again. It waits longer
+// before each next time.
+func (c *cluster) awmanBack(ctx context.Context) error {
+	err := waitFor(ctx, 6*time.Minute, "Kubernetes to start awman again", func() bool {
+		now, err := c.awman(ctx)
+		if err == nil && now.Started {
+			return true
+		}
+		time.Sleep(300 * time.Millisecond)
+		return false
+	})
+	if err != nil {
+		return err
+	}
+	return c.hostReady(ctx)
 }
 
 func (c *cluster) kill(ctx context.Context, victim string, _ *turn) (string, error) {
@@ -519,6 +639,8 @@ func (c *cluster) kill(ctx context.Context, victim string, _ *turn) (string, err
 	case runner:
 		_, err := c.kubectl(ctx, nil, "delete", "pod", c.hostPod, "--grace-period=1", "--wait=true", "--timeout=120s")
 		return fmt.Sprintf("the runner's pod %s is deleted and gone: the runner is dead, and awman and the microVM with it", c.hostPod), err
+	case awman:
+		return c.killAwman(ctx)
 	case botcore:
 		_, err := c.kubectl(ctx, nil, "delete", "pod", "-l", botcorePods, "--grace-period=1", "--wait=true", "--timeout=120s")
 		return "botcore's pod is deleted and gone", err
@@ -533,6 +655,8 @@ func (c *cluster) restore(ctx context.Context, victim string) (string, error) {
 	case runner:
 		// Kubernetes makes the pod again by itself.
 		return "Kubernetes has made the runner's pod again, with awman", c.hostBack(ctx)
+	case awman:
+		return "Kubernetes has started awman again", c.awmanBack(ctx)
 	case botcore:
 		return "Kubernetes has made botcore's pod again", c.botcoreReady(ctx)
 	}

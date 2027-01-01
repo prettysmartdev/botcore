@@ -6,7 +6,7 @@ You need none of this if your nodes have no KVM. A runner dials out to botcore, 
 
 **This is experimental**, for as long as awman gives its microVM runtime that label.
 
-**The chart isn't released yet.** It is built on awman 0.15.3, and is released only when the awman in it has awman PR #208 (restart recovery and leases). Until then it is for trying, from a checkout of this repository. What is missing without that is in [What is left](#what-is-left).
+**The chart isn't released yet.** Its image has awman 0.16.0, and the runner works with no older one. The chart is released with botcore's first release. Until then it is for trying, from a checkout of this repository. What isn't there yet is in [What is left](#what-is-left).
 
 These pages have the steps for one kind of cluster each:
 
@@ -44,6 +44,18 @@ make agent-host-image AGENT_HOST_IMAGE_TAG=registry.example.com/botcore-agent-ho
 docker push registry.example.com/botcore-agent-host:dev
 ```
 
+### With an awman that you build
+
+The build above takes awman v0.16.0 from its release, and checks its checksum. For trying, it also takes an awman that you have built, for example from awman's `main`:
+
+```sh
+make agent-host-image AWMAN_BINARY=/path/to/awman AGENT_HOST_IMAGE_TAG=registry.example.com/botcore-agent-host:dev
+```
+
+It has to be for Linux on x86-64, with awman's microVMs in it (`--features builtin-runtime`), and has to work with glibc 2.39, which the image has. A binary that was built on a newer system may not start. The image's label `dev.prettysmart.awman.version` and `botcore-awman version` then say `local-` and the start of the binary's checksum, and not the version of a release.
+
+### The values
+
 These values, in a file `agent-hosts.yaml`, have what the chart can't know. It refuses an install in which a required one is missing, and says which. [Its README](../deploy/chart/botcore-agent-hosts/README.md#all-values) has all values:
 
 ```yaml
@@ -54,7 +66,7 @@ botcore:
 runtimes:
   - name: coder
     agent: claude
-    repos: ["https://github.com/acme/*"]   # required: what threads may work on
+    repos: ["https://github.com/acme/*"]   # required: what threads may work on. With agent aw, see "A journal"
 kvm:
   gid: 992                                 # stat -c %g /dev/kvm, on the node
 agentImages:
@@ -259,6 +271,27 @@ awman:
 
 Git works over HTTPS only: the image has no SSH client. awman clones and pushes itself, in its container. The agent in the sandbox gets the files, and needs no login for Git.
 
+## A journal
+
+Without a journal, a turn that loses its runner, its awman or its microVM fails, and the thread's next turn works. **With one, the turn goes on**: the agent starts again in a new microVM, asks for the same calls, and gets back what the finished ones gave. That holds on the same host and on another one.
+
+- Only the agent `aw` can do that. It asks the runner before each call of the model and of a tool, over HTTP at `host.awman.internal:7071`. That is a port on the pod's own loopback, which the chart opens for the microVMs with awman's `network.hostPorts`. It isn't reachable from outside of the pod.
+- A runtime needs `agent: aw`, `journal: true` and the name of a manifest in `awman.manifests`. [The chart's README](../deploy/chart/botcore-agent-hosts/README.md#a-journal) has a whole one, and what has to be in it.
+- **A call that was cut off isn't always repeated.** A call of the model is made again, and so is a tool that only reads. For one that may have taken effect, such as a shell command, the model is told that nobody knows. It is never run a second time by itself.
+- `helm template` refuses what can't work: a journal for another agent, without a manifest or with `network.mode: none`.
+
+### Snapshots of the files
+
+With a journal, the files of a thread are stored after each tool call, as a commit in the thread's own repository, under `refs/awman/snapshots/`. A turn that goes on at another host starts from them.
+
+- **The login for Git needs the right to push these refs.** Whoever may read the repository can fetch them, also files that the agent never committed. awman removes them when they aren't needed any more.
+- Each tool call is a push, and there are more to clean up. An agent with many short calls can reach a limit of your Git server. GitHub, for one, recommends at most 6 pushes in a minute for a repository, and refuses files above 100 MB.
+- If a snapshot isn't stored within 20 seconds, the turn fails. So Git that is slow or down ends turns with a journal.
+- `snapshot: turn` pushes only when a turn ends without its work on the branch. A turn that goes on at another host can then have older files than its finished calls left, so it also needs `allowOlderFiles: true`.
+- They are objects in the thread's clone, too, and take space on [the volume](#the-volume). awman makes none for a clone with more than 10 GiB of Git objects.
+
+Without a journal, a turn that ends without a push also gets a snapshot, if its host lives. Then the thread's next turn has its files on any host.
+
 ## Size and storage
 
 `slots` is how many turns a pod runs at once, and `guest` the size of a microVM. The rest follows from them.
@@ -278,14 +311,14 @@ The sandboxes are child processes of awman, in its container. **If the container
 
 ### The volume
 
-Each pod has a volume of its own, with clones, imported images and the native conversations of agents such as Claude Code. What has to be right is in botcore and in Git. So a lost volume costs time, those conversations, and what an interrupted turn had left in its clone without a push.
+Each pod has a volume of its own, with clones, imported images and the native conversations of agents such as Claude Code. What has to be right is in botcore and in Git. So a lost volume costs time, those conversations, and what an interrupted turn had left in its clone without a push or a snapshot.
 
 - `persistence.enabled: false` puts all of that on the node's disk, and it goes with the pod.
-- `guest.rootDisk` and `guest.mountQuota` limit what one sandbox can write. For each slot the volume needs both, and besides them room for the images and the clones.
+- `guest.rootDisk` and `guest.mountQuota` limit what one sandbox can write. For each slot the volume needs both, and besides them room for the images and the clones. With [snapshots](#snapshots-of-the-files), a clone grows with what its agent changes.
 - When less than `persistence.minFree` is left, the host takes no new threads, and running turns get `drain.timeout` to end. The runner looks every 10 seconds. The pod isn't ready meanwhile, and the log and `doctor` say why. It goes on by itself when there is a tenth more than `minFree`.
 - **Nothing removes the clone of a thread that rests.** It stays until the thread is deleted in botcore, and the host hears of that only while it is connected. A host with too little space isn't, so deleting threads then frees nothing: it needs a larger volume. Watch the space, and count a clone for each thread that you keep.
 - **`helm upgrade` can't change `persistence.size`** of hosts that are there: Kubernetes refuses it. If the storage class allows it, make each claim larger with `kubectl patch pvc`, then delete the StatefulSet with `--cascade=orphan`, which leaves its pods running, and upgrade with the new size.
-- **Only one pod can ever use a volume.** awman 0.15.3 leaves files behind when it is killed, with which it doesn't start again in the new container. The chart deletes them before each start, and with them goes awman's own guard against two daemons on one volume. So the chart makes the claims itself, one for each pod, and takes no claim that is there already. With the access mode `ReadWriteOncePod`, Kubernetes refuses the volume to a second pod, which then stays `Pending` with an Event that names the claim. `ReadWriteOnce` is only for storage that can't do that. With it, never delete a pod with `--force`, and never mount the claim in a pod of your own.
+- **Only one pod can ever use a volume.** awman leaves files behind when it is killed, with which it doesn't start again in the new container: awman #210 (stale awman.pid blocks restart). The chart deletes them before each start, and with them goes awman's own guard against two daemons on one volume. So the chart makes the claims itself, one for each pod, and takes no claim that is there already. With the access mode `ReadWriteOncePod`, Kubernetes refuses the volume to a second pod, which then stays `Pending` with an Event that names the claim. `ReadWriteOnce` is only for storage that can't do that. With it, never delete a pod with `--force`, and never mount the claim in a pod of your own.
 - With `persistence.retain`, the volumes stay when the number of pods goes down or the chart is uninstalled. Delete the claims yourself when you don't need them any more.
 
 ## Drain, scaling and upgrades
@@ -296,7 +329,7 @@ A pod is told to stop when its node is drained, on an upgrade, and when the numb
 
 1. The runner takes no new turns, and gives up the threads that are idle.
 2. Turns that run have `drain.timeout` to end, 480 seconds by default.
-3. Those that are left are told to stop. A turn with a journal is handed over and goes on elsewhere, but that needs a newer awman, see [What is left](#what-is-left). Any other one fails with `the turn lost its runner and its runtime can't replay`, and the thread's next turn works.
+3. Those that are left are told to stop. A turn with [a journal](#a-journal) is handed over and goes on elsewhere. Any other one fails with `the turn lost its runner and its runtime can't replay`, and the thread's next turn works.
 4. The runner cancels every command that still runs, and waits until it is gone. Without that, awman would wait for it until Kubernetes kills the pod.
 5. The runner ends, and then awman, which has nothing left to do.
 
@@ -305,10 +338,8 @@ Steps 3 and 4 take 80 seconds at most. The chart sets the pod's grace period to 
 **A cloud can cut the grace period short.** Spot nodes have two minutes or less, and Cluster Autoscaler by default waits 10 minutes when it removes a node (`--max-graceful-termination-sec`). The chart's default fits into those 10 minutes, and a longer `drain.timeout` doesn't. If the time is too short, the pod is killed in the middle:
 
 - The sandboxes die with awman, and none is left on the node.
-- botcore gives the threads to other hosts when their leases have run out, 30 seconds later by default. A turn without a journal fails.
-- When awman 0.15.3 starts again on that volume, it doesn't run a turn's command again once its agent has started. It does start one that had not got that far. The runner then stops it, and the turn fails.
-- If awman 0.15.3 is killed after an agent has ended and before its files are pushed, it calls the command done when it starts again, and pushes nothing. The runner fails such a turn with `awman ended the agent's command without pushing its work`. The files are in the thread's clone on that host, and the thread's next turn there pushes them. If the thread goes on at another host instead, they stay behind.
-- awman 0.15.3 now and then fails a command whose agent has ended, with `cleanup_timeout`, though nothing was killed: it could not confirm that it had put the agent's settings away. In the tests with microVMs that was one turn in some hundreds. The turn fails, and its files are in the clone like those of the entry above.
+- botcore gives the threads to other hosts when their leases have run out, 30 seconds later by default. A turn with a journal goes on there, and any other one fails.
+- When awman starts again on that volume, it runs none of the old commands again.
 
 So set `drain.timeout` to less than the time that your nodes really have, minus 90 seconds.
 
@@ -319,6 +350,35 @@ kubectl drain NODE --ignore-daemonsets --delete-emptydir-data --timeout=15m
 ```
 
 A PodDisruptionBudget lets one agent host go at a time. It counts for drains, and not when you lower the number of pods.
+
+### When awman or the runner is killed
+
+Both start again in the same pod. What becomes of a turn that ran:
+
+| | With a journal | Without one |
+|---|---|---|
+| awman is killed, with its microVMs | The runner starts the agent again in a new microVM. After three starts it gives up, and the turn fails | The turn fails with `awman stopped the agent's command before it was done (daemon_restarted)`, or another code. The agent isn't started again |
+| The runner is killed | awman stops the microVM, and the turn goes on at the next runner | The same, but the turn fails |
+
+- **If awman is killed after an agent has ended and before its files are pushed, it can call the command done and push nothing**: awman #211 (restart marks unpushed work as done). So the runner looks for that itself. With a journal it starts the agent once more, which has nothing left to do, and awman pushes. Without one, the turn fails with `awman ended the agent's command without pushing its work`. The files are in the thread's clone on that host, and in a snapshot if one could be stored.
+- In the tests with awman 0.15.3, one turn in some hundreds failed with `cleanup_timeout` though nothing was killed: awman could not confirm that it had put the agent's settings away. Whether awman 0.16 does that hasn't been measured.
+
+### Leases
+
+**Only one runner works for a thread at a time, also when one is dead, hangs or is cut off.** Two leases see to it. botcore's says which runner has the thread. awman's, which the runner takes for each turn, says who may work in the thread's session, and awman stops the microVM of an owner that doesn't renew it. awman's always ends first:
+
+| After the last renewal of botcore's lease | With the default of 30 seconds |
+|---|---|
+| The runner no longer relies on it, and gives awman's back | 20 s |
+| awman's lease is over at the latest, if the runner can't do even that | 26 s |
+| The microVM is gone at the latest | 28 s |
+| botcore gives the thread to another runner | 30 s |
+
+- **`BOTCORE_LEASE_TTL` has to be 18 seconds or more.** With less there is no room for this, and the runner opens no thread.
+- **Don't make it shorter than the default without a reason.** awman's lease is a third of it less 4 seconds, and awman writes each renewal to its disk. With 30 seconds the disk may be stuck for up to 4 seconds before a healthy turn loses its microVM, and with 20 for less than 2. On a slow disk, make it longer.
+- It needs an awman that lives. If awman is dead, so are its microVMs, which are its child processes.
+- What the agent has already sent to somebody else can't be taken back.
+- They don't help against a microVM that hangs under a runner that lives. See [A time limit on turns](#a-time-limit-on-turns).
 
 ### Upgrades
 
@@ -511,7 +571,9 @@ Only what somebody ran is in this table. A cluster that isn't in it is untested,
 | EKS | | | | **Untested** |
 | AKS Standard | | | | **Untested** |
 
-So a real agent with a model isn't in the table yet, nor is a cloud, nor a push to GitHub with a token. A drained and a lost node with microVMs are in the row of the virtual machine alone: in CI those two ran with the stand-in, and run with microVMs at night. arm64 can't work yet: awman's microVM runtime doesn't have it on Linux.
+**awman 0.16 isn't in the table yet**, and neither are leases, a journal in a pod and snapshots. The rows are from awman 0.15.3, which has none of them.
+
+A real agent with a model isn't in it either, nor is a cloud, nor a push to GitHub with a token. A drained and a lost node with microVMs are in the row of the virtual machine alone: in CI those two ran with the stand-in, and run with microVMs at night. arm64 can't work yet: awman's microVM runtime doesn't have it on Linux.
 
 ### Measured
 
@@ -531,9 +593,8 @@ On the machine of the last two rows, a cloud virtual machine with 4 vCPUs (Haswe
 
 ## What is left
 
-These need an awman that isn't released yet, and come with the change to it:
-
-- **Leases.** If a runner dies and doesn't come back while its awman lives on, nothing stops the sandbox until its command ends. Meanwhile another host can have the thread. In a pod the runner's container is started again at once, and cancels what is left before it takes work, so the gap is small. awman's leases close it.
-- **Restart recovery.** When awman 0.15.3 starts again, a turn whose agent had started is lost.
-- **aw with the journal.** With it, an interrupted turn goes on where it was, on another host too. Until then an interrupted turn fails, and the next one works. The chart already has the keys for it in `runtimes`, such as `journal`, and they don't work with awman 0.15.3.
-- **Snapshots.** Until then, the files of an interrupted turn are only on the volume of its host. Another host starts from the thread's branch, as it was last pushed.
+- **A release of awman v0.16.0.** The chart and its image are published only with it.
+- **An interrupted turn without a journal stops.** `onInterrupt` has only `stop`. That the agent goes on in its conversation (`continue`) or does the prompt again (`rerun`) is planned.
+- **awman #210 (stale awman.pid blocks restart).** Until it is fixed, the chart deletes awman's old files before each start.
+- **awman #211 (restart marks unpushed work as done).** Until it is fixed, the runner looks for unpushed work itself.
+- **A microVM that hangs** isn't noticed. Only a [time limit](#a-time-limit-on-turns) ends such a turn.

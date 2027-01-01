@@ -29,8 +29,9 @@ const (
 	token = "token-of-the-kill-tests"
 	repo  = "https://git.example/secret-team/secret-app.git"
 	// lease is botcore's lease in most tests. A turn whose runner died ends when
-	// that has run out, so it sets how long a test takes.
-	lease = 2 * time.Second
+	// that has run out, so it sets how long a test takes. awman's lease has to fit
+	// into the last third of it, and outlast a moment in which the machine is busy.
+	lease = 3 * time.Second
 	// stopTakes is how long the stand-in needs to stop a cancelled sandbox. A
 	// container isn't gone at once either, and a runner that didn't wait for it
 	// would not be noticed otherwise.
@@ -55,9 +56,10 @@ type env struct {
 	// journaled has each machine's runtime keep a journal, on a port of its own.
 	journaled bool
 	// settings go to the top of the configuration of each runner that is added, and
-	// stopTakes is how long its awman needs to stop a sandbox.
-	settings  string
-	stopTakes time.Duration
+	// stopTakes is how long its awman needs to stop a sandbox. killTakes is the same for
+	// one whose lease has ended, which gets no time to end by itself.
+	settings             string
+	stopTakes, killTakes time.Duration
 
 	mu    sync.Mutex
 	turns []*turn
@@ -184,7 +186,7 @@ func (e *env) addMachine(url string) *machine {
 	m := e.newMachine(url, "api.sock")
 	socket := filepath.Join(m.dir, "api.sock")
 	m.daemon = &proc{name: "awman", path: filepath.Join(bin, "fakeawman"), args: []string{m.dir, filepath.Join(bin, "fakeagent")},
-		log: filepath.Join(e.dir, fmt.Sprintf("awman-%d.log", n)), env: []string{"KILLTEST_LEDGER=" + e.ledger.srv.URL, "KILLTEST_STOP_TAKES=" + e.stopTakes.String()}}
+		log: filepath.Join(e.dir, fmt.Sprintf("awman-%d.log", n)), env: []string{"KILLTEST_LEDGER=" + e.ledger.srv.URL, "KILLTEST_STOP_TAKES=" + e.stopTakes.String(), "KILLTEST_KILL_TAKES=" + e.killTakes.String()}}
 	e.start(m.daemon)
 	api, err := daemon.Dial(socket)
 	if err != nil {
@@ -228,8 +230,9 @@ func (m *machine) newRunner(name string) *proc {
 		log: filepath.Join(m.e.dir, name+".log"),
 		// After two thirds of the lease the SDK ends a turn. What is left of the
 		// lease has to be enough to stop the command.
+		// awman may be away for longer than a test keeps it away.
 		env: []string{"BOTCORE_TOKEN=" + token, "KILLTEST_POLL=20ms", "KILLTEST_SETTLE=50ms",
-			"KILLTEST_CANCEL_WAIT=" + (m.e.lease / 4).String(), "KILLTEST_DAEMON_WAIT=2s"}}
+			"KILLTEST_CANCEL_WAIT=" + (m.e.lease / 4).String(), "KILLTEST_DAEMON_WAIT=5s"}}
 }
 
 // freeAddr returns an address that nobody listens on. The system gives its port

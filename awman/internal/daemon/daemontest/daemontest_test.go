@@ -72,101 +72,132 @@ func hold(release chan struct{}) Agent {
 	}
 }
 
-// A command with a profile whose agent ran when the daemon died is never run
-// again. Its sandbox goes on, and keeps the profile until it is gone.
+// A prompt whose agent ran when the daemon died is never run again by itself. Its
+// sandbox goes on while the daemon is dead, and the next command waits until awman has
+// stopped it.
 func TestRestartLosesARun(t *testing.T) {
-	d := Start(t)
-	c := d.Client()
-	release := make(chan struct{})
-	var acted atomic.Int32
-	d.Agent(func(ctx context.Context, r *Run) error {
-		if r.Prompt != "long" {
-			return nil
-		}
-		r.Output("before")
-		<-release
-		return r.Do(func() { acted.Add(1) })
-	})
-	s := newSession(t, c)
-	long := submit(t, c, s, "p", "long")
-	queued := submit(t, c, s, "p", "queued")
-	wait(t, "the agent", func() bool { return len(d.Alive()) == 1 })
+	for _, profile := range []string{"p", ""} {
+		t.Run("profile "+profile, func(t *testing.T) {
+			d := Start(t)
+			c := d.Client()
+			dead, back := make(chan struct{}), make(chan struct{})
+			var acted, late atomic.Int32
+			d.Agent(func(ctx context.Context, r *Run) error {
+				if r.Prompt != "long" {
+					if n := len(d.Alive()); n != 1 {
+						t.Errorf("%d sandboxes run in one session", n)
+					}
+					return nil
+				}
+				<-dead
+				if err := r.Do(func() { acted.Add(1) }); err != nil {
+					return err
+				}
+				close(back)
+				<-ctx.Done()
+				if r.Do(func() { late.Add(1) }) != ErrGone {
+					t.Error("the old sandbox still acts")
+				}
+				return ctx.Err()
+			})
+			s := newSession(t, c)
+			long := submit(t, c, s, profile, "long")
+			queued := submit(t, c, s, profile, "queued")
+			wait(t, "the agent", func() bool { return len(d.Alive()) == 1 })
 
-	d.Kill()
-	if _, err := c.Command(t.Context(), long); err == nil || daemon.Code(err) != "" {
-		t.Fatalf("a dead daemon answered: %v", err)
-	}
-	d.Restart()
+			d.SlowKill(30 * time.Millisecond)
+			d.Kill()
+			if _, err := c.Command(t.Context(), long); err == nil || daemon.Code(err) != "" {
+				t.Fatalf("a dead daemon answered: %v", err)
+			}
+			close(dead)
+			<-back
+			d.Restart()
 
-	got := ended(t, c, long)
-	if got.Status != daemon.Failed || got.Attempt != 1 || got.Result.FailureCode != "execution_lost" ||
-		got.Result.Sandbox != daemon.SandboxLeft || got.Result.Conversation != "" {
-		t.Fatalf("the lost command is %+v, %+v", got, got.Result)
-	}
-	if !slices.Equal(d.Alive(), []string{long}) {
-		t.Fatalf("alive: %v", d.Alive())
-	}
-	if q := ended(t, c, queued); q.Result.FailureCode != "settings_profile_busy" {
-		t.Fatalf("a second agent got the profile: %+v", q.Result)
-	}
-	// Another profile is free.
-	if o := ended(t, c, submit(t, c, s, "other", "x")); o.Status != daemon.Done {
-		t.Fatalf("the other profile: %+v", o.Result)
-	}
-
-	close(release)
-	wait(t, "the end of the lost sandbox", func() bool { return len(d.Alive()) == 0 })
-	if acted.Load() != 1 {
-		t.Fatal("the lost sandbox could not act")
-	}
-	// awman looks after a command, so the first one still fails.
-	if o := ended(t, c, submit(t, c, s, "p", "y")); o.Result.FailureCode != "settings_profile_busy" {
-		t.Fatalf("the first after the sandbox: %+v", o.Result)
-	}
-	if o := ended(t, c, submit(t, c, s, "p", "z")); o.Status != daemon.Done {
-		t.Fatalf("the second after the sandbox: %+v", o.Result)
-	}
-	if d.Starts("long") != 1 || d.Starts("queued") != 0 {
-		t.Fatalf("started long %d times and queued %d times", d.Starts("long"), d.Starts("queued"))
+			got := ended(t, c, long)
+			if got.Status != daemon.Failed || got.Attempt != 1 || got.Result.FailureCode != daemon.ExecutionLost || got.Result.Conversation != "" {
+				t.Fatalf("the lost command is %+v, %+v", got, got.Result)
+			}
+			if q := ended(t, c, queued); q.Status != daemon.Done {
+				t.Fatalf("the queued one: %+v", q.Result)
+			}
+			if d.Starts("long") != 1 || d.Starts("queued") != 1 || acted.Load() != 1 || late.Load() != 0 {
+				t.Fatalf("started long %d times and queued %d times", d.Starts("long"), d.Starts("queued"))
+			}
+		})
 	}
 }
 
+// A prompt that awman had taken from its queue ends in the same way before its
+// sandbox starts.
+func TestRestartBeforeTheSandbox(t *testing.T) {
+	d := Start(t)
+	c := d.Client()
+	d.HoldLaunch(true)
+	id := submit(t, c, newSession(t, c), "p", "x")
+	wait(t, "the command to run", func() bool { return d.Commands()[0].Status == daemon.Running })
+	d.Kill()
+	d.HoldLaunch(false)
+	d.Restart()
+	if got := ended(t, c, id); got.Result.FailureCode != daemon.ExecutionLost || d.Starts("x") != 0 {
+		t.Fatalf("got %+v after %d starts", got.Result, d.Starts("x"))
+	}
+}
+
+// awman can die after it noted that an agent ended well, and before it pushed the work.
+// It calls the command done then, and says nothing of a push.
+func TestRestartBeforeThePush(t *testing.T) {
+	d := Start(t)
+	c := d.Client()
+	d.BeforePush(func(string) { d.Restart() })
+	d.Agent(func(_ context.Context, r *Run) error {
+		r.Conversation("conversation-1")
+		r.Commit("c0ffee42")
+		return nil
+	})
+	s := newSession(t, c)
+	got := ended(t, c, submit(t, c, s, "p", "x"))
+	if got.Status != daemon.Done || got.Result.PushTried || got.Result.Pushed || got.Result.Commit != "" || got.Result.Conversation != "conversation-1" {
+		t.Errorf("got %+v, %+v", got, got.Result)
+	}
+	// One without a record of its run is lost, whatever its agent had done.
+	got = ended(t, c, submit(t, c, s, "", "y"))
+	if got.Status != daemon.Failed || got.Result.FailureCode != daemon.ExecutionLost {
+		t.Errorf("got %+v, %+v", got, got.Result)
+	}
+	d.BeforePush(nil)
+	got = ended(t, c, submit(t, c, s, "p", "z"))
+	if got.Status != daemon.Done || !got.Result.Pushed {
+		t.Errorf("got %+v, %+v", got, got.Result)
+	}
+}
+
+// It runs again only if the caller asked for that.
 func TestRestartRunsAgain(t *testing.T) {
-	for _, tc := range []struct {
-		name, profile string
-		held          bool
-		starts        int
-	}{
-		{"no profile", "", false, 2},
-		{"a profile, before the sandbox started", "p", true, 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			d := Start(t)
-			c := d.Client()
-			var first atomic.Pointer[Run]
-			d.Agent(func(ctx context.Context, r *Run) error {
-				if r.Attempt == 1 {
-					first.Store(r)
-					<-ctx.Done()
-				}
-				return nil
-			})
-			d.HoldLaunch(tc.held)
-			id := submit(t, c, newSession(t, c), tc.profile, "x")
-			wait(t, "the command to run", func() bool {
-				return d.Commands()[0].Status == daemon.Running && (tc.held || first.Load() != nil)
-			})
-			d.Kill()
-			d.HoldLaunch(false)
-			d.Restart()
-			got := ended(t, c, id)
-			if got.Status != daemon.Done || got.Attempt != 2 || d.Starts("x") != tc.starts {
-				t.Fatalf("got %+v after %d starts", got, d.Starts("x"))
-			}
-			if r := first.Load(); r != nil && (r.Alive() || r.Do(func() { t.Error("acted") }) != ErrGone) {
-				t.Error("the old sandbox still acts")
-			}
-		})
+	d := Start(t)
+	c := d.Client()
+	var first atomic.Pointer[Run]
+	d.Agent(func(ctx context.Context, r *Run) error {
+		if r.Attempt == 1 {
+			first.Store(r)
+			<-ctx.Done()
+		}
+		return nil
+	})
+	status, out := ask(t, d, "POST", "/worker/commands", "", map[string]any{
+		"session_id": newSession(t, c), "subcommand": "exec prompt", "args": []string{"--agent=claude", "--", "x"}, "on_restart": "rerun",
+	})
+	if status != 202 {
+		t.Fatalf("%d, %v", status, out)
+	}
+	wait(t, "the agent", func() bool { return first.Load() != nil })
+	d.Restart()
+	got := ended(t, c, out["id"].(string))
+	if got.Status != daemon.Done || got.Attempt != 2 || d.Starts("x") != 2 {
+		t.Fatalf("got %+v after %d starts", got, d.Starts("x"))
+	}
+	if r := first.Load(); r.Alive() || r.Do(func() { t.Error("acted") }) != ErrGone {
+		t.Error("the old sandbox still acts")
 	}
 }
 
@@ -220,8 +251,8 @@ func TestCancel(t *testing.T) {
 	}
 }
 
-// If the daemon dies while it cancels, the command counts as cancelled and
-// nobody has stopped the sandbox.
+// If the daemon dies while it cancels, the command counts as cancelled, and awman
+// stops the sandbox when it is back.
 func TestRestartDuringCancel(t *testing.T) {
 	d := Start(t)
 	c := d.Client()
@@ -233,7 +264,7 @@ func TestRestartDuringCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.Restart()
-	if got := ended(t, c, id); got.Status != daemon.Cancelled || got.Result.Sandbox != daemon.SandboxLeft || len(d.Alive()) != 1 {
+	if got := ended(t, c, id); got.Status != daemon.Cancelled || got.Result.Sandbox != daemon.SandboxLeft || len(d.Alive()) != 0 {
 		t.Fatalf("got %+v, %+v", got, got.Result)
 	}
 }
@@ -431,7 +462,7 @@ func TestClose(t *testing.T) {
 	s := newSession(t, c)
 	running, queued := submit(t, c, s, "p", "x"), submit(t, c, s, "p", "y")
 	wait(t, "the agent", func() bool { return len(d.Alive()) == 1 })
-	if err := c.CloseSession(t.Context(), s); err != nil {
+	if err := c.CloseSession(t.Context(), s, daemon.NoLease); err != nil {
 		t.Fatal(err)
 	}
 	if got := d.Sessions()[0].Status; got != closing {

@@ -2,7 +2,8 @@
 # Checks an image of the agent hosts without a cluster and without KVM: that it has what
 # the chart runs, that it isn't root, and that it says what it was built from.
 #
-# Usage: try-image.sh IMAGE AWMAN_VERSION [VERSION COMMIT], which the image then has to be
+# Usage: try-image.sh IMAGE AWMAN_VERSION [VERSION COMMIT], which the image then has to be.
+# AWMAN_VERSION is local-… for an awman of AWMAN_BINARY, see the Makefile.
 set -eu
 image=$1 awman=$2 version=${3:-} commit=${4:-}
 
@@ -25,7 +26,13 @@ if [ -n "$version" ]; then
 fi
 [ "$(echo "$said" | sed -n 2p)" = "awman $awman" ] || fail "botcore-awman version doesn't say awman $awman in its second line"
 [ "$(label dev.prettysmart.awman.version)" = "$awman" ] || fail "the label has another awman than $awman"
-[ "$(strict --env AWMAN_HOME=/tmp/awman --tmpfs /tmp "$image" awman --version)" = "awman ${awman#v}" ] || fail "awman isn't $awman"
+runs=$(strict --env AWMAN_HOME=/tmp/awman --tmpfs /tmp "$image" awman --version) || fail "awman doesn't start"
+case $awman in
+local-*) # What it says of itself is not what it was built from. The checksum in the name is.
+	[ "$(strict "$image" sha256sum /usr/local/bin/awman | cut -c 1-12)" = "${awman#local-}" ] || fail "awman isn't $awman"
+	echo "$runs, which isn't a release" ;;
+*) [ "$runs" = "awman ${awman#v}" ] || fail "awman isn't $awman" ;;
+esac
 
 strict "$image" git --version
 strict "$image" sh -c 'test -s /etc/ssl/certs/ca-certificates.crt' || fail "it has no certificate authorities"

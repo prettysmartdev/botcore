@@ -126,7 +126,7 @@ kubectl -n registry port-forward svc/registry 5000:5000
 
 ## 8. The agent's image
 
-In a checkout of **your** repository, with awman 0.15.3 [installed](https://github.com/prettysmartdev/awman/releases/tag/v0.15.3):
+In a checkout of **your** repository, with awman 0.16.0 [installed](https://github.com/prettysmartdev/awman/releases/tag/v0.16.0):
 
 ```sh
 awman init --agent claude    # writes Dockerfile.dev and .awman/Dockerfile.claude

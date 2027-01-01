@@ -11,6 +11,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/prettysmartdev/botcore/awman/internal/daemon"
@@ -159,16 +161,26 @@ type standin struct {
 
 func (s *standin) title() string {
 	return "Chaos demo with STAND-INS for awman and the sandbox, because " + s.why + ". " +
-		"botcore, the runner and the ledger are real; a sandbox is a group of processes. It says nothing about a real awman or a microVM."
+		"botcore, the runner and the ledger are real; a sandbox is a group of processes, and awman's death and aw are played. It says nothing about a real awman, aw or a microVM."
 }
 
 func (s *standin) bound() time.Duration { return time.Minute }
 
-func (s *standin) bot() client.NewBot {
-	return client.NewBot{Name: "coder", Runtime: "coder", Refs: map[string]string{"repo": "https://git.example/demo/shop.git"}}
+func (s *standin) bot(runtime string) client.NewBot {
+	return client.NewBot{Name: runtime, Runtime: runtime, Refs: map[string]string{"repo": "https://git.example/demo/shop.git"}}
 }
 
-func (s *standin) prompt(name string, acts []string) string { return script.Steps(name, acts).Prompt }
+func (s *standin) prompt(runtime, name string, acts []string) string {
+	if runtime == plain {
+		return script.Steps(name, acts).Prompt
+	}
+	// What the model of the journaled fakeagent answers: one call at a time.
+	lines := []string{"# " + name}
+	for _, act := range acts {
+		lines = append(lines, "ask act:"+act)
+	}
+	return strings.Join(lines, "\n")
+}
 
 func (s *standin) start(ctx context.Context) error {
 	if err := s.need("botcore", "runner", "fakeawman", "fakeagent"); err != nil {
@@ -183,12 +195,28 @@ func (s *standin) start(ctx context.Context) error {
 		return err
 	}
 	s.socket = filepath.Join(machine, "api.sock")
+	journal := freeAddr()
+	_, journalPort, _ := strings.Cut(journal, ":")
 	s.daemon = &proc{name: "the stand-in for awman", path: filepath.Join(s.bin, "fakeawman"), args: []string{machine, filepath.Join(s.bin, "fakeagent")},
-		log: filepath.Join(s.dir, "awman.log"), env: []string{"KILLTEST_LEDGER=" + s.ledger(), "KILLTEST_STOP_TAKES=150ms"}}
+		log: filepath.Join(s.dir, "awman.log"), env: []string{"KILLTEST_LEDGER=" + s.ledger(), "KILLTEST_STOP_TAKES=150ms", "KILLTEST_JOURNAL=http://" + journal}}
 	if err := s.startDaemon(ctx); err != nil {
 		return err
 	}
-	config := fmt.Sprintf("botcore = %q\nawman_socket = %q\nmax_threads = 4\n[[runtime]]\nname = \"coder\"\nagent = \"claude\"\n", "http://"+s.botcoreAt, s.socket)
+	config := fmt.Sprintf(`botcore = %q
+awman_socket = %q
+max_threads = 4
+journal_port = %s
+
+[[runtime]]
+name = %q
+agent = "claude"
+
+[[runtime]]
+name = %q
+agent = "aw"
+journal = true
+manifest = %q
+`, "http://"+s.botcoreAt, s.socket, journalPort, plain, journaled, manifestName)
 	file := filepath.Join(machine, "runner.toml")
 	if err := os.WriteFile(file, []byte(config), 0o600); err != nil {
 		return err
@@ -197,25 +225,50 @@ func (s *standin) start(ctx context.Context) error {
 	// waits for much longer than a demo should take.
 	s.run = &proc{name: "the runner", path: filepath.Join(s.bin, "runner"), args: []string{file}, log: filepath.Join(s.dir, "runner.log"),
 		env: []string{"BOTCORE_TOKEN=" + token, "KILLTEST_POLL=20ms", "KILLTEST_SETTLE=50ms",
-			"KILLTEST_CANCEL_WAIT=" + (s.lease / 4).String(), "KILLTEST_DAEMON_WAIT=2s"}}
+			"KILLTEST_CANCEL_WAIT=" + (s.lease / 4).String(), "KILLTEST_DAEMON_WAIT=2s",
+			"KILLTEST_STOP_WAIT=5s", "KILLTEST_SNAPSHOT_WAIT=5s"}}
 	return s.run.start()
 }
 
 func (s *standin) startDaemon(ctx context.Context) error {
-	// A daemon that was killed leaves its socket behind.
-	_ = os.Remove(s.socket)
 	if err := s.daemon.start(); err != nil {
 		return err
 	}
+	return s.answers(ctx, true)
+}
+
+// answers waits until the stand-in for awman answers, or until it does no more.
+func (s *standin) answers(ctx context.Context, want bool) error {
 	api, err := daemon.Dial(s.socket)
 	if err != nil {
 		return err
 	}
 	defer api.Close()
-	return waitFor(ctx, 30*time.Second, "the stand-in for awman to answer (see "+s.daemon.log+")", func() bool {
+	what := "the stand-in for awman to answer"
+	if !want {
+		what = "the stand-in for awman to be dead"
+	}
+	return waitFor(ctx, 30*time.Second, what+" (see "+s.daemon.log+")", func() bool {
 		_, err := api.Status(ctx)
-		return err == nil
+		return (err == nil) == want
 	})
+}
+
+// die has the stand-in play awman's death, and back has it play that awman starts
+// again. Its process goes on in between, because it keeps in its memory what
+// awman keeps on a disk.
+func (s *standin) die(ctx context.Context) error {
+	if err := s.daemon.signal(syscall.SIGUSR1); err != nil {
+		return err
+	}
+	return s.answers(ctx, false)
+}
+
+func (s *standin) back(ctx context.Context) error {
+	if err := s.daemon.signal(syscall.SIGUSR2); err != nil {
+		return err
+	}
+	return s.answers(ctx, true)
 }
 
 func (s *standin) stop(keep bool) {
@@ -257,17 +310,6 @@ func (s *standin) sandboxes(context.Context) ([]string, error) {
 	return out, err
 }
 
-func (s *standin) skip(_ context.Context, victim string) string {
-	switch victim {
-	case awman:
-		return "The stand-in keeps nothing on a disk and forgets its sessions when it dies, so its kill would say nothing about awman. " +
-			"`-kill-awman yes` kills it all the same, and the thread then can't go on."
-	case machine:
-		return "The stand-in for awman keeps nothing on a disk, so it would not come back as a machine does."
-	}
-	return ""
-}
-
 func (s *standin) kill(ctx context.Context, victim string, t *turn) (string, error) {
 	switch victim {
 	case sandbox:
@@ -275,17 +317,21 @@ func (s *standin) kill(ctx context.Context, victim string, t *turn) (string, err
 	case runner:
 		return fmt.Sprintf("the runner dies (SIGKILL to the process %d)", s.run.pid()), s.run.crash()
 	case awman:
-		return fmt.Sprintf("the stand-in for awman dies (SIGKILL to the process %d)", s.daemon.pid()), s.daemon.crash()
+		// The sandbox goes on until the next start, which stops it.
+		return "the stand-in for awman dies (it plays that, and keeps what awman has on its disk)", s.die(ctx)
 	case botcore:
 		return fmt.Sprintf("botcore dies (SIGKILL to the process %d)", s.core.pid()), s.core.crash()
 	case machine:
 		// As if the machine lost its power: nothing is told, and nothing waits for
 		// anything else. Only the ledger, which is the world outside, goes on.
-		pids, _ := s.killSandbox(ctx, t)
+		// The sandbox is last here: awman would hear of its end otherwise.
 		s.run.kill()
-		s.daemon.kill()
+		if err := s.die(ctx); err != nil {
+			return "", err
+		}
 		s.core.kill()
-		return "everything dies at once, as on a machine that loses its power: botcore, the stand-in for awman, the runner, and " + pids, nil
+		pids, err := s.killSandbox(ctx, t)
+		return "everything dies at once, as on a machine that loses its power: botcore, the runner, the stand-in for awman (it plays that), and " + pids, err
 	}
 	return "", errors.New("no such victim")
 }
@@ -315,11 +361,11 @@ func (s *standin) restore(ctx context.Context, victim string) (string, error) {
 	case runner:
 		return "the runner", s.run.start()
 	case awman:
-		return "the stand-in for awman", s.startDaemon(ctx)
+		return "the stand-in for awman", s.back(ctx)
 	case botcore:
 		return "botcore", s.startBotcore(ctx)
 	case machine:
-		if err := s.startDaemon(ctx); err != nil {
+		if err := s.back(ctx); err != nil {
 			return "", err
 		}
 		if err := s.startBotcore(ctx); err != nil {

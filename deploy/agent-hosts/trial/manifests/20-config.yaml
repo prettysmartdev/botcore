@@ -20,9 +20,10 @@ data:
           "mountQuota": "1GiB",
           "imageSource": {"type": "registry", "registry": "registry.agent-hosts-trial.svc.cluster.local:5000"},
           "registries": {"registry.agent-hosts-trial.svc.cluster.local:5000": {"insecure": true}},
-          "network": {"mode": "allowlist", "allow": ["example.com"], "hostPorts": [8765]}
+          "network": {"mode": "allowlist", "allow": ["example.com"]}
         }
       },
+      "network": {"hostPorts": [8765]},
       "daemon": {
         "maxConcurrentJobs": 2,
         "features": {

@@ -86,7 +86,7 @@ func TestSessionClosedAfterCancel(t *testing.T) {
 	two := s.cancelled(s.newThread(), "two")
 	files := s.left(two)
 	b, _ := s.ran(two)
-	if err := h.d.Client().CloseSession(s.ctx, b.session); err != nil {
+	if err := h.d.Client().CloseSession(s.ctx, b.session, daemon.NoLease); err != nil {
 		t.Fatal(err)
 	}
 	next := s.submit(two.thread, work("next", good))

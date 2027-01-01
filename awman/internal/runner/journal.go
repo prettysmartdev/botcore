@@ -46,12 +46,11 @@ func (r *Runtime) Fits(st daemon.Status) error {
 	return nil
 }
 
-// reach asks awman whether it still has what a journal needs, and notes the
-// address on which its sandboxes can reach one.
+// reach asks awman whether it still has what the runner needs, and with a journal
+// notes the address on which its sandboxes can reach one. It is asked for each turn:
+// awman can be another one since the runner started, and one without leases would
+// take the turn's command without a word on the lease that is missing.
 func (s *session) reach(ctx context.Context) error {
-	if !s.rt.cfg.Journal {
-		return nil
-	}
 	st, err := s.rt.api.Status(ctx)
 	switch {
 	case err != nil && ctx.Err() != nil:
@@ -59,9 +58,16 @@ func (s *session) reach(ctx context.Context) error {
 	case err != nil:
 		return fmt.Errorf("asking awman what it can do: %w", clean(err))
 	}
+	if !st.Leases {
+		return errNoLeases
+	}
+	if missing := st.Missing(); len(missing) > 0 {
+		return fmt.Errorf("the awman on this machine lacks what the runner needs (%s): install a newer one, and turn its worker feature on", strings.Join(missing, ", "))
+	}
 	if err := s.rt.Fits(st); err != nil {
 		return err
 	}
+	s.rt.learn(st)
 	s.address = st.HostAddress
 	return nil
 }

@@ -74,8 +74,8 @@ const ExitWait = 30 * time.Second
 //
 // A turn that is stopped cancels its own command. This is for what that missed:
 // awman was away, or slower than the turn could wait. It matters where awman ends
-// together with the runner, as in a pod. awman starts a command that hadn't begun, and
-// one that it can't tell from that, again when it is back, and nobody would follow it.
+// together with the runner, as in a pod. awman starts a command that hadn't begun when
+// it is back, if the lease hasn't run out by then, and nobody would follow it.
 //
 // Unlike Clean it doesn't give up at the first error, because there is no later try.
 // The error says what is left.

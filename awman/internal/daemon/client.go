@@ -98,7 +98,14 @@ func (c *Client) CreateSession(ctx context.Context, key string, s NewSession) (S
 	if key == "" {
 		return Session{}, errNoKey
 	}
-	body := wireNewSession{Type: "remote", Repo: s.Repo, Branch: s.Branch, Base: s.Base, Push: s.Push, Labels: s.Labels}
+	body := wireNewSession{Type: "remote", Repo: s.Repo, Branch: s.Branch, Base: s.Base, Push: s.Push, Labels: s.Labels, Agents: s.Agents}
+	if s.Lease != nil {
+		l, err := s.Lease.wire()
+		if err != nil {
+			return Session{}, err
+		}
+		body.Lease = l
+	}
 	switch {
 	case s.SnapshotKey != "":
 		body.Snapshots = &wireSnapshots{Key: s.SnapshotKey, From: s.SnapshotFrom}
@@ -139,15 +146,68 @@ func (c *Client) Session(ctx context.Context, id string) (Session, error) {
 
 // CloseSession closes a session. It is no error if awman doesn't know it. awman
 // cancels what is queued, and deletes the clone once nothing runs in it.
-func (c *Client) CloseSession(ctx context.Context, id string) error {
+func (c *Client) CloseSession(ctx context.Context, id string, epoch uint64) error {
 	path, err := item("/worker/sessions/", id, "")
 	if err != nil {
 		return err
 	}
-	_, err = c.call(ctx, request{method: "DELETE", path: path, header: repeatable()}, nil)
+	q, err := epochQuery(epoch)
+	if err != nil {
+		return err
+	}
+	_, err = c.call(ctx, request{method: "DELETE", path: path, query: q, header: repeatable()}, nil)
 	if NotFound(err) {
 		return nil
 	}
+	return err
+}
+
+// epochQuery names an epoch in a request's address, or nothing for NoLease.
+func epochQuery(epoch uint64) (url.Values, error) {
+	switch {
+	case epoch == NoLease:
+		return nil, nil
+	case epoch > MaxEpoch:
+		return nil, fmt.Errorf("a lease's epoch can be %d at most", uint64(MaxEpoch))
+	}
+	return url.Values{"epoch": {strconv.FormatUint(epoch, 10)}}, nil
+}
+
+// Claim gets, renews or takes over the lease of a session. The request can be
+// sent twice if a connection breaks: the second one renews.
+func (c *Client) Claim(ctx context.Context, session string, l Lease) (Held, error) {
+	path, err := item("/worker/sessions/", session, "/lease")
+	if err != nil {
+		return Held{}, err
+	}
+	body, err := l.wire()
+	if err != nil {
+		return Held{}, err
+	}
+	var w wireHeld
+	if _, err := c.call(ctx, request{method: "PUT", path: path, header: repeatable(), body: body}, &w); err != nil {
+		return Held{}, err
+	}
+	if w.Epoch != l.Epoch || w.Expires.IsZero() {
+		return Held{}, errors.New("awman's answer is not the lease that was asked for")
+	}
+	return Held{Expires: w.Expires, Stopping: w.Stopping}, nil
+}
+
+// Release gives a lease up. Repeating it changes nothing.
+func (c *Client) Release(ctx context.Context, session string, epoch uint64) error {
+	path, err := item("/worker/sessions/", session, "/lease")
+	if err != nil {
+		return err
+	}
+	if epoch == NoLease {
+		return errors.New("no epoch given")
+	}
+	q, err := epochQuery(epoch)
+	if err != nil {
+		return err
+	}
+	_, err = c.call(ctx, request{method: "DELETE", path: path, query: q, header: repeatable()}, nil)
 	return err
 }
 
@@ -231,10 +291,14 @@ func (c *Client) Submit(ctx context.Context, key string, n NewCommand) (Command,
 	if n.Traceparent != "" {
 		h.Set("Traceparent", n.Traceparent)
 	}
+	lease, err := epoch(n.Epoch)
+	if err != nil {
+		return Command{}, err
+	}
 	var w wireCommand
 	_, err = c.call(ctx, request{
 		method: "POST", path: "/worker/commands", header: h,
-		body:    wireNewCommand{Session: n.Session, Subcommand: "exec prompt", Args: arguments(n), Labels: n.Labels, Secrets: secrets},
+		body:    wireNewCommand{Session: n.Session, Subcommand: "exec prompt", Args: arguments(n), Labels: n.Labels, Secrets: secrets, Epoch: lease},
 		secrets: n.Secrets,
 	}, &w)
 	if err != nil {
@@ -248,17 +312,21 @@ func (c *Client) Submit(ctx context.Context, key string, n NewCommand) (Command,
 }
 
 // CloseProfile submits "awman agents profile close".
-func (c *Client) CloseProfile(ctx context.Context, key, session, agent, profile string) (Command, error) {
+func (c *Client) CloseProfile(ctx context.Context, key, session, agent, profile string, lease uint64) (Command, error) {
 	switch {
 	case key == "":
 		return Command{}, errNoKey
 	case profile == "" || strings.HasPrefix(profile, "-") || agent == "":
 		return Command{}, errors.New("a profile's name and its agent are needed, and the name can't start with a dash")
 	}
+	named, err := epoch(lease)
+	if err != nil {
+		return Command{}, err
+	}
 	var w wireCommand
-	_, err := c.call(ctx, request{
+	_, err = c.call(ctx, request{
 		method: "POST", path: "/worker/commands", header: http.Header{"Idempotency-Key": {key}},
-		body: wireNewCommand{Session: session, Subcommand: "agents profile close", Args: []string{profile, "--agent=" + agent}},
+		body: wireNewCommand{Session: session, Subcommand: "agents profile close", Args: []string{profile, "--agent=" + agent}, Epoch: named},
 	}, &w)
 	if err != nil {
 		return Command{}, err
@@ -336,15 +404,13 @@ func Hide(text, secret, word string) string {
 // so that one with a dash in front stays a value. After "--" awman reads no
 // options, and what follows is the prompt.
 //
-// --automation makes awman keep a record of the run, which is what stops it
-// from starting the command again after a crash, and what says in the end which
-// conversation it was and whether the sandbox is gone. Its value require_full
+// --automation makes awman keep a record of the run, which is what says in the
+// end which conversation it was and whether the sandbox is gone. Its value require_full
 // has awman go by the agent's own report of its state and nothing weaker. A run
 // without a terminal always does. The other value, auto, would let awman fall
 // back to guessing if it ever ran one of these commands with a terminal. awman
 // takes the option only with a profile, so a command without a profile has
-// neither, and awman does start that one again after a crash. awman refuses the
-// option for aw, so a command can be Plain.
+// neither. awman refuses the option for aw, so a command can be Plain.
 //
 // awman puts a secret into the agent's environment only if an overlay asks for
 // its name. awman stores the arguments, so they have the name and never the

@@ -25,7 +25,7 @@ func TestDoctor(t *testing.T) {
 		fail string
 	}{
 		"all is well": {write(t, d.Socket(), disk("1KiB")), withToken, []string{
-			"ok       config: ", "ok       token: BOTCORE_TOKEN is set", "ok       awman: awman 0.15", "ok       features: awman has what the runner needs, and runs 8 commands at once for 8 threads",
+			"ok       config: ", "ok       token: BOTCORE_TOKEN is set", "ok       awman: awman 0.16", "ok       features: awman has what the runner needs, and runs 8 commands at once for 8 threads",
 			"ok       runtimes: coder", "ok       disk: "}, ""},
 		"no disk to watch": {write(t, d.Socket(), ""), withToken, []string{
 			"ok       config: ", "ok ", "ok ", "ok ", "ok ", "ok       disk: not watched, since disk_path is not set"}, ""},

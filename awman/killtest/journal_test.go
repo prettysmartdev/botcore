@@ -104,6 +104,8 @@ func (s *snaps) callStored(th core.ThreadID, key, commit string) {
 // a hook.
 func (s *snaps) killed(h *host, victim, prompt string) (back func()) {
 	switch victim {
+	case all:
+		return s.killedAll(h, prompt)
 	case awman:
 		h.d.Kill()
 		return h.d.Restart
@@ -247,21 +249,21 @@ func TestKillAroundAStoredCall(t *testing.T) {
 				s.ledger.on("mark", "stored "+x, func() { fn() })
 			},
 			release: func(h *host) { h.d.HoldSnapshots(false) },
-			cutOff:  map[string]string{runner: yes, sandbox: no, botcore: either, awman: no, whole: yes},
+			cutOff:  map[string]string{runner: yes, sandbox: no, botcore: either, awman: no, whole: yes, all: yes},
 		},
 		{
 			name: "safe and not stored",
 			at: func(_ *snaps, h *host, fn func() bool) {
 				h.botcore.on(arrives, commit+x, func(*http.Request) bool { return fn() })
 			},
-			cutOff: map[string]string{runner: yes, sandbox: no, botcore: either, awman: no, whole: yes},
+			cutOff: map[string]string{runner: yes, sandbox: no, botcore: either, awman: no, whole: yes, all: yes},
 		},
 		{
 			name: "stored",
 			at: func(_ *snaps, h *host, fn func() bool) {
 				h.botcore.on(answered, commit+x, func(*http.Request) bool { return fn() })
 			},
-			cutOff: map[string]string{runner: no, sandbox: no, botcore: no, awman: no, whole: no},
+			cutOff: map[string]string{runner: no, sandbox: no, botcore: no, awman: no, whole: no, all: no},
 		},
 	} {
 		for victim, want := range p.cutOff {
@@ -278,7 +280,7 @@ func TestKillAroundAStoredCall(t *testing.T) {
 						back = s.killed(h, victim, one.prompt)
 						close(killed)
 					})
-					return victim != runner && victim != whole
+					return victim != runner && victim != whole && victim != all
 				})
 				tn := s.submit(s.newThread(), one)
 				s.recv("the kill", killed)
@@ -386,12 +388,6 @@ func TestSnapshotsDontGrowWithCalls(t *testing.T) {
 	s.goesOn(tn)
 }
 
-// mayFail are the ends that a journaled turn may have when something is killed.
-// It runs again as often as it has to, so there are few.
-var mayFail = []string{
-	"awman started the agent's command again by itself",
-}
-
 // TestKillJournaledTurn kills one or two things at any moment. Most of the first
 // kills come where they can cut a call off.
 func TestKillJournaledTurn(t *testing.T) {
@@ -401,12 +397,12 @@ func TestKillJournaledTurn(t *testing.T) {
 		untold   = "before a call is stored" // that aw was told is taken
 	)
 	var mu sync.Mutex
-	all, cut := 0, 0
-	t.Cleanup(func() { t.Logf("%d of %d rounds had a call that was cut off", cut, all) })
+	played, cut := 0, 0
+	t.Cleanup(func() { t.Logf("%d of %d rounds had a call that was cut off", cut, played) })
 	rounds(t, 8, func(t *testing.T, r *rand.Rand) {
 		shape := pick(r, inTurns, atOnce)("one")
 		moment := pick(r, anywhere, inCall, inCall, untold)
-		victims := []string{runner, sandbox, awman, whole}
+		victims := []string{runner, sandbox, awman, whole, all}
 		if moment != inCall {
 			victims = append(victims, botcore)
 		}
@@ -458,16 +454,26 @@ func TestKillJournaledTurn(t *testing.T) {
 			time.Sleep(awayToo)
 			back()
 		}
+		// A runner that starts while awman is away ends with an error, and whoever runs it
+		// starts it again.
+		h = s.hosts[len(s.hosts)-1]
+		s.until("the turn to end", func() bool {
+			if !h.runner.running() {
+				s.start(h.runner)
+			}
+			return len(s.endings(tn)) > 0
+		})
 		end := s.end(tn)
 		t.Logf("the turn is %s (%s)", end.Status, end.Error)
-		if end.Status != "done" && (end.Status != "failed" || !slices.ContainsFunc(mayFail, func(why string) bool { return strings.Contains(end.Error, why) })) {
-			t.Errorf("the turn may not end as %s (%s)", end.Status, end.Error)
+		// It runs again as often as it has to.
+		if end.Status != "done" {
+			t.Errorf("the turn ended as %s (%s), want done", end.Status, end.Error)
 		}
 		unknown := s.goesOn(tn)
 		t.Logf("cut off: %q", unknown)
 		mu.Lock()
 		defer mu.Unlock()
-		if all++; len(unknown) > 0 {
+		if played++; len(unknown) > 0 {
 			cut++
 		}
 	})

@@ -1,9 +1,10 @@
 // Package daemontest is a stand-in for the awman daemon. It serves awman's API
-// on a real Unix socket, and behaves as awman 0.15 does, also where that is
+// on a real Unix socket, and behaves as awman 0.16 does, also where that is
 // awkward. The agent in a sandbox is a function of the test.
 //
-// It can be killed and started again. What awman stores outlives that, and so
-// do the sandboxes, because they are not part of the daemon.
+// It can be killed and started again. What awman stores outlives that. The
+// sandboxes go on while the daemon is dead, because they are not part of it, and it
+// stops them when it is back.
 package daemontest
 
 import (
@@ -24,7 +25,7 @@ import (
 
 const (
 	// Version is the awman version that the stand-in says it is.
-	Version = "0.15.3"
+	Version = "0.16.0"
 	// DefaultMaxJobs is how many commands run at once, unless MaxJobs says
 	// something else.
 	DefaultMaxJobs = 8
@@ -81,8 +82,10 @@ type Daemon struct {
 	refuseResume  string
 	profileSticks bool
 	lateEvents    bool
+	slowStart     time.Duration
 	failPush      *Failure
 	skipPush      bool
+	beforePush    func(command string)
 	loseAnswers   int
 	secretsOff    bool
 	hostAddress   string // empty if awman gives none
@@ -92,6 +95,9 @@ type Daemon struct {
 	failSnapshots string
 	busyReleases  int
 	incomplete    [2]string // the path and the reason of what a snapshot would miss
+	leasesOff     bool
+	shortestLease time.Duration
+	slowKill      time.Duration
 }
 
 // session is awman's record of a clone.
@@ -111,8 +117,14 @@ type session struct {
 	remote                    string // what its branch held on the remote when the clone last had it
 	pushedSince               bool   // awman pushed, or had nothing new to push, since the last snapshot
 	snapshotKey, snapshotFrom string
-	// epoch is the highest lease epoch that the session has seen.
+	// lease is that of the session's last owner, or nil.
+	lease *lease
+	// epoch is the highest lease epoch that the session has seen, also in a
+	// request for a snapshot.
 	epoch uint64
+	// leftovers are the sandboxes that awman still had to stop after their
+	// command had ended.
+	leftovers []*Run
 	// snapshots are those that the session knows, the latest last.
 	snapshots []*snapshot
 }
@@ -143,8 +155,12 @@ type command struct {
 	status          string
 	attempt, starts int
 	queued, started string
+	begun           time.Time // when it left the queue
 	finished        string
 	cancelled       string // when Cancel was asked for
+	over            string // the code of the lease's end that ends the command, or empty
+	epoch           *uint64
+	onRestart       string
 	result          map[string]any
 	code            string // of the failure
 	events          []event
@@ -183,8 +199,8 @@ func newDaemon(t host, dir string) *Daemon {
 	return &Daemon{
 		t: t, dir: dir, socket: filepath.Join(dir, "api.sock"),
 		changed: make(chan struct{}), keys: map[string]*answer{}, store: newStore(), maxJobs: DefaultMaxJobs,
-		hostAddress: "127.0.0.1",
-		agent:       func(context.Context, *Run) error { return nil },
+		hostAddress: "127.0.0.1", shortestLease: daemon.ShortestLease,
+		agent: func(context.Context, *Run) error { return nil },
 	}
 }
 
@@ -245,8 +261,8 @@ func (d *Daemon) MaxJobs(n int) {
 }
 
 // HoldLaunch keeps commands in the short time after awman took them from the
-// queue and before their sandbox starts. If the daemon dies there, awman runs
-// the command again after the restart, also one with a profile.
+// queue and before their sandbox starts. If the daemon dies there, a prompt ends as
+// one that had started.
 func (d *Daemon) HoldLaunch(on bool) {
 	d.set(func() {
 		d.holdLaunch = on
@@ -266,9 +282,20 @@ func (d *Daemon) SlowCancel(wait time.Duration) {
 }
 
 // LeaveSandbox sets that awman can't stop a sandbox. A cancelled command then
-// ends while its agent goes on, and awman says so.
+// ends while its agent goes on, and awman says so. It takes no command for the
+// session until the sandbox is gone. awman keeps trying, so it stops them all once
+// this is called with false.
 func (d *Daemon) LeaveSandbox(on bool) {
-	d.set(func() { d.leaveCancel = on })
+	d.set(func() {
+		d.leaveCancel = on
+		for _, s := range d.sessions {
+			for _, r := range s.leftovers {
+				if !on && d.up && !r.returned {
+					r.stop()
+				}
+			}
+		}
+	})
 }
 
 // ProfileSticks has a cancelled run leave its profile closing, as awman does
@@ -295,16 +322,33 @@ func (d *Daemon) LateEvents(on bool) {
 	d.set(func() { d.lateEvents = on })
 }
 
+// SlowStart is for how long after a command has left the queue there is nothing of it
+// to follow yet. awman needs a few milliseconds for that. A stream that is opened in
+// that time, or while the command is queued, is told that it waits, and gets the
+// command's events only when it has ended, as LateEvents has it for all: awman looks
+// for such a stream only once a second, and what it missed by then holds the rest up.
+// With 0, which is the default, every stream gets the events as they happen.
+func (d *Daemon) SlowStart(wait time.Duration) {
+	d.set(func() { d.slowStart = wait })
+}
+
 // FailPush makes every push fail in this way, or succeed again with nil.
 func (d *Daemon) FailPush(f *Failure) {
 	d.set(func() { d.failPush = f })
 }
 
-// SkipPush has commands end as awman 0.15.3 ends one that it finds after it was
+// SkipPush has commands end as awman ends one that it finds after it was
 // killed between the agent's end and the push: done, with the files in the
 // clone, nothing committed or pushed, and no word on a push in the result.
 func (d *Daemon) SkipPush(on bool) {
 	d.set(func() { d.skipPush = on })
+}
+
+// BeforePush has fn run each time an agent has ended well, after awman noted that
+// and before it pushes the work. The sandbox still counts as running until fn
+// returns. A daemon that is killed in fn never pushes the work.
+func (d *Daemon) BeforePush(fn func(command string)) {
+	d.set(func() { d.beforePush = fn })
 }
 
 // SecretsOff has the stand-in behave as an awman without command secrets: it
@@ -372,15 +416,20 @@ func (d *Daemon) Kill() {
 // Restart starts the daemon again, and kills it first if it runs. It does with
 // what it finds what awman does:
 //
-//   - A command with --automation whose sandbox had started ends with the error
-//     execution_lost. Its sandbox is not stopped. While that runs, awman
-//     refuses every command with the same profile, with settings_profile_busy.
-//   - If such a command was being cancelled, it ends as cancelled. Its sandbox
-//     is not stopped either.
-//   - Any other running command is queued again, with the next attempt. Its old
-//     sandbox is stopped first, or keeps the profile busy if it has one.
+//   - A running command that was being cancelled ends as cancelled.
+//   - One with --automation whose agent had ended well is done. Its result says
+//     nothing of a push, and there was none.
+//   - Any other one with --automation ends with the error execution_lost, also under a lease.
+//   - Any other one under a lease ends as cancelled, with daemon_restarted.
+//   - Any other prompt ends with execution_lost, unless it was submitted with
+//     on_restart: rerun. Then it is queued again, with the next attempt, as is a
+//     command that is no prompt.
+//   - The sandboxes of all these are stopped, and nothing starts in a session before
+//     they are gone.
 //   - A queued command stays queued. If it had secrets, they are lost, and it
 //     fails with secrets_lost when its turn comes.
+//   - A lease goes on with the time that is left of it. One that ran out in the
+//     meantime ends before anything starts.
 //   - A session that was being set up has failed, and is closed.
 //   - A pending snapshot has failed, with daemon_restarted.
 //
@@ -398,9 +447,6 @@ func (d *Daemon) Restart() {
 			}
 			s.close()
 		}
-		for _, p := range s.profiles {
-			p.look()
-		}
 	}
 	for _, c := range d.commands {
 		if c.status == daemon.Running {
@@ -408,6 +454,15 @@ func (d *Daemon) Restart() {
 		}
 	}
 	for _, s := range d.sessions {
+		left := s.leftovers
+		s.leftovers = nil
+		for _, r := range left {
+			d.sweep(s, r)
+		}
+		for _, p := range s.profiles {
+			p.look()
+		}
+		d.lapse(s)
 		d.drain(s)
 	}
 
@@ -421,6 +476,11 @@ func (d *Daemon) Restart() {
 	l.(*net.UnixListener).SetUnlinkOnClose(false)
 	d.life++
 	d.up = true
+	for _, s := range d.sessions {
+		if s.lease != nil && s.lease.state == daemon.LeaseHeld {
+			d.watch(s)
+		}
+	}
 	d.server = &http.Server{Handler: d.routes(d.life), ErrorLog: log.New(discard{}, "", 0)}
 	go func(s *http.Server) { _ = s.Serve(l) }(d.server)
 	d.writeAddress()
@@ -434,50 +494,54 @@ func (discard) Write(p []byte) (int, error) { return len(p), nil }
 
 // recover settles a command that ran when the daemon died.
 func (d *Daemon) recover(c *command) {
-	started := c.run != nil
 	c.events = c.events[:c.read]
+	if c.run != nil {
+		c.session.leftovers = append(c.session.leftovers, c.run)
+	}
+	const message = "awman stopped while this execution was running; it was finalized without replay (use an explicit native resume to continue)"
+	lost := func(result map[string]any) {
+		result["exit_code"], result["outcome"], result["error"] = 1, "error", message
+		result["failure"] = map[string]any{"stage": "step", "code": daemon.ExecutionLost, "message": message}
+		d.end(c, daemon.Failed, daemon.ExecutionLost, result)
+	}
 	switch {
-	case started && c.opts.automation != "":
-		c.leave()
+	case c.opts.automation != "" && c.run != nil:
 		automation := map[string]any{
 			"execution_id": c.execution, "native_session_id": nil, "last_turn_id": nil,
 			"native_start_mode": "default", "workspace_access": "read_write", "status_support": "none",
 			"completion_verified": false, "output_status": "incomplete", "cleanup_status": "pending",
 		}
-		if c.cancelled != "" {
+		switch {
+		case c.over != "":
+			result := cancelledResult("step", c.over)
+			result["automation"], result["outcome"] = automation, "aborted"
+			d.end(c, daemon.Cancelled, c.over, result)
+			return
+		case c.cancelled != "":
 			d.end(c, daemon.Cancelled, "", map[string]any{"automation": automation, "exit_code": 130, "outcome": "aborted"})
 			return
+		case c.run.ended:
+			automation["native_session_id"], automation["cleanup_status"] = c.run.conversation, "complete"
+			automation["completion_verified"], automation["output_status"] = true, "complete"
+			c.profile().conversations[c.run.conversation] = true
+			d.end(c, daemon.Done, "", map[string]any{"automation": automation, "exit_code": 0, "outcome": "done"})
+			return
 		}
-		const message = "awman stopped while this execution was running; it was finalized without replay (use an explicit native resume to continue)"
-		d.end(c, daemon.Failed, "execution_lost", map[string]any{
-			"automation": automation, "exit_code": 1, "outcome": "error", "error": message,
-			"failure": map[string]any{"stage": "step", "code": "execution_lost", "message": message},
-		})
+		lost(map[string]any{"automation": automation})
+	case c.over != "":
+		d.end(c, daemon.Cancelled, c.over, cancelledResult("step", c.over))
 	case c.cancelled != "":
-		if started {
-			c.leave()
-		}
-		d.end(c, daemon.Cancelled, "cancelled", cancelledResult("step"))
+		d.end(c, daemon.Cancelled, "cancelled", cancelledResult("step", "cancelled"))
+	case c.opts.automation != "":
+		lost(map[string]any{})
+	case c.epoch != nil:
+		d.end(c, daemon.Cancelled, daemon.Restarted, cancelledResult("step", daemon.Restarted))
+	case c.sub != closeProfile && c.onRestart != "rerun":
+		lost(map[string]any{})
 	default:
-		if started {
-			c.leave()
-		}
 		c.run = nil
 		c.status, c.started = daemon.Queued, ""
 		c.attempt++
-	}
-}
-
-// leave has a command's sandbox outlive the daemon. With a profile, it goes on and
-// keeps that busy. Without one, awman stops it.
-func (c *command) leave() {
-	if c.opts.profile == "" {
-		c.run.stop()
-		return
-	}
-	c.profile().left = nil
-	if c.run.alive() {
-		c.profile().left = c.run
 	}
 }
 
@@ -523,6 +587,11 @@ type Session struct {
 	Status, Setup string
 	// SnapshotKey and SnapshotFrom are empty for a session without them.
 	SnapshotKey, SnapshotFrom string
+	// Owner and Epoch are those of the session's last lease, and LeaseState is what
+	// became of it, as in daemon.Session.
+	Owner      string
+	Epoch      uint64
+	LeaseState string
 }
 
 // Command is what a test can see of a command.
@@ -548,6 +617,10 @@ type Command struct {
 	SecretNames []string
 	// CancelAsked says that somebody asked to cancel the command.
 	CancelAsked bool
+	// Epoch is the lease's that the command was submitted with, or
+	// daemon.NoLease, and OnRestart what it asked for, or empty.
+	Epoch     uint64
+	OnRestart string
 }
 
 // Sessions lists every session there ever was, the oldest first.
@@ -572,7 +645,10 @@ func (d *Daemon) Commands() []Command {
 			ID:         c.id, Session: c.session.id, Status: c.status, Attempt: c.attempt, Starts: c.starts, Code: c.code,
 			Key: c.key, Args: slices.Clone(c.args), Header: c.header.Clone(), Labels: c.labels,
 			Agent: c.opts.agent, Model: c.opts.model, Profile: c.opts.profile, Resume: c.opts.resume, Prompt: c.opts.prompt,
-			CancelAsked: c.cancelled != "", SecretNames: slices.Clone(c.secretNames),
+			CancelAsked: c.cancelled != "", SecretNames: slices.Clone(c.secretNames), OnRestart: c.onRestart,
+		}
+		if c.epoch != nil {
+			out[i].Epoch = *c.epoch
 		}
 	}
 	return out

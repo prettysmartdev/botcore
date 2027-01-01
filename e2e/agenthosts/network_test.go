@@ -152,7 +152,8 @@ func TestSandbox(t *testing.T) {
 		"an address that isn't listed":     "https://1.1.1.1/",
 		"the API by its name":              "https://kubernetes.default.svc.cluster.local/",
 		"the pod's own address":            own,
-		"the pod's loopback through awman": "http://host.builtin.internal:3000/",
+		"the pod's loopback through awman": "http://host.awman.internal:3000/",
+		"the same by awman's older name":   "http://host.builtin.internal:3000/",
 	}
 	all := maps.Clone(at.shut)
 	maps.Copy(all, at.podOnly)

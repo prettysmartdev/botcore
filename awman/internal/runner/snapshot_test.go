@@ -151,7 +151,7 @@ func TestNewCloneStartsFromTheSnapshot(t *testing.T) {
 	f.fails("one", "failed in awman")
 	id := f.wantSnapshot("v1")
 	old := f.wantSessions(1)[0]
-	if err := f.d.Client().CloseSession(t.Context(), old.ID); err != nil {
+	if err := f.d.Client().CloseSession(t.Context(), old.ID, daemon.NoLease); err != nil {
 		t.Fatal(err)
 	}
 	f.agent("two", func(_ context.Context, run *daemontest.Run) error {
@@ -176,7 +176,7 @@ func TestSnapshotIsGone(t *testing.T) {
 	f.writes("one", "v1", errors.New("the agent gave up"))
 	f.fails("one", "failed in awman")
 	id := f.wantSnapshot("v1")
-	if err := f.d.Client().CloseSession(t.Context(), f.wantSessions(1)[0].ID); err != nil {
+	if err := f.d.Client().CloseSession(t.Context(), f.wantSessions(1)[0].ID, daemon.NoLease); err != nil {
 		t.Fatal(err)
 	}
 	f.d.LoseSnapshot(id)
@@ -282,7 +282,7 @@ func TestNewSessionIsNamedBeforeItsFirstCommand(t *testing.T) {
 	var p *process
 	f := start(t, setup{
 		refs: map[string]string{RefSession: "ses_of_another_machine"},
-		o:    Options{CancelWait: 30 * time.Millisecond},
+		o:    Options{CancelWait: 30 * time.Millisecond, Lease: longLease},
 		api:  func(_ *fixture, q *process) { p = q },
 	})
 	f.o.CancelWait = 5 * time.Second
@@ -340,7 +340,7 @@ func TestRepairStartsFromTheNewestSnapshot(t *testing.T) {
 		all := f.stored()
 		return len(all) > 0 && all[len(all)-1].Files == "v1"
 	})
-	if err := f.d.Client().CloseSession(t.Context(), f.wantSessions(1)[0].ID); err != nil {
+	if err := f.d.Client().CloseSession(t.Context(), f.wantSessions(1)[0].ID, daemon.NoLease); err != nil {
 		t.Fatal(err)
 	}
 	f.agent("three", func(_ context.Context, run *daemontest.Run) error {
@@ -575,7 +575,7 @@ func TestFilesNeverSaved(t *testing.T) {
 		t.Errorf("the refs are %+v, want the session with the unsaved files and the older snapshot", refs)
 	}
 	f.d.MissFiles("", "")
-	if err := f.d.Client().CloseSession(t.Context(), session); err != nil {
+	if err := f.d.Client().CloseSession(t.Context(), session, daemon.NoLease); err != nil {
 		t.Fatal(err)
 	}
 
@@ -605,7 +605,7 @@ func TestLostFilesAreSaidAfterARestart(t *testing.T) {
 	f.writes("one", "v1", errors.New("the agent gave up"))
 	f.fails("one", "failed in awman")
 	f.d.MissFiles("", "")
-	if err := f.d.Client().CloseSession(t.Context(), f.wantSessions(1)[0].ID); err != nil {
+	if err := f.d.Client().CloseSession(t.Context(), f.wantSessions(1)[0].ID, daemon.NoLease); err != nil {
 		t.Fatal(err)
 	}
 	f.Stop()

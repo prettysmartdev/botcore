@@ -139,7 +139,6 @@ func serve(ctx context.Context, file string, errs io.Writer, env func(string) st
 	if !status.Snapshots {
 		log.Warn("this awman has no workspace snapshots: a thread's files that are not on its branch stay on this machine, and another machine starts from the branch")
 	}
-	log.Warn("this awman has no owner leases: if this runner dies during a turn, the turn's sandbox runs on until it ends or a runner on this machine has the thread again")
 
 	return n.guard().Run(ctx, func(ctx context.Context) error {
 		err := runtime.Run(ctx, runtime.Config{

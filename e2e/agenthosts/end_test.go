@@ -7,8 +7,8 @@ import (
 )
 
 // TestKillAtEnd kills awman between the end of an agent and the push of its files. awman
-// 0.15.3 then calls the command done, with the files in the clone and nowhere else. Such a
-// turn must not be done: its work isn't on the thread's branch. The next turn of the thread
+// then calls the command done, with the files in the clone and nowhere else: awman #211
+// (restart marks unpushed work as done). Such a turn must not be done: its work isn't on the thread's branch. The next turn of the thread
 // on that host brings it there.
 func TestKillAtEnd(t *testing.T) {
 	only(t, real, "the stand-in for awman pushes nothing")

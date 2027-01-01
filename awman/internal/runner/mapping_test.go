@@ -8,10 +8,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/prettysmartdev/botcore/awman/internal/config"
 	"github.com/prettysmartdev/botcore/awman/internal/daemon"
 	"github.com/prettysmartdev/botcore/awman/internal/daemon/daemontest"
+	"github.com/prettysmartdev/botcore/awman/internal/lease"
 	"github.com/prettysmartdev/botcore/sdk/core"
 	"github.com/prettysmartdev/botcore/sdk/runtime"
 	"github.com/prettysmartdev/botcore/sdk/runtime/runtimetest"
@@ -187,7 +189,7 @@ func TestNewCloneAfterAPush(t *testing.T) {
 	f.agent("one", func(_ context.Context, run *daemontest.Run) error { run.Commit("c0ffee42"); return nil })
 	f.must("one")
 	f.Stop()
-	if err := f.d.Client().CloseSession(t.Context(), f.wantSessions(1)[0].ID); err != nil {
+	if err := f.d.Client().CloseSession(t.Context(), f.wantSessions(1)[0].ID, daemon.NoLease); err != nil {
 		t.Fatal(err)
 	}
 	f.fresh()
@@ -302,17 +304,45 @@ func TestLateEvents(t *testing.T) {
 	}
 }
 
-// botcore tells the runtime how long its lease is. One that is too short for
-// awman's lease to fit in is said once, and fails nothing yet.
-func TestShortLeaseIsSaidOnce(t *testing.T) {
-	f := start(t, setup{})
-	f.must("one")
-	f.must("two")
-	f.Stop()
-	f.fresh()
-	f.must("three")
-	const said = "a sandbox can only be stopped in time with 18s or more"
-	if n := strings.Count(f.log.String(), said); n != 2 { // once for each runner
-		t.Errorf("the log says it %d times, want once for each of the two runners:\n%s", n, f.log.String())
+// awman has something of a command to follow only a moment after it took the command
+// from its queue, and a stream that is opened before gets the events at the command's
+// end. The runner opens the stream again until awman follows the command, so the
+// agent's words come while it works, however long that moment is.
+func TestEventsComeWhileTheAgentWorks(t *testing.T) {
+	for _, slow := range []time.Duration{time.Millisecond, 30 * time.Millisecond, 300 * time.Millisecond} {
+		t.Run(slow.String(), func(t *testing.T) {
+			f := start(t, setup{})
+			f.d.SlowStart(slow)
+			release := make(chan struct{})
+			f.agent("one", func(ctx context.Context, run *daemontest.Run) error {
+				run.Output("working")
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				run.Message("end")
+				return nil
+			})
+			turn := f.Submit("one")
+			f.until("the agent's first words while it works", func() bool { return strings.Contains(f.text(turn), "working") })
+			close(release)
+			f.end(turn, runtimetest.Done)
+			if got, want := f.text(turn), "working\nend\n"; got != want {
+				t.Errorf("the text is %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// botcore tells the runtime how long its lease is. One that is too short for awman's
+// lease to fit in would let a sandbox outlive the runner's hold on the thread, so
+// nothing starts, and the operator is told what to set.
+func TestShortLeaseIsRefused(t *testing.T) {
+	f := start(t, setup{o: Options{Lease: lease.For}})
+	f.fails("one", "a sandbox can only be stopped in time with 18s or more: raise BOTCORE_LEASE_TTL")
+	f.wantSessions(0)
+	if !strings.Contains(f.log.String(), "botcore's lease is too short for a sandbox") {
+		t.Error("the runner's log doesn't say it")
 	}
 }
