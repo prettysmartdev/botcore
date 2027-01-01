@@ -161,8 +161,8 @@ func threadUnder(ctx context.Context, t *testing.T, c *client.Client, runtime st
 	}))(t)
 }
 
-// TestFailureBus kills the connections that carry the bus, again and again,
-// while turns run. Readers at both instances get every stored event, in order,
+// TestFailureBus kills the connections that carry the bus "postgres", again and
+// again, while turns run. Readers at both instances get every stored event, in order,
 // and the turns end.
 func TestFailureBus(t *testing.T) {
 	if os.Getenv("BOTCORE_TEST_DATABASE_URL") == "" {
@@ -171,7 +171,7 @@ func TestFailureBus(t *testing.T) {
 	const threads, turns, steps, chunks = 12, 2, 3, 12
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
-	e := newEnv(t, envOptions{instances: 2, leaseTTL: 10 * time.Second})
+	e := newEnv(t, envOptions{instances: 2, leaseTTL: 10 * time.Second, env: []string{"BOTCORE_BUS=postgres"}})
 	for i := range 2 {
 		e.local(i, fmt.Sprintf("r%d", i), nil, threads, writer(steps, chunks, 50*time.Millisecond))
 	}
@@ -244,11 +244,45 @@ func TestFailureBus(t *testing.T) {
 	t.Logf("%d connections killed in %v; early pieces: %d and %d", killed, took.Round(time.Millisecond), readers[0].early, readers[1].early)
 }
 
+// TestLiveTextAtAnotherInstance has a runner at one instance and a reader at
+// another, with the default bus between them: a NATS server in each process. The
+// reader gets the text of a step while it is written, as the one at the runner's
+// own instance does, and both end with the same text.
+func TestLiveTextAtAnotherInstance(t *testing.T) {
+	if os.Getenv("BOTCORE_TEST_DATABASE_URL") == "" {
+		t.Skip("two instances need Postgres")
+	}
+	const chunks = 40
+	ctx := testContext(t)
+	e := newEnv(t, envOptions{instances: 2})
+	e.local(0, "r", nil, 1, writer(1, chunks, 50*time.Millisecond))
+	c := e.client(0)
+	th := threadUnder(ctx, t, c, "writer", "acme")
+	far := e.read(e.client(1), "other instance", client.Thread(th), client.Now(), nil)
+	near := e.read(c, "same instance", client.Thread(th), client.Now(), nil)
+	testkit.Until(ctx, t, "the readers", func() bool { return far.isLive() && near.isLive() })
+	turn := must(c.Submit(ctx, th, client.Input{Text: "go"}))(t).Turn
+	testkit.Until(ctx, t, "the end of the turn", func() bool { return far.ended() == 1 && near.ended() == 1 })
+	for _, r := range []*reader{far, near} {
+		r.check(ctx, t, c, []core.ThreadID{th}, 0)
+		r.mu.Lock()
+		if got := r.text[string(turn)+"/s0"]; got != written(0, chunks) {
+			t.Errorf("%s: the text is %q", r.name, got)
+		}
+		// The instances may take a moment to hear each other, so not all of them.
+		if r.early < 5 {
+			t.Errorf("%s got %d pieces early", r.name, r.early)
+		}
+		r.mu.Unlock()
+	}
+	t.Logf("early pieces: %d at the other instance, %d at the runner's", far.early, near.early)
+}
+
 // TestPollBus has a runner at one instance and a reader at another, with nothing
 // between them but the database. The reader gets every stored event, looked up
 // once a second, and the text as it is stored and never early. One at the runner's
 // own instance gets it early too, as with any bus. The other tests have the default
-// bus: postgres on Postgres, and memory on SQLite.
+// bus: nats on Postgres, and memory on SQLite.
 func TestPollBus(t *testing.T) {
 	if os.Getenv("BOTCORE_TEST_DATABASE_URL") == "" {
 		t.Skip("two instances need Postgres")

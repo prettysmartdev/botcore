@@ -291,7 +291,8 @@ pod.
 
 PgBouncer lets more pods share the connections of Postgres.
 [`values-pooler.yaml`](../deploy/chart/botcore/examples/values-pooler.yaml) shows the Secret and the values.
-It runs in the mode `transaction`, where botcore looks for news every second by itself (`bus: poll`).
+It runs in the mode `transaction`. The instances tell each other of news without the database, so the
+pooler changes nothing about that. Only `bus: postgres` can't work in this mode, and the chart refuses it.
 [Operations](../aspec/devops/operations.md#behind-a-pooler) has the modes, and what works in which.
 
 You need it only if the sum above doesn't fit into `max_connections`, and that can't be raised.
@@ -346,7 +347,8 @@ The defaults are 250m of CPU and 256Mi of memory with a limit of 512Mi. This is 
 | 100 | 75 | 1.16 cores | 46 MiB | 13 |
 
 A turn took a second on average, with two steps and eight pieces of text, and three readers followed all of
-them. The pod may have 15 connections with the default `poolSize`. With 200 busy threads it did 55 turns per
+them. The pod could have 15 connections with the default `poolSize`, two of them for the bus
+`postgres` that it ran with. With `nats`, the default, it has two fewer. With 200 busy threads it did 55 turns per
 second, and some submits failed as `unavailable`, because writes had all the connections that they may use.
 
 These numbers are from a test cluster on one machine with 4 cores, which also ran Postgres, the
@@ -367,7 +369,7 @@ The chart limits who may connect to what, if the cluster's network enforces Netw
 
 | Pods | Who reaches them | What they reach |
 |---|---|---|
-| botcore | Everybody at the API, or `networkPolicy.clients`. `networkPolicy.monitoring` at the port for metrics and health | Postgres, the DNS, the collector for telemetry |
+| botcore | Everybody at the API, or `networkPolicy.clients`. `networkPolicy.monitoring` at the port for metrics and health. The other instances of the same installation at port 6222 | The other instances, Postgres, the DNS, the collector for telemetry |
 | The Job for the migration | Nobody | Postgres and the DNS |
 | The pooler | botcore | Postgres and the DNS |
 | The operator | Nobody, or `networkPolicy.monitoring` at its metrics | Everything, because the address of the cluster's API differs everywhere |
@@ -434,7 +436,7 @@ To upgrade, change `spec.image`. [What happens then](#with-the-operator) depends
 
 #### Its connections
 
-Each instance has `poolSize` connections, up to `catchUps` and one more for live readers, and two for the bus `postgres`: 15 with the defaults. The operator starts no more instances than fit into `maxConnections`, less `reservedConnections`, two for itself and those of two more instances, which there can be during an update. With the defaults that is 4. If you ask for more, it runs as many as fit, and the condition `Degraded` with the reason `ConnectionBound` has the numbers.
+Each instance has `poolSize` connections, up to `catchUps` and one more for live readers: 13 with the defaults. The bus `postgres` takes two more. The operator starts no more instances than fit into `maxConnections`, less `reservedConnections`, two for itself and those of two more instances, which there can be during an update. With the defaults that is 5. If you ask for more, it runs as many as fit, and the condition `Degraded` with the reason `ConnectionBound` has the numbers.
 
 #### Its conditions
 

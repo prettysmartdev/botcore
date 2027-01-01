@@ -42,7 +42,7 @@ The order is strict. In any trade-off of design or implementation, the item that
 | Scope | A thread's ordered path of tenancy tiers. The first tier is the tenant. |
 | Grant | A scope to stay within, plus the verbs `read`, `write` and `decide`. |
 | Signal | A message to a thread's owner: cancel, steer, an answer, or a child finishing. |
-| Bus | A hint channel for wake-ups. It holds nothing that must be kept, and nothing on it is believed. |
+| Bus | A channel between instances for wake-ups and early text. It holds nothing that must be kept. A wake-up is only a hint, and early text is only a preview of what the log will have. |
 
 # Technical Foundation
 
@@ -50,7 +50,7 @@ The order is strict. In any trade-off of design or implementation, the item that
 
 ### Server
 Language: Go
-Frameworks: Connect (Protobuf), pgx for Postgres, modernc.org/sqlite for SQLite, Bubble Tea for the view in the terminal, OpenTelemetry for traces and metrics, and the Prometheus client for `/metrics`
+Frameworks: Connect (Protobuf), pgx for Postgres, modernc.org/sqlite for SQLite, Bubble Tea for the view in the terminal, an embedded NATS server for the bus between instances, OpenTelemetry for traces and metrics, and the Prometheus client for `/metrics`
 Guidance:
 - The server is its own Go module, so SDK users don't inherit its database drivers. It requires the SDK for `botcore tui` alone.
 - It keeps no state of its own between calls. Any instance can answer any call.

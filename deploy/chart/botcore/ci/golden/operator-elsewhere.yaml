@@ -33,6 +33,16 @@ spec:
     - ports:
         - port: 5432
           protocol: TCP
+    # The other instances.
+    - ports:
+        - port: 6222
+          protocol: TCP
+      to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: botcore
+              app.kubernetes.io/instance: botcore
+              app.kubernetes.io/component: server
 
 ---
 # Source: botcore/templates/botcore.yaml
@@ -63,7 +73,7 @@ spec:
     reservedConnections: 5
   migration:
     activeDeadlineSeconds: 1800
-  bus: postgres
+  bus: nats
   replicas: 3
   env:
     - name: BOTCORE_METRICS_TENANT_LABELS

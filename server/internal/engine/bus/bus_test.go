@@ -122,7 +122,7 @@ type heard struct {
 	here []bool
 }
 
-func (h *heard) handle(k Kind, here bool) {
+func (h *heard) handle(k Kind, _ []string, here bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.all, h.here = append(h.all, k), append(h.here, here)
@@ -263,7 +263,7 @@ func TestFlush(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWire()
 		var hb heard
-		a, b := newNotify(w, func(Kind, bool) {}, slog.New(slog.DiscardHandler)), newNotify(w, hb.handle, slog.New(slog.DiscardHandler))
+		a, b := newNotify(w, func(Kind, []string, bool) {}, slog.New(slog.DiscardHandler)), newNotify(w, hb.handle, slog.New(slog.DiscardHandler))
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		go b.Run(ctx)
@@ -396,12 +396,12 @@ func TestFloodIsLimited(t *testing.T) {
 }
 
 func TestChoice(t *testing.T) {
-	h := func(Kind, bool) {}
+	h := func(Kind, []string, bool) {}
 	for _, tc := range []struct {
 		name string
 		n    store.Notifier
 		want string
-	}{{"", nil, "memory"}, {"", newWire(), "notify"}, {"memory", newWire(), "memory"}, {"poll", nil, "poll"},
+	}{{"memory", nil, "memory"}, {"nats", newWire(), ""}, {"", nil, ""}, {"memory", newWire(), "memory"}, {"poll", nil, "poll"},
 		{"postgres", newWire(), "notify"}, {"postgres", nil, ""}, {"kafka", nil, ""}} {
 		b, err := New(tc.name, tc.n, h, slog.Default())
 		got := ""
@@ -455,7 +455,7 @@ func TestPostgresComesBack(t *testing.T) {
 func TestState(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWire()
-		b := newNotify(w, func(Kind, bool) {}, slog.New(slog.DiscardHandler))
+		b := newNotify(w, func(Kind, []string, bool) {}, slog.New(slog.DiscardHandler))
 		is := func(when string, want State) {
 			t.Helper()
 			synctest.Wait()

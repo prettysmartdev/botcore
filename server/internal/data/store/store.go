@@ -147,6 +147,18 @@ type Store interface {
 	// what it returns stays true.
 	Locate(ctx context.Context, thread, turn string) (Place, error)
 
+	// Beat writes down that an instance of botcore is alive, and where the others
+	// reach its bus, which is empty if it has none. Then it lists the instances that
+	// were seen within alive, by the database's clock, the caller among them. The
+	// list is read after the row is written and committed, so of two instances that
+	// start at the same moment, at least one finds the other. Rows that are much
+	// older are deleted.
+	Beat(ctx context.Context, id, address string, alive time.Duration) ([]Instance, error)
+	// Leave deletes the row of an instance that stops.
+	Leave(ctx context.Context, id string) error
+	// Instances are those that Beat would return, and it writes nothing.
+	Instances(ctx context.Context, alive time.Duration) ([]Instance, error)
+
 	// PageKey returns the 32 bytes that seal the page tokens of this installation. They
 	// never change. A database that has none gets them.
 	PageKey(ctx context.Context) ([]byte, error)
@@ -356,8 +368,9 @@ type Store interface {
 	// aren't there are left out.
 	Threads(ctx context.Context, ids []string) ([]model.Thread, error)
 
-	// TextSteps reads, in one query and without a lock, which of the steps may
-	// produce text now. The answer has a state for each key, in the same order.
+	// TextSteps reads, without a lock, which of the steps may produce text now. The
+	// answer has a state for each key, in the same order. All states of one answer
+	// are from one look at the store, and have the same Seen.
 	TextSteps(ctx context.Context, keys []TextKey) ([]TextState, error)
 
 	// Notifier is how instances on this database can reach each other through
@@ -765,8 +778,10 @@ type RunningTurn struct {
 type Committed struct {
 	// Wakes are the threads that became ready, each once.
 	Wakes []driver.Wake
-	// Events says that events were stored.
-	Events bool
+	// Events says that events were stored, and Tenants for which tenants, each
+	// once.
+	Events  bool
+	Tenants []string
 	// Deleted says that threads were deleted, and their runtimes have to be told.
 	Deleted bool
 	// Running are the turns that a runner has under a live lease and that were
@@ -800,6 +815,14 @@ type TurnChange struct {
 	// was then.
 	Ran  bool
 	Took time.Duration
+}
+
+// StoredFor notes that events were stored for a tenant.
+func (c *Committed) StoredFor(tenant string) {
+	c.Events = true
+	if !slices.Contains(c.Tenants, tenant) {
+		c.Tenants = append(c.Tenants, tenant)
+	}
 }
 
 // Nothing reports whether nobody has to hear of the transaction.
@@ -853,6 +876,37 @@ type TextState struct {
 	// Scope and Root are the thread's, if it is held.
 	Scope model.Scope
 	Root  string
+	// Seen is what the read knew of the store, if the thread is held.
+	Seen Seen
+}
+
+// Instance is a running instance of botcore, as the table of instances has it.
+type Instance struct {
+	ID string
+	// Address is where others reach its bus, or empty.
+	Address string
+	// Seen is its last sign of life, by the database's clock. It is only good for
+	// telling one sign from the next.
+	Seen time.Time
+}
+
+// InstancesKept is how many times the time that an instance counts as alive its
+// row is kept, for whoever looks at the table by hand.
+const InstancesKept = 20
+
+// Seen is how much of the store a read that found a step running had before it.
+// Whoever gets the step's text later, at any instance, can tell by it whether that
+// read could have missed something that they know: nothing that was stored before At
+// was hidden from it, and it saw every delete up to Deletes. No clock is in it.
+type Seen struct {
+	// Generation is the store's. In another one, At means nothing.
+	Generation int64
+	// At is a place in the log. The read saw every event before it, so the end of a
+	// turn that it found running, and the next attempt of a step, are not before it.
+	At model.Position
+	// Deletes is the store's count of deletes. A thread that the read found was not
+	// deleted by one of these.
+	Deletes int64
 }
 
 // Place is what access to a thread depends on.

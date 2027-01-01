@@ -355,7 +355,8 @@ func (e *Engine) sampling(ctx context.Context) {
 	every := e.o.Tuning.MetricsInterval
 	var s samples
 	stop, err := e.o.Metrics.Observe(func() telemetry.Instance {
-		i := telemetry.Instance{SlotsInUse: latest(&s.held, every), Listening: e.bus.State() == bus.Listening}
+		on := e.bus.Status()
+		i := telemetry.Instance{SlotsInUse: latest(&s.held, every), Listening: on.State == bus.Listening, BusAlive: on.Alive, BusConnected: on.Connected}
 		for _, rn := range e.Runners.All() {
 			i.Runners++
 			i.Slots += rn.MaxTurns

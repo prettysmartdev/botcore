@@ -72,13 +72,16 @@ func (s *server) subscribe(ctx context.Context, t *testing.T, req *botcorev1.Sub
 	}
 }
 
-// awaitListeners waits until two instances listen on the database.
-func awaitListeners(t *testing.T, db *dbtest.DB) {
+// awaitListeners waits until the instances hear each other.
+func awaitListeners(t *testing.T, instances ...*server) {
 	t.Helper()
-	await.Until(t, "both instances to listen", func() bool {
-		var n int
-		db.Row(t, []any{&n}, `SELECT count(*) FROM pg_stat_activity WHERE application_name = 'botcore_' || md5(current_schema()) || '/listen' AND query ILIKE 'LISTEN%'`)
-		return n >= 2
+	await.Until(t, "the instances to hear each other", func() bool {
+		for _, i := range instances {
+			if _, _, connected := i.app.Bus(); connected != len(instances) {
+				return false
+			}
+		}
+		return true
 	})
 }
 
@@ -274,8 +277,7 @@ func TestSubscribersGetNoRefs(t *testing.T) {
 
 // The bus tells an instance of what happened at another: that there is work
 // for its runner, that its runner's turn was cancelled, and that there is text in
-// the log for its readers. Early text stays at the instance that the runner sent it
-// to. The sweep and the heartbeats would take an hour here.
+// the log for its readers. Early text reaches the readers of both. The sweep and the heartbeats would take an hour here.
 func TestInstancesTellEachOther(t *testing.T) {
 	db := dbtest.Open(t)
 	if db.Pool() == nil {
@@ -285,7 +287,7 @@ func TestInstancesTellEachOther(t *testing.T) {
 	defer cancel()
 	slow := config.Config{SweepInterval: time.Hour, LeaseTTL: time.Hour, PollInterval: time.Hour}
 	a, b := newServerOn(t, db, slow, command.AppOptions{}), newServerOn(t, db.Another(t), slow, command.AppOptions{})
-	awaitListeners(t, db)
+	awaitListeners(t, a, b)
 	// The runner has a token of its own, which is a part of its name in the
 	// database.
 	log := slog.New(slog.DiscardHandler)
@@ -351,12 +353,18 @@ func TestInstancesTellEachOther(t *testing.T) {
 			break
 		}
 	}
+	// The reader at the other instance has it as well, over the bus.
+	for {
+		if early := next(t, in).GetEarlyText(); early != nil {
+			if early.GetText() != "hello" || early.GetThreadId() != th || early.GetTurnId() != turn || early.GetStepKey() != "k" || early.GetAttempt() != 1 {
+				t.Fatalf("early text at the other instance %v", early)
+			}
+			break
+		}
+	}
 	text("hello world", false)
 	for {
 		m := next(t, in)
-		if m.GetEarlyText() != nil {
-			t.Fatalf("the reader at the other instance got %v", m)
-		}
 		if m.GetEvent().GetType() == model.EventStepText {
 			if !strings.Contains(string(m.GetEvent().GetData()), `"hello world"`) {
 				t.Fatalf("the stored text is %s", m.GetEvent().GetData())
@@ -387,7 +395,7 @@ func TestFreedSlotIsUsedAtOnce(t *testing.T) {
 	}
 	slow := config.Config{SweepInterval: time.Hour, LeaseTTL: time.Hour, PollInterval: time.Hour}
 	a, b := newServerOn(t, db, slow, command.AppOptions{}), newServerOn(t, db.Another(t), slow, command.AppOptions{})
-	awaitListeners(t, db)
+	awaitListeners(t, a, b)
 	caps := &botcorev1.Capabilities{Replay: true, Park: true}
 	work := b.workWith(t, "r", 1, caps)
 	assigned := func(turn string) *botcorev1.Lease {
@@ -424,7 +432,7 @@ func TestWithdrawnOfferGoesElsewhere(t *testing.T) {
 	}
 	slow := config.Config{SweepInterval: time.Hour, LeaseTTL: time.Hour, PollInterval: time.Hour}
 	a, b := newServerOn(t, db, slow, command.AppOptions{}), newServerOn(t, db.Another(t), slow, command.AppOptions{})
-	awaitListeners(t, db)
+	awaitListeners(t, a, b)
 	ctx, leave := context.WithCancel(t.Context())
 	defer leave()
 	req := &botcorev1.WorkRequest{RunnerId: "gone", MaxTurns: 1, Runtimes: []*botcorev1.RuntimeInfo{{Name: "echo", Version: "1"}}}

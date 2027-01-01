@@ -52,7 +52,7 @@ func TestWhoTellsOtherInstances(t *testing.T) {
 		"a driver named \"builtin\"": {named{throwaway, "builtin"}, false},
 	} {
 		st := &given{telling: telling{Store: dbtest.Open(t).Store}}
-		e, err := New(st, Filled(Options{Workers: 1, LeaseTTL: time.Second, MaxAttempts: 1, Queue: tc.queue}))
+		e, err := New(st, Filled(Options{Workers: 1, LeaseTTL: time.Second, MaxAttempts: 1, Queue: tc.queue, Bus: "postgres"}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -80,7 +80,7 @@ func (q *contexts) Wake(ctx context.Context, _ driver.Wake) error {
 // same, but not for as long as a driver may hang.
 func TestAnnouncingOutlivesTheCall(t *testing.T) {
 	st, q := &given{telling: telling{Store: dbtest.Open(t).Store}}, &contexts{Throwaway: queuetest.NewThrowaway(t, queuetest.Modes[0])}
-	if _, err := New(st, Filled(Options{Workers: 1, LeaseTTL: time.Second, MaxAttempts: 1, Queue: q})); err != nil {
+	if _, err := New(st, Filled(Options{Workers: 1, LeaseTTL: time.Second, MaxAttempts: 1, Queue: q, Bus: "postgres"})); err != nil {
 		t.Fatal(err)
 	}
 	over, cancel := context.WithCancel(t.Context())
@@ -135,14 +135,14 @@ func TestHearsOfDecisions(t *testing.T) {
 		}()
 		time.Sleep(2*time.Second + 50*time.Millisecond) // it polls every 250 ms by now
 		st.decided.Store(true)
-		e.heard(bus.Decided, true)
+		e.heard(bus.Decided, nil, true)
 		time.Sleep(10 * time.Millisecond)
 		select {
 		case s := <-got:
 			t.Fatalf("its own message made it poll: %s", s)
 		default:
 		}
-		e.heard(bus.Decided, false)
+		e.heard(bus.Decided, nil, false)
 		time.Sleep(10 * time.Millisecond)
 		select {
 		case s := <-got:
@@ -230,7 +230,7 @@ func TestAnnouncements(t *testing.T) {
 		return id
 	}}}
 	// Without Run, nothing looks at the threads, and the leases outlast the test.
-	e, err := New(st, Filled(Options{Workers: 1, LeaseTTL: 10 * time.Minute, MaxAttempts: 3, Tree: model.DefaultTreeLimits,
+	e, err := New(st, Filled(Options{Workers: 1, LeaseTTL: 10 * time.Minute, MaxAttempts: 3, Tree: model.DefaultTreeLimits, Bus: "postgres",
 		Logger: slog.New(slog.DiscardHandler)}))
 	if err != nil {
 		t.Fatal(err)
@@ -428,7 +428,7 @@ func (q *clumsy) Wake(_ context.Context, w driver.Wake) error {
 // A mistake in one part of an announcement keeps none of the others back.
 func TestMistakeInOnePartOfAnAnnouncement(t *testing.T) {
 	st, q := &given{telling: telling{Store: dbtest.Open(t).Store}}, &clumsy{Throwaway: queuetest.NewThrowaway(t, queuetest.Modes[0])}
-	e, err := New(st, Filled(Options{Workers: 1, LeaseTTL: time.Second, MaxAttempts: 1, Queue: q}))
+	e, err := New(st, Filled(Options{Workers: 1, LeaseTTL: time.Second, MaxAttempts: 1, Queue: q, Bus: "postgres"}))
 	if err != nil {
 		t.Fatal(err)
 	}

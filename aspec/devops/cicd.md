@@ -124,8 +124,8 @@ If a job of a release fails:
 - If the release can't be finished, take a new version. Never move a tag of a version that was public: Go's proxy and npm keep what they have seen.
 
 Go in a release:
-- The binaries take the newest fix release of the version that CI tests with (`1.26.x`).
-- The image takes the one that [`Dockerfile`](../../Dockerfile) names, with its digest. Nothing updates that by itself. Look for a newer one before each release: `docker buildx imagetools inspect golang:1.26` prints the digest, and `docker run --rm golang:1.26 go version` the version. Change both in the `Dockerfile`, in a pull request. `BUILDKIT` in the `Makefile` is the same for the program that builds the image.
+- The binaries take the newest fix release of the version that CI tests with (`1.27.x`).
+- The image takes the one that [`Dockerfile`](../../Dockerfile) names, with its digest. Nothing updates that by itself. Look for a newer one before each release: `docker buildx imagetools inspect golang:1.27` prints the digest, and `docker run --rm golang:1.27 go version` the version. Change both in the `Dockerfile`, in a pull request. `BUILDKIT` in the `Makefile` is the same for the program that builds the image.
 - `Dockerfile.operator` and `Dockerfile.agent-host` name the same Go, and change with it.
 
 awman in a release:

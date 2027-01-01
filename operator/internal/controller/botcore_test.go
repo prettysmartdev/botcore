@@ -748,18 +748,22 @@ func TestDatabaseThatIsAway(t *testing.T) {
 func TestConnectionBound(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	// (100 - 5 - 2) / 15 is 6, and two of them are for updates.
+	// (100 - 5 - 2) / 13 is 7, and two of them are for updates.
 	w.botcore("b", func(b *v1alpha1.Botcore) { b.Spec.Autoscaling = &v1alpha1.Autoscaling{MaxReplicas: 10} })
 	w.run(false, w.says("b", v1alpha1.Degraded, "ConnectionBound"))
 	hpa := &autoscalingv2.HorizontalPodAutoscaler{}
 	w.get("b", hpa)
-	if hpa.Spec.MaxReplicas != 4 {
+	if hpa.Spec.MaxReplicas != 5 {
 		t.Errorf("up to %d instances", hpa.Spec.MaxReplicas)
 	}
-	if s := w.status("b"); !strings.Contains(s.LastError, "up to 10") || !strings.Contains(s.LastError, "only 4 fit") || !strings.Contains(s.LastError, "15 connections") {
+	if s := w.status("b"); !strings.Contains(s.LastError, "up to 10") || !strings.Contains(s.LastError, "only 5 fit") || !strings.Contains(s.LastError, "13 connections") {
 		t.Errorf("the last error is %q", s.LastError)
 	}
 	w.change("b", func(b *v1alpha1.Botcore) { b.Spec.Autoscaling, b.Spec.Replicas = nil, ptr.To[int32](9) })
+	w.run(false, func() bool { return w.replicas("b") == 5 })
+
+	// The bus postgres takes two more for each.
+	w.change("b", func(b *v1alpha1.Botcore) { b.Spec.Bus = "postgres" })
 	w.run(false, func() bool { return w.replicas("b") == 4 })
 
 	// Not one fits: what runs is left alone.

@@ -81,10 +81,12 @@ type BotcoreSpec struct {
 	// +kubebuilder:default={}
 	// +optional
 	Migration Migration `json:"migration,omitempty"`
-	// Bus is how the instances tell each other of news. Postgres is faster, and poll
-	// works where LISTEN doesn't, such as behind a pooler in transaction mode.
-	// +kubebuilder:validation:Enum=postgres;poll
-	// +kubebuilder:default=postgres
+	// Bus is how the instances tell each other of news. With nats they connect to each
+	// other at port 6222. Only that brings live text from another instance at once, and
+	// with postgres and poll it comes about a second later. postgres takes two connections
+	// more for each instance and can't work behind a pooler in transaction mode.
+	// +kubebuilder:validation:Enum=nats;postgres;poll
+	// +kubebuilder:default=nats
 	// +optional
 	Bus string `json:"bus,omitempty"`
 
@@ -99,7 +101,7 @@ type BotcoreSpec struct {
 	// Env has more settings, such as BOTCORE_LEASE_TTL. Those that the operator sets
 	// from other fields are refused. A secret belongs into a Secret, with valueFrom.
 	// +kubebuilder:validation:MaxItems=100
-	// +kubebuilder:validation:XValidation:rule="self.all(e, !(e.name in ['BOTCORE_DATABASE_URL', 'BOTCORE_BUS', 'BOTCORE_LISTEN', 'BOTCORE_OPS_LISTEN', 'BOTCORE_TLS_CERT', 'BOTCORE_TLS_KEY', 'BOTCORE_DB_POOL_SIZE', 'BOTCORE_CATCH_UPS', 'BOTCORE_DRAIN_DELAY', 'BOTCORE_STOP_TIMEOUT', 'PGOPTIONS']))",message="a variable that another field sets can't be in env: the database, its pool, the bus, the addresses, TLS and the stop"
+	// +kubebuilder:validation:XValidation:rule="self.all(e, !(e.name in ['BOTCORE_DATABASE_URL', 'BOTCORE_BUS', 'BOTCORE_BUS_ADVERTISE', 'BOTCORE_BUS_LISTEN', 'BOTCORE_LISTEN', 'BOTCORE_OPS_LISTEN', 'BOTCORE_TLS_CERT', 'BOTCORE_TLS_KEY', 'BOTCORE_DB_POOL_SIZE', 'BOTCORE_CATCH_UPS', 'BOTCORE_DRAIN_DELAY', 'BOTCORE_STOP_TIMEOUT', 'PGOPTIONS', 'POD_IP']))",message="a variable that another field sets can't be in env: the database, its pool, the bus, the addresses, TLS and the stop"
 	// +optional
 	// +listType=map
 	// +listMapKey=name

@@ -76,6 +76,9 @@ networkPolicy: {enabled: false}
 		"behind a pooler": `
 pooler: {enabled: true, host: db.example.com}
 `,
+		"with notifications": `
+bus: postgres
+`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			template := func(operator string) map[string]map[string]any {
@@ -173,8 +176,10 @@ func allowed(kind string, theirs, ours map[string]any) {
 					rest = append(rest, peer)
 				}
 				// The operator's own label, which keeps the runners of two installations apart.
-				delete(at(peer.(map[string]any), "podSelector", "matchLabels"), BotcoreLabel)
-				delete(at(peer.(map[string]any), "podSelector", "matchLabels"), instanceLabel)
+				if l := at(peer.(map[string]any), "podSelector", "matchLabels"); l[componentLabel] == runner {
+					delete(l, BotcoreLabel)
+					delete(l, instanceLabel)
+				}
 			}
 			if from != nil {
 				r["from"] = rest

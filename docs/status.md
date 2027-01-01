@@ -11,7 +11,7 @@ botcore is in early alpha, and nothing is released yet.
 - bots, refs, pause and restore
 - runners in Go and TypeScript with custom, Open Responses and ACP runtimes.
 
-Apps submit input and follow a single thread, a thread tree (made up of a parent thread and subthreads), or a tenant. Updates are live with the client in Go and TypeScript over a message bus in memory, in Postgres or by polling. Access is handled by tokens and grants.
+Apps submit input and follow a single thread, a thread tree (made up of a parent thread and subthreads), or a tenant. Updates are live with the client in Go and TypeScript at every instance. The instances of a service find each other in Postgres and connect directly, with nothing else to run. Access is handled by tokens and grants.
 
 botcore is observable using OpenTelemetry via traces and metrics, with [a dashboard and alerts](../deploy/observability/).
 

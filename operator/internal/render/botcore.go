@@ -31,16 +31,18 @@ const (
 )
 
 // ConnectionsPerInstance is how many connections to Postgres one instance has at most:
-// its pool, those of live readers and one more for them, and two for the bus. It is
+// its pool, those of live readers and one more for them, and two for the bus postgres. It is
 // the same as in aspec/devops/operations.md and in the chart.
 func ConnectionsPerInstance(b *v1alpha1.Botcore) int32 {
 	pool := cmp.Or(b.Spec.Database.PoolSize, 8)
 	out := pool + ptr.Deref(b.Spec.Database.CatchUps, max(pool/2, 2)) + 1
-	if b.Spec.Bus != "poll" {
+	if bus(b) == "postgres" {
 		out += 2
 	}
 	return out
 }
+
+func bus(b *v1alpha1.Botcore) string { return cmp.Or(b.Spec.Bus, "nats") }
 
 // Bound is how many instances fit into the connections of the database, and false if
 // there is no bound. An update has one more, and one that is still stopping.
@@ -127,7 +129,15 @@ func Instances(b *v1alpha1.Botcore, replicas int32, database, state string) *app
 	if n := b.Spec.Database.CatchUps; n != nil {
 		add("BOTCORE_CATCH_UPS", fmt.Sprint(*n))
 	}
-	add("BOTCORE_BUS", cmp.Or(b.Spec.Bus, "postgres"))
+	ports := []corev1.ContainerPort{{Name: "api", ContainerPort: apiPort, Protocol: corev1.ProtocolTCP},
+		{Name: "ops", ContainerPort: OpsPort, Protocol: corev1.ProtocolTCP}}
+	add("BOTCORE_BUS", bus(b))
+	if bus(b) == "nats" {
+		add("BOTCORE_BUS_LISTEN", fmt.Sprintf(":%d", busPort))
+		vars = append(vars, corev1.EnvVar{Name: "POD_IP", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "status.podIP"}}})
+		add("BOTCORE_BUS_ADVERTISE", fmt.Sprintf("$(POD_IP):%d", busPort))
+		ports = append(ports, corev1.ContainerPort{Name: "bus", ContainerPort: busPort, Protocol: corev1.ProtocolTCP})
+	}
 	add("BOTCORE_LISTEN", fmt.Sprintf(":%d", apiPort))
 	add("BOTCORE_OPS_LISTEN", fmt.Sprintf(":%d", OpsPort))
 	var mounts []corev1.VolumeMount
@@ -191,8 +201,7 @@ func Instances(b *v1alpha1.Botcore, replicas int32, database, state string) *app
 					Containers: []corev1.Container{{
 						Name: "botcore", Image: b.Spec.Image, ImagePullPolicy: cmp.Or(b.Spec.ImagePullPolicy, corev1.PullIfNotPresent),
 						Args: []string{"serve", "--wait", wait}, Env: vars, Resources: resources, VolumeMounts: mounts,
-						Ports: []corev1.ContainerPort{{Name: "api", ContainerPort: apiPort, Protocol: corev1.ProtocolTCP},
-							{Name: "ops", ContainerPort: OpsPort, Protocol: corev1.ProtocolTCP}},
+						Ports: ports,
 						// botcore opens its ports once it has reached the database. Liveness never goes
 						// by /readyz, because a restart doesn't bring a database back.
 						StartupProbe: probe("/livez", 2, 3, 30), LivenessProbe: probe("/livez", 10, 5, 6), ReadinessProbe: probe("/readyz", 5, 3, 2),
@@ -264,7 +273,8 @@ func deployment(name string) autoscalingv2.CrossVersionObjectReference {
 }
 
 // NetworkPolicy limits who may connect to the instances, or is nil. The operator
-// itself, in its namespace, always may.
+// itself, in its namespace, always may at the API and the metrics. At the bus only the
+// instances may connect to each other.
 func NetworkPolicy(b *v1alpha1.Botcore, operatorNamespace string) client.Object {
 	n := b.Spec.NetworkPolicy
 	if !ptr.Deref(n.Enabled, true) {
@@ -286,11 +296,15 @@ func NetworkPolicy(b *v1alpha1.Botcore, operatorNamespace string) client.Object 
 	if len(n.OpsFrom) > 0 {
 		ops = rule("ops", append([]networkingv1.NetworkPolicyPeer{ourselves}, n.OpsFrom...)...)
 	}
+	rules := []networkingv1.NetworkPolicyIngressRule{api, ops}
+	if bus(b) == "nats" {
+		rules = append(rules, rule("bus", networkingv1.NetworkPolicyPeer{PodSelector: &metav1.LabelSelector{MatchLabels: ServerSelector(b.Name)}}))
+	}
 	return &networkingv1.NetworkPolicy{TypeMeta: metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy"},
 		ObjectMeta: meta(b.Namespace, b.Name, b.Name, server),
 		Spec: networkingv1.NetworkPolicySpec{PodSelector: metav1.LabelSelector{MatchLabels: ServerSelector(b.Name)},
 			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
-			Ingress:     []networkingv1.NetworkPolicyIngressRule{api, ops}}}
+			Ingress:     rules}}
 }
 
 func databaseEnv(url v1alpha1.KeyRef, ca *v1alpha1.KeyRef, schema string) []corev1.EnvVar {

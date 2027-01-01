@@ -32,6 +32,15 @@ spec:
       from:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+    {{- if eq (include "botcore.bus" .) "nats" }}
+    - ports:
+        - port: bus
+          protocol: TCP
+      from:
+        - podSelector:
+            matchLabels:
+              {{- include "botcore.selector" (list . "server") | nindent 14 }}
+    {{- end }}
 ---
 {{- end }}
 # What the instances and the migration may connect to.
@@ -63,6 +72,16 @@ spec:
         - podSelector:
             matchLabels:
               {{- include "botcore.selector" (list . "pooler") | nindent 14 }}
+    {{- end }}
+    {{- if eq (include "botcore.bus" .) "nats" }}
+    # The other instances.
+    - ports:
+        - port: 6222
+          protocol: TCP
+      to:
+        - podSelector:
+            matchLabels:
+              {{- include "botcore.selector" (list . "server") | nindent 14 }}
     {{- end }}
     {{- with .Values.telemetry.endpoint }}
     {{- $url := urlParse . }}

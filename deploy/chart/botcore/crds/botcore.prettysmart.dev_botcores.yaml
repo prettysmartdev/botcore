@@ -729,11 +729,14 @@ spec:
                   rule: self.targetCPUUtilizationPercentage > 0 || (has(self.metrics)
                     && size(self.metrics) > 0)
               bus:
-                default: postgres
+                default: nats
                 description: |-
-                  Bus is how the instances tell each other of news. Postgres is faster, and poll
-                  works where LISTEN doesn't, such as behind a pooler in transaction mode.
+                  Bus is how the instances tell each other of news. With nats they connect to each
+                  other at port 6222. Only that brings live text from another instance at once, and
+                  with postgres and poll it comes about a second later. postgres takes two connections
+                  more for each instance and can't work behind a pooler in transaction mode.
                 enum:
+                - nats
                 - postgres
                 - poll
                 type: string
@@ -935,9 +938,10 @@ spec:
                 - message: 'a variable that another field sets can''t be in env: the
                     database, its pool, the bus, the addresses, TLS and the stop'
                   rule: self.all(e, !(e.name in ['BOTCORE_DATABASE_URL', 'BOTCORE_BUS',
-                    'BOTCORE_LISTEN', 'BOTCORE_OPS_LISTEN', 'BOTCORE_TLS_CERT', 'BOTCORE_TLS_KEY',
-                    'BOTCORE_DB_POOL_SIZE', 'BOTCORE_CATCH_UPS', 'BOTCORE_DRAIN_DELAY',
-                    'BOTCORE_STOP_TIMEOUT', 'PGOPTIONS']))
+                    'BOTCORE_BUS_ADVERTISE', 'BOTCORE_BUS_LISTEN', 'BOTCORE_LISTEN',
+                    'BOTCORE_OPS_LISTEN', 'BOTCORE_TLS_CERT', 'BOTCORE_TLS_KEY', 'BOTCORE_DB_POOL_SIZE',
+                    'BOTCORE_CATCH_UPS', 'BOTCORE_DRAIN_DELAY', 'BOTCORE_STOP_TIMEOUT',
+                    'PGOPTIONS', 'POD_IP']))
               image:
                 description: Image of botcore, with a tag or a digest. A new one is
                   an upgrade.

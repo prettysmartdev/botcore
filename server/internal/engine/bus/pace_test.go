@@ -31,7 +31,7 @@ func (c *closed) Sender(context.Context) (store.Sender, error) {
 func TestHowOftenItConnects(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := &closed{began: time.Now()}
-		b := newNotify(c, func(Kind, bool) {}, slog.New(slog.DiscardHandler))
+		b := newNotify(c, func(Kind, []string, bool) {}, slog.New(slog.DiscardHandler))
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
 		defer cancel()
 		b.Publish(Stored)

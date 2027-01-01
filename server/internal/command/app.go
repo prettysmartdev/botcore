@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/prettysmartdev/botcore/server/internal/engine/bus"
 	"io"
 	"log/slog"
 	"strconv"
@@ -62,6 +63,14 @@ type App struct {
 	outdated atomic.Bool
 }
 
+// Bus is how this instance stands with the others on its database: whether it
+// hears them, how many the database lists as alive, and how many of those it
+// hears, each time with itself. The numbers are 0 for a bus that can't tell.
+func (a *App) Bus() (listening bool, alive, connected int) {
+	st := a.eng.BusStatus()
+	return st.State == bus.Listening, st.Alive, st.Connected
+}
+
 // AppOptions adjust an App. They are for drivers and tests.
 type AppOptions struct {
 	// Queue carries the wakes instead of the built-in queue.
@@ -80,6 +89,8 @@ type AppOptions struct {
 	// MetricsInterval is how often the database is asked for the metrics that come
 	// from it. 0 means the default.
 	MetricsInterval time.Duration
+	// carrier takes the place of the NATS server of the bus "nats", in tests.
+	carrier bus.Carrier
 }
 
 // NewApp checks the configuration and connects the parts on a store. The caller
@@ -120,7 +131,7 @@ func NewApp(st store.Store, cfg config.Config, o AppOptions) (*App, error) {
 		LeaseTTL: cfg.LeaseTTL, SweepInterval: cfg.SweepInterval, Workers: cfg.Workers,
 		MaxAttempts: cfg.MaxAttempts, Tree: cfg.Tree, AskHoldLimit: cfg.AskHoldLimit,
 		DeletionRedelivery: cfg.DeletionRedelivery, Queue: o.Queue, Outbox: outboxTargets(o.Bridges),
-		OutboxRedelivery: cfg.OutboxRedelivery, Bus: cfg.Bus, PollInterval: cfg.PollInterval,
+		OutboxRedelivery: cfg.OutboxRedelivery, Bus: cfg.Bus, Carrier: o.carrier, BusListen: cfg.BusListen, BusAdvertise: cfg.BusAdvertise, PollInterval: cfg.PollInterval,
 		CatchUps: cfg.CatchUps, TenantCatchUps: cfg.TenantCatchUps, NoRunnerAfter: cfg.NoRunnerAfter, Tuning: tuning, Logger: o.Logger,
 		Metrics: metrics, Tracer: tracer,
 	})

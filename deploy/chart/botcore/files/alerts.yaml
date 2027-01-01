@@ -76,7 +76,7 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "The instance finds everything by polling, which is slower. Not with `BOTCORE_BUS=poll`"
+          summary: "The instance doesn't hear all others, so it finds everything by polling, which is slower. Not with `BOTCORE_BUS=poll`"
           description: "The instance {{ $labels.instance }} has not heard the others for 10 minutes. With BOTCORE_BUS=poll that is how it should be: leave this alert out."
       - alert: BotcoreOldInstance
         expr: max by (instance) (botcore_schema_outdated) == 1

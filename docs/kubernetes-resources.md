@@ -26,7 +26,7 @@ Short name: `bc`.
 | `autoscaling.metrics` | list of MetricSpec |  | Metrics are more to go by, as in a HorizontalPodAutoscaler. Those of botcore need an adapter in the cluster. |
 | `autoscaling.minReplicas` | integer | `2` | MinReplicas is the fewest instances. |
 | `autoscaling.targetCPUUtilizationPercentage` | integer | `70` | TargetCPUUtilizationPercentage of what the instances request. 0 turns it off, and then Metrics must have something. |
-| `bus` | `postgres`, `poll` | `postgres` | Bus is how the instances tell each other of news. Postgres is faster, and poll works where LISTEN doesn't, such as behind a pooler in transaction mode. |
+| `bus` | `nats`, `postgres`, `poll` | `nats` | Bus is how the instances tell each other of news. With nats they connect to each other at port 6222. Only that brings live text from another instance at once, and with postgres and poll it comes about a second later. postgres takes two connections more for each instance and can't work behind a pooler in transaction mode. |
 | `database` | object, required |  | Database says where the threads are. |
 | `database.caSecret` | object |  | CASecret names the key of a Secret with the certificate of an authority of your own, for a URL with sslmode=verify-full or verify-ca. The key is ca.crt by default. |
 | `database.caSecret.key` | text |  | Key in the Secret. What it is by default is said where the reference is. |

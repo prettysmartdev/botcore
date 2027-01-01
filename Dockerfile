@@ -4,7 +4,7 @@
 # The build runs on this machine's own processor and compiles for the other one,
 # so nothing is emulated.
 # With the digest, a build of an old commit gets the same Go again.
-FROM --platform=$BUILDPLATFORM golang:1.26.12@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS build
 WORKDIR /src
 COPY proto/go.mod proto/go.sum proto/
 COPY sdk/go.mod sdk/go.sum sdk/
