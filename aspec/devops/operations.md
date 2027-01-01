@@ -114,6 +114,14 @@ botcore works through PgBouncer, which the [Helm chart](../../docs/kubernetes.md
 - A Postgres schema that is chosen in the URL or with `PGOPTIONS` depends on the version of PgBouncer. 1.26 passes it on. Safer for all of them is `ALTER ROLE … IN DATABASE … SET search_path = …`, with a role for each installation.
 - When an instance of the pooler stops, the calls that use it fail as unavailable, and the SDKs repeat those that are safe to repeat. The log says that the database is lost and is back, a second apart.
 
+### TLS to Postgres
+
+Postgres chooses the key exchange, and by default it takes only curves that NIST has deprecated. botcore accepts those, because a Postgres with its own defaults couldn't be reached otherwise. To do better, change Postgres:
+
+- Version 18, built with OpenSSL 3.5 or later: `ssl_groups = 'X25519MLKEM768:secp384r1'`.
+- Before that: `ssl_ecdh_curve = 'secp384r1'`.
+- A certificate for P-384 or RSA with 3072 bits or more, and `sslmode=verify-full` in the URL. A managed Postgres decides this itself.
+
 ### Behind a proxy
 
 What a proxy or a gateway in front of botcore has to do:

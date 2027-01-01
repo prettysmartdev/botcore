@@ -233,7 +233,7 @@ const (
 	forLabels    = "botcore bus: hash labels, 1"
 	forJoin      = "botcore bus: join the carrier, 1"
 	forName      = "botcore bus: name the carrier, 1"
-	forAuthority = "botcore bus: certificate authority, 1"
+	forAuthority = "botcore bus: certificate authority, 2"
 )
 
 // derive makes n bytes for one purpose, with HKDF-SHA256.

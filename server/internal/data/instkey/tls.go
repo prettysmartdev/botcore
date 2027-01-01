@@ -1,7 +1,7 @@
 package instkey
 
 import (
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
@@ -20,8 +20,8 @@ var ErrNotOurs = errors.New("the other side of the bus is no instance of this in
 // other by address, so the name is a constant, and each side asks for it.
 const BusServerName = "instance.bus.botcore.internal"
 
-// The certificate of the authority is the same at every instance, byte for byte, and
-// has fixed dates: no clock decides whether it is valid.
+// The authority has the same key and name at every instance, and its certificate fixed
+// dates: no clock decides whether it is valid.
 var (
 	authorityFrom  = time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	authorityUntil = time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
@@ -33,8 +33,11 @@ const certificateFor = 20 * 365 * 24 * time.Hour
 
 // authority makes the certificate authority of the installation's bus. Its private key
 // stays in this function's callers, which are in this package.
-func (k Key) authority() (ed25519.PrivateKey, *x509.Certificate, error) {
-	key := ed25519.NewKeyFromSeed(k.derive(forAuthority, ed25519.SeedSize))
+func (k Key) authority() (*mldsa.PrivateKey, *x509.Certificate, error) {
+	key, err := mldsa.NewPrivateKey(mldsa.MLDSA65(), k.derive(forAuthority, mldsa.PrivateKeySize))
+	if err != nil {
+		return nil, nil, err
+	}
 	tmpl := &x509.Certificate{
 		SerialNumber:          big.NewInt(1),
 		Subject:               pkix.Name{CommonName: "botcore installation bus"},
@@ -46,8 +49,9 @@ func (k Key) authority() (ed25519.PrivateKey, *x509.Certificate, error) {
 		MaxPathLenZero:        true,
 		KeyUsage:              x509.KeyUsageCertSign,
 	}
-	// Ed25519 signs without random numbers, so this is the same everywhere.
-	der, err := x509.CreateCertificate(nil, tmpl, tmpl, key.Public(), key)
+	// The signature differs each time. Nobody looks at it: an instance compares with its own
+	// authority, by the key and the name.
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -58,7 +62,8 @@ func (k Key) authority() (ed25519.PrivateKey, *x509.Certificate, error) {
 // BusTLS is what an instance needs for the connections of the bus, in both directions:
 // a certificate of its own that the installation's authority signed just now, for a key
 // pair that is made here and kept in memory, and the rule that the other side must show
-// one of the same authority, over TLS 1.3. clock is this instance's clock, and nil is
+// one of the same authority, over TLS 1.3. The signatures are ML-DSA-65, and the key
+// exchange has ML-KEM in it, so neither is for a quantum computer to break. clock is this instance's clock, and nil is
 // time.Now. The certificate is valid from a day before it, so that an instance whose
 // clock is behind takes it.
 //
@@ -77,7 +82,7 @@ func (k Key) BusTLS(clock func() time.Time) (*tls.Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		return nil, err
 	}
@@ -94,7 +99,7 @@ func (k Key) BusTLS(clock func() time.Time) (*tls.Config, error) {
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
 	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca, pub, caKey)
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca, priv.Public(), caKey)
 	if err != nil {
 		return nil, err
 	}
@@ -127,6 +132,7 @@ func (k Key) BusTLS(clock func() time.Time) (*tls.Config, error) {
 		InsecureSkipVerify: true,
 		VerifyConnection:   verify,
 		ServerName:         BusServerName,
+		CurvePreferences:   []tls.CurveID{tls.X25519MLKEM768, tls.SecP384r1MLKEM1024},
 		MinVersion:         tls.VersionTLS13,
 		MaxVersion:         tls.VersionTLS13,
 	}, nil

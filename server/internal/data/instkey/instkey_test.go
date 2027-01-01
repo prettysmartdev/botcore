@@ -3,6 +3,7 @@ package instkey
 import (
 	"bytes"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -193,7 +194,7 @@ func TestVectors(t *testing.T) {
 		{"labels", bus.Labels, "2607efb6e4855f2e248d57d377f8c8be"},
 		{"join", bus.Join, "80c3e5f8d93f2bd93def319a12cb2dbd"},
 		{"name", bus.Name, "dfa33e05c5c8200c"},
-		{"authority", k.derive(forAuthority, 32), "87877165f36e5ce67073fc68a1fcbdf7"},
+		{"authority", k.derive(forAuthority, 32), "9561fd87acd388b8497629390935fe84"},
 	} {
 		n := min(16, len(v.got))
 		if got := hex.EncodeToString(v.got[:n]); got != v.want {
@@ -221,8 +222,8 @@ func TestAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, b, _ := k.authority()
-	if !bytes.Equal(a.Raw, b.Raw) {
-		t.Error("the certificate of the authority is not the same each time")
+	if !bytes.Equal(a.RawSubjectPublicKeyInfo, b.RawSubjectPublicKeyInfo) || !bytes.Equal(a.RawSubject, b.RawSubject) {
+		t.Error("the authority is not the same each time")
 	}
 	one, _ := k.BusTLS(nil)
 	two, _ := k.BusTLS(nil)
@@ -296,6 +297,38 @@ func TestBusTLS(t *testing.T) {
 		if d, a := handshake(t, c.dials, c.accepts); d == nil && a == nil {
 			t.Errorf("%s: the connection was made", name)
 		}
+	}
+}
+
+// The bus uses nothing that NIST has deprecated: an instance signs with ML-DSA-65, its
+// certificate is signed with the same, and the key exchange has ML-KEM in it, also if the
+// other side would rather do without.
+func TestBusAlgorithms(t *testing.T) {
+	c, err := fixed().BusTLS(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(c.Certificates[0].Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cert.SignatureAlgorithm != x509.MLDSA65 || cert.PublicKeyAlgorithm != x509.MLDSA {
+		t.Errorf("a certificate for %v, signed with %v", cert.PublicKeyAlgorithm, cert.SignatureAlgorithm)
+	}
+	a, b := net.Pipe()
+	go func() { _ = tls.Server(b, c.Clone()).Handshake() }()
+	dials := tls.Client(a, c.Clone())
+	if err := dials.Handshake(); err != nil {
+		t.Fatal(err)
+	}
+	if got := dials.ConnectionState().CurveID; got != tls.X25519MLKEM768 {
+		t.Errorf("the keys come from %v", got)
+	}
+	_, _ = a.Close(), b.Close()
+	old := c.Clone()
+	old.CurvePreferences = []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384}
+	if d, _ := handshake(t, old, c); d == nil {
+		t.Error("an instance without ML-KEM is taken")
 	}
 }
 
