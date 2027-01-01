@@ -54,7 +54,7 @@ func (e *Engine) newBus() (err error) {
 			return errors.New("the bus \"nats\" needs the key of the installation")
 		}
 		keys := e.o.Key.Bus()
-		e.bus, err = bus.NewCarried(bus.Carried{Carrier: carrier, Key: func(context.Context) (instkey.Bus, error) { return keys, nil }, Wake: e.heard,
+		e.bus, err = bus.NewCarried(bus.Carried{Carrier: carrier, Encrypt: e.o.BusEncrypt, Key: func(context.Context) (instkey.Bus, error) { return keys, nil }, Wake: e.heard,
 			Text: func(t bus.Text) { e.Feed.Text(t) }, Logger: e.log})
 	}
 	if err == nil {

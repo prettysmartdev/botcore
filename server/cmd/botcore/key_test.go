@@ -322,7 +322,7 @@ func secrets(t *testing.T, what string, key instkey.Key) map[string]string {
 		t.Fatalf("%d bytes, %v", len(raw), err)
 	}
 	// The one derived key that the package doesn't give away.
-	authority, err := hkdf.Key(sha256.New, raw, nil, "botcore bus: certificate authority, 1", 32)
+	authority, err := hkdf.Key(sha256.New, raw, nil, "botcore bus: certificate authority, 2", 32)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +341,6 @@ func secrets(t *testing.T, what string, key instkey.Key) map[string]string {
 	add("the key of identifiers", key.IDs())
 	add("the key that seals messages", bus.Seal)
 	add("the key of labels", bus.Labels)
-	add("the join secret", bus.Join)
 	add("the key of the authority", authority)
 	return out
 }
@@ -599,9 +598,6 @@ func TestKeyStaysOutOfTheDatabase(t *testing.T) {
 	}
 	old, next, wrong := instkey.New(), instkey.New(), instkey.New()
 	all := []map[string]string{secrets(t, "the first key", old), secrets(t, "the second key", next), secrets(t, "a wrong key", wrong)}
-	for _, key := range []instkey.Key{old, next, wrong} { // the name of the cluster is no secret, but has no business there
-		all[0][string(key.Bus().Name)] = "the name of a cluster"
-	}
 	// Only a scan that finds what is there says something.
 	scan := func(when string, now instkey.Key) {
 		t.Helper()

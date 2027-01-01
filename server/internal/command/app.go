@@ -154,7 +154,7 @@ func NewApp(st store.Store, cfg config.Config, o AppOptions) (*App, error) {
 			}
 			return err == nil, nil
 		},
-		BusListen: cfg.BusListen, BusAdvertise: cfg.BusAdvertise, PollInterval: cfg.PollInterval,
+		BusListen: cfg.BusListen, BusAdvertise: cfg.BusAdvertise, BusEncrypt: cfg.BusEncrypt, PollInterval: cfg.PollInterval,
 		CatchUps: cfg.CatchUps, TenantCatchUps: cfg.TenantCatchUps, NoRunnerAfter: cfg.NoRunnerAfter, Tuning: tuning, Logger: o.Logger,
 		Metrics: metrics, Tracer: tracer,
 	})

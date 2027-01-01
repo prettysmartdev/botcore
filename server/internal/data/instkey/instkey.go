@@ -227,12 +227,10 @@ var ErrMissing = errors.New("this botcore has no installation key: " + HowToMake
 // fixed key, so that no change goes unnoticed.
 const (
 	forCheck     = "botcore: check value of the installation key, 1"
-	forPages     = "botcore: seal page tokens, 1"
+	forPages     = "botcore: seal page tokens, 2"
 	forIDs       = "botcore: identifiers of tenants, runtimes and runners, 1"
-	forSeal      = "botcore bus: seal messages, 1"
+	forSeal      = "botcore bus: seal messages, 2"
 	forLabels    = "botcore bus: hash labels, 1"
-	forJoin      = "botcore bus: join the carrier, 1"
-	forName      = "botcore bus: name the carrier, 1"
 	forAuthority = "botcore bus: certificate authority, 2"
 )
 
@@ -252,7 +250,7 @@ func (k Key) derive(purpose string, n int) []byte {
 // database must have the same one. The key can't be worked out from it.
 func (k Key) Check() []byte { return k.derive(forCheck, 32) }
 
-// Pages is the key that seals page tokens, for AES-256.
+// Pages is the key that seals page tokens, for NewAEAD.
 func (k Key) Pages() []byte { return k.derive(forPages, 32) }
 
 // IDs is the key of the identifiers of tenants, runtimes and runners.
@@ -260,14 +258,11 @@ func (k Key) IDs() []byte { return k.derive(forIDs, 32) }
 
 // Bus are the keys of a bus outside the database.
 type Bus struct {
-	// Seal is for XChaCha20-Poly1305, and Labels for HMAC-SHA256.
+	// Seal is for NewAEAD, and Labels for HMAC-SHA256.
 	Seal, Labels []byte
-	// Join is the secret that an instance asks of another one, and Name what all of
-	// them call their cluster. The name is no secret, and says nothing about the key.
-	Join, Name []byte
 }
 
 // Bus derives the keys of the bus.
 func (k Key) Bus() Bus {
-	return Bus{Seal: k.derive(forSeal, 32), Labels: k.derive(forLabels, 32), Join: k.derive(forJoin, 32), Name: k.derive(forName, 8)}
+	return Bus{Seal: k.derive(forSeal, 32), Labels: k.derive(forLabels, 32)}
 }

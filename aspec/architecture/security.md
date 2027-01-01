@@ -3,7 +3,7 @@
 ## API Security
 
 Transport:
-- TLS for every connection to botcore, ended at botcore (`BOTCORE_TLS_CERT` and `BOTCORE_TLS_KEY`) or at a proxy in front of it. Without the two, botcore serves plain HTTP, by default on 127.0.0.1 only. Embedded mode is in memory and opens no port.
+- TLS for every connection to botcore, ended at botcore (`BOTCORE_TLS_CERT` and `BOTCORE_TLS_KEY`) or at a proxy in front of it. Without the two, botcore serves plain HTTP, by default on 127.0.0.1 only. The keys of a connection to botcore come from an exchange with ML-KEM, or with P-384 or P-521 for a caller that doesn't know ML-KEM yet. A caller that has nothing but X25519 or P-256 is refused. See "Algorithms". Embedded mode is in memory and opens no port.
 - An embedded botcore trusts the calls that the SDK makes through its `Handler` field, because they come from the program that holds the database. The SDK gets a second handler for them, by calling the method `InMemory` of the one that the program passes. Only code in the process can call a method, so nothing about a connection, an address or a header makes a call trusted. A program that puts the handler on a port gets the rules of `botcore serve`: every call from there needs a token, from the database or `BOTCORE_TOKEN`. Such a program must not serve what `InMemory` returns, or pass requests from outside to it.
 - Runners dial out, so they need no inbound port. The one exception is the awman runner with `journal = true`, whose port is for the sandboxes on its own machine. See "The runner's journal" below.
 
@@ -76,17 +76,33 @@ RBAC:
 - A thread's scope is fixed when it is created, and a child's scope never leaves its parent's.
 - The bus is not trusted. No stored event ever comes from it, and a wake-up is only a reason to look in the database.
 - **The bus `nats`**, the default on Postgres, connects the instances to each other over the network, and carries early text:
-  - Every message with content is sealed with XChaCha20-Poly1305 and a random nonce. The key is made from the installation key, which is not in the database. Without that key nobody can read a message, or make or change one that an instance takes. One that doesn't open is dropped, counted in `botcore_bus_dropped_total` and logged without its content.
+  - With `BOTCORE_BUS_ENCRYPT=true`, each message is also sealed inside of the TLS below, with XAES-256-GCM and a key that is made from the installation key. It is off by default, because that TLS runs from one instance to the other and nobody is in between. An instance takes both forms, so the setting can be changed one instance after the other. The log has a warning when another instance sends the other form.
+  - Any other carrier of the bus gets sealed messages and nothing else, whatever the setting is, unless its code says that only the two instances can read a connection. A server in between could read along, also over TLS. So without the installation key nobody can read a message there, or make or change one that an instance takes. One that doesn't open is dropped, counted in `botcore_bus_dropped_total` and logged without its content.
   - Messages have labels, so that they go only to instances with readers for them. These are keyed hashes of the ids of the tenant and of the tree's root, and don't give the ids away.
   - A message that is sent again does no harm: repeated text is skipped, and a wake-up is one more look at the database.
-  - **Every connection between instances is mutual TLS 1.3**, always, with nothing to set up. Each side has to show a certificate from an authority that is made from the installation key. [`design.md`](design.md) has the detail.
+  - **Every connection between instances is mutual TLS 1.3**, always, with nothing to set up. Each side has to show a certificate from an authority that is made from the installation key. Nothing else is asked for: the certificate proves that the other side has the key. [`design.md`](design.md) has the detail.
     - A program that speaks plain text at the port gets nothing that it can read, because the server speaks TLS first. One that speaks TLS without a certificate from this authority is refused.
     - An instance of another installation on the same network can't join, and neither can one with a certificate from any other authority.
-    - Inside of TLS, an instance also asks for a secret that is made from the installation key, and the messages are sealed as above. A fault in one of the three doesn't open the others. Their keys are different ones, and none leads to another.
+    - The NATS server of an instance has one more port, a random one on 127.0.0.1, because it doesn't work without. It has no TLS. It asks for a password that is made at each start and stays in the memory of the process, so no other program on the machine gets in.
   - Whoever is on the network between the instances can see how many there are, and when and how much they send to each other. Whoever can get at the connections can disturb them. Live text from other instances then comes with the stored text, and no data is lost.
   - The port, 6222 by default, must be reachable for the instances of the installation only. The NetworkPolicy of the Helm chart does that. Elsewhere it is up to a firewall, or to `BOTCORE_BUS_LISTEN` with a private address.
   - Text over the bus has passed the same check of the lease as at the instance that got it. The bus gives nobody a right: a grant is checked where the reader subscribes, and the feed there decides which reader gets a piece, as it does for text from its own runners.
   - Whoever can read the database, a backup or a copy has no key: they can't join the bus, or read or make its messages. Whoever has the installation key and can reach the port can do all three.
+- **Algorithms.** botcore uses nothing that NIST has deprecated ([timelines](https://csrc.nist.gov/projects/crypto-transitions/timelines), as of December 30, 2026), where the choice is its own:
+
+  | For | Algorithm |
+  |---|---|
+  | Certificates of the bus | ML-DSA-65 |
+  | Key exchange, on the bus | X25519MLKEM768 or SecP384r1MLKEM1024, over TLS 1.3 |
+  | Key exchange, at the API | The same, SecP256r1MLKEM768, or P-384 or P-521 for callers without ML-KEM |
+  | Page tokens, and messages that the bus seals | XAES-256-GCM: a key for each message by SP 800-108, and AES-256-GCM |
+  | Derived keys | HKDF with SHA-256 |
+  | Identifiers, labels, checksums | HMAC with SHA-256 and 256-bit keys, or SHA-256 |
+
+  - The certificate of the API is yours. The chart asks cert-manager for P-384, which NIST deprecates after 2028. Browsers don't take ML-DSA certificates yet.
+  - The connection to Postgres has what Postgres allows. By default that is P-256 up to version 17. [`operations.md`](../devops/operations.md) says how to change it.
+  - Go picks the cipher of TLS 1.3 by itself: AES-GCM, or ChaCha20-Poly1305 if one of the two sides has no instructions for AES. NIST hasn't approved the second one. It can't be switched off.
+  - `make layers` refuses an import of an old algorithm outside of tests.
 - **The bus `postgres`**: any role that is allowed into the database can send and hear notifications, whatever tables it may read. So they only say that something of a kind happened, with an id of the sending instance: no thread, turn, runner, tenant or text. botcore looks in the database and acts on that alone.
 - What such a role can still do costs time and no data:
   - It sees when something of a kind happens, and roughly how many instances there are.

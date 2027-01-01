@@ -56,6 +56,8 @@ type Config struct {
 	// BusListen is where the bus "nats" takes the connections of the other
 	// instances, and BusAdvertise where they reach it, if that differs.
 	BusListen, BusAdvertise string
+	// BusEncrypt has the bus "nats" seal its messages inside of its mutual TLS.
+	BusEncrypt bool
 	// PollInterval is how often to look for events for live readers without
 	// being told.
 	PollInterval time.Duration
@@ -239,6 +241,15 @@ func Settings() []Setting {
 		{Name: "bus-advertise", Env: "BOTCORE_BUS_ADVERTISE",
 			Help: "host:port where the other instances reach the bus of this one; by default the host of bus-listen, or else an address of this machine, and the port of bus-listen",
 			set:  func(c *Config, v string) error { c.BusAdvertise = v; return nil }},
+		{Name: "bus-encrypt", Env: "BOTCORE_BUS_ENCRYPT", Default: "false",
+			Help: "whether the bus nats seals each message once more inside of the mutual TLS between the instances; they hear each other whatever each one has here",
+			set: func(c *Config, v string) error {
+				if v != "true" && v != "false" {
+					return errors.New("must be true or false")
+				}
+				c.BusEncrypt = v == "true"
+				return nil
+			}},
 		{Name: "poll-interval", Env: "BOTCORE_POLL_INTERVAL", Default: "1s",
 			Help: "how often to look for events for live readers without being told",
 			set:  duration(func(c *Config) *time.Duration { return &c.PollInterval }, 10*time.Millisecond)},

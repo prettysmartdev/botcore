@@ -68,6 +68,9 @@ type Options struct {
 	// and BusAdvertise where they reach it, if that is another address. Without
 	// BusListen it is a free port on this machine alone.
 	BusListen, BusAdvertise string
+	// BusEncrypt has the messages of the bus sealed also where only the two instances can
+	// read a connection, as with "nats".
+	BusEncrypt bool
 	// Bus names the bus between instances. Empty is the best one that the
 	// database has.
 	Bus string

@@ -2,7 +2,6 @@ package command
 
 import (
 	"context"
-	"crypto/aes"
 	"crypto/cipher"
 	"crypto/subtle"
 	"errors"
@@ -39,11 +38,7 @@ func newInstallation(k instkey.Key) (*installation, error) {
 	if k.IsZero() {
 		return &installation{}, nil
 	}
-	block, err := aes.NewCipher(k.Pages())
-	if err != nil {
-		return nil, err
-	}
-	pages, err := cipher.NewGCMWithRandomNonce(block)
+	pages, err := instkey.NewAEAD(k.Pages())
 	if err != nil {
 		return nil, err
 	}

@@ -4,6 +4,8 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -25,7 +27,7 @@ func newListener() *listener {
 	return &listener{labels: map[Label]int{}, stopped: make(chan struct{}), flushed: make(chan []byte, 16)}
 }
 
-func (l *listener) Run(ctx context.Context, _ Join, r Receiver) {
+func (l *listener) Run(ctx context.Context, r Receiver) {
 	defer close(l.stopped)
 	l.mu.Lock()
 	l.r = r
@@ -235,6 +237,78 @@ func TestWantWithoutTheKey(t *testing.T) {
 		case <-time.After(settleWithin / 2):
 			t.Fatal("a reader waits for a bus that can't read its key")
 		}
+	}
+}
+
+// private is a listener that is Private.
+type private struct{ *listener }
+
+func (private) Private() {}
+
+// Messages are sealed on any carrier that doesn't say that it is private, whatever the
+// setting. On a private one the setting decides what an instance sends, and it takes both
+// forms, so that two instances with different settings hear each other.
+func TestWhatIsSealed(t *testing.T) {
+	keys, err := NewKeys(testBus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := strings.Repeat("o", senderLen)
+	wakes := map[string][]byte{"sealed": keys.sealed(sealedWake, encodeWake(other, Deleted, nil)), "not sealed": plain(sealedWake, encodeWake(other, Deleted, nil))}
+	for name, tc := range map[string]struct {
+		private, encrypt bool
+		sends            string
+		takes            []string
+	}{
+		"any carrier":                     {false, false, "sealed", []string{"sealed"}},
+		"any carrier, with the setting":   {false, true, "sealed", []string{"sealed"}},
+		"private carrier":                 {true, false, "not sealed", []string{"sealed", "not sealed"}},
+		"private carrier and the setting": {true, true, "sealed", []string{"sealed", "not sealed"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newListener()
+			var c Carrier = l
+			if tc.private {
+				c = private{l}
+			}
+			var heard int
+			var log strings.Builder
+			made, err := NewCarried(Carried{Carrier: c, Encrypt: tc.encrypt, Key: func(context.Context) (instkey.Bus, error) { return testBus, nil },
+				Wake: func(_ Kind, _ []string, here bool) {
+					if !here {
+						heard++
+					}
+				}, Text: func(Text) {}, Logger: slog.New(slog.NewTextHandler(&log, nil))})
+			if err != nil {
+				t.Fatal(err)
+			}
+			b := made.(*carried)
+			b.keys.Store(keys)
+			b.Publish(Deleted)
+			b.Flush(t.Context())
+			if msg := <-l.flushed; (msg[0] == notSealed) != (tc.sends == "not sealed") {
+				t.Errorf("it sends %x; want it %s", msg[0], tc.sends)
+			}
+			for form, msg := range wakes {
+				for range 2 {
+					_, ok := b.opened(sealedWake, msg)
+					if want := slices.Contains(tc.takes, form); ok != want {
+						t.Errorf("one that is %s is taken: %v; want %v", form, ok, want)
+					}
+				}
+				if _, ok := b.opened(sealedText, msg); ok {
+					t.Errorf("a wake-up that is %s is taken as text", form)
+				}
+			}
+			for _, short := range [][]byte{nil, {notSealed}, {sealVersion}} {
+				if _, ok := b.opened(sealedWake, short); ok {
+					t.Errorf("%x is taken", short)
+				}
+			}
+			if n := strings.Count(log.String(), "another value of BOTCORE_BUS_ENCRYPT"); n != len(tc.takes)-1 {
+				t.Errorf("the log says %d times that another instance differs; want %d:\n%s", n, len(tc.takes)-1, log.String())
+			}
+		})
 	}
 }
 

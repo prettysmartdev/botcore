@@ -40,22 +40,22 @@ func addressOf(tab *table, id string) string {
 }
 
 // Whoever is not an instance of this installation doesn't get onto the port of the bus,
-// also with the join secret: a NATS server without TLS, one with the certificate of
-// another installation, a connection over TLS 1.2, and one in plain text.
+// and the certificate alone decides that: not a NATS server without TLS, not one with the
+// certificate of another installation, and no connection over TLS without a certificate,
+// over TLS 1.2, or in plain text. Each of them knows the name of the cluster.
 func TestStrangersAtThePort(t *testing.T) {
 	tab := newTable()
 	a := start(t, tab, "a", Options{})
 	await.Until(t, "a to run", func() bool { return a.Status().State == bus.Listening })
 	address := addressOf(tab, "a")
 
-	// It knows the name and the join secret, as somebody who has only that one key.
 	for name, cfg := range map[string]*tls.Config{
-		"that knows the join secret only":      nil,
+		"without TLS":                          nil,
 		"with the key of another installation": busTLS(t, instkey.New(), 0),
 	} {
 		opts := &server.Options{ServerName: "stranger", Host: "127.0.0.1", Port: server.RANDOM_PORT, NoSigs: true, NoLog: true,
-			Cluster: server.ClusterOpts{Name: join.Name, Host: "127.0.0.1", Port: server.RANDOM_PORT, Username: join.Name, Password: join.Secret, TLSConfig: cfg, TLSTimeout: 2},
-			Routes:  []*url.URL{{Scheme: "nats", User: url.UserPassword(join.Name, join.Secret), Host: address}}}
+			Cluster: server.ClusterOpts{Name: clusterName, Host: "127.0.0.1", Port: server.RANDOM_PORT, TLSConfig: cfg, TLSTimeout: 2},
+			Routes:  []*url.URL{{Scheme: "nats", Host: address}}}
 		srv, err := server.NewServer(opts)
 		if err != nil {
 			t.Fatal(err)
@@ -77,19 +77,22 @@ func TestStrangersAtThePort(t *testing.T) {
 		await.Until(t, "a to be alone again", func() bool { return a.Status().Connected == 1 })
 	}
 
-	// TLS 1.2, with a certificate that TLS 1.3 would take.
-	old := busTLS(t, testKey, 0)
+	// TLS 1.2, with a certificate that TLS 1.3 would take, and TLS 1.3 without one.
+	old, bare := busTLS(t, testKey, 0), busTLS(t, testKey, 0)
 	old.MinVersion, old.MaxVersion = tls.VersionTLS12, tls.VersionTLS12
-	dialer := &tls.Dialer{NetDialer: &net.Dialer{Timeout: 3 * time.Second}, Config: old}
-	if conn, err := dialer.Dial("tcp", address); err == nil {
-		_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
-		if _, err := conn.Read(make([]byte, 1)); err == nil {
-			t.Error("the port answers over TLS 1.2")
+	bare.Certificates = nil
+	for name, cfg := range map[string]*tls.Config{"TLS 1.2": old, "TLS without a certificate": bare} {
+		dialer := &tls.Dialer{NetDialer: &net.Dialer{Timeout: 3 * time.Second}, Config: cfg}
+		if conn, err := dialer.Dial("tcp", address); err == nil {
+			_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+			if _, err := conn.Read(make([]byte, 1)); err == nil {
+				t.Errorf("the port answers over %s", name)
+			}
+			conn.Close()
 		}
-		conn.Close()
 	}
 	// Plain text: NATS says nothing, whatever is said to it.
-	for _, say := range []string{"", "CONNECT {\"user\":\"" + join.Name + "\",\"pass\":\"" + join.Secret + "\"}\r\nPING\r\n"} {
+	for _, say := range []string{"", "CONNECT {\"user\":\"" + clientName + "\"}\r\nPING\r\n"} {
 		conn, err := net.DialTimeout("tcp", address, 3*time.Second)
 		if err != nil {
 			t.Fatal(err)
@@ -177,8 +180,8 @@ func (p *tap) seen() []byte {
 	return bytes.Clone(p.b.Bytes())
 }
 
-// What two instances say to each other can't be read on the way: not the join secret,
-// not the name of the cluster, not a subject and not a message.
+// What two instances say to each other can't be read on the way: not
+// the name of the cluster, not a subject and not a message.
 func TestNothingToReadOnTheWire(t *testing.T) {
 	tab := newTable()
 	a := start(t, tab, "a", Options{})
@@ -207,7 +210,7 @@ func TestNothingToReadOnTheWire(t *testing.T) {
 	if len(all) < 500 {
 		t.Fatalf("only %d bytes went through the tap", len(all))
 	}
-	for _, secret := range []string{join.Secret, join.Name, text, "tenant-on-the-wire", "INFO ", "CONNECT", "RS+", "RMSG"} {
+	for _, secret := range []string{`"cluster":"` + clusterName, text, "tenant-on-the-wire", "INFO ", "CONNECT", "RS+", "RMSG"} {
 		if bytes.Contains(all, []byte(secret)) {
 			t.Errorf("%q can be read on the wire", secret)
 		}

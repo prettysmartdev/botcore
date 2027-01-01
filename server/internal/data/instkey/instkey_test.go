@@ -188,12 +188,10 @@ func TestVectors(t *testing.T) {
 		want string
 	}{
 		{"check", k.Check(), "c18d1134c313bfb87ca36d54038dcf41"},
-		{"pages", k.Pages(), "def1120d86462f5d367225e86083f2bc"},
+		{"pages", k.Pages(), "1418ac4c345a17509af9d368c17f7966"},
 		{"ids", k.IDs(), "dcd2234230b90b0ee7c67bad6883808a"},
-		{"seal", bus.Seal, "6c0e588f0d8eb5c78781541c4a17512a"},
+		{"seal", bus.Seal, "189697bbab8c41406b649a4947dc5d7d"},
 		{"labels", bus.Labels, "2607efb6e4855f2e248d57d377f8c8be"},
-		{"join", bus.Join, "80c3e5f8d93f2bd93def319a12cb2dbd"},
-		{"name", bus.Name, "dfa33e05c5c8200c"},
 		{"authority", k.derive(forAuthority, 32), "9561fd87acd388b8497629390935fe84"},
 	} {
 		n := min(16, len(v.got))
@@ -202,7 +200,7 @@ func TestVectors(t *testing.T) {
 		}
 	}
 	// No two are the same, and none is the key.
-	all := [][]byte{k.bytes(), k.Check(), k.Pages(), k.IDs(), bus.Seal, bus.Labels, bus.Join, k.derive(forAuthority, 32)}
+	all := [][]byte{k.bytes(), k.Check(), k.Pages(), k.IDs(), bus.Seal, bus.Labels, k.derive(forAuthority, 32)}
 	for i := range all {
 		for j := range all[:i] {
 			if bytes.Equal(all[i], all[j]) {

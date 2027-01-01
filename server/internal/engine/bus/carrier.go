@@ -2,7 +2,7 @@ package bus
 
 import "context"
 
-// Carrier moves sealed messages between the instances of one installation. It is
+// Carrier moves messages between the instances of one installation. It is
 // the only part of a bus outside the database that differs from one such bus to
 // the next: the embedded NATS is one, and Redis can be another. All that is the
 // same for them is in carried: what a message holds, the seal, the labels, who
@@ -14,8 +14,8 @@ import "context"
 type Carrier interface {
 	// Run connects to the other instances and stays connected until ctx ends. It
 	// hands what arrives to r, also this instance's own messages if it gets them
-	// back. j is how the instances know each other.
-	Run(ctx context.Context, j Join, r Receiver)
+	// back.
+	Run(ctx context.Context, r Receiver)
 	// Wake sends a message to all other instances, now or never.
 	Wake(msg []byte)
 	// Text sends a message once, to the instances that listen to one of its two
@@ -33,6 +33,16 @@ type Carrier interface {
 	Flush(ctx context.Context)
 	// Status is how it stands with the connection to the others.
 	Status() Status
+}
+
+// Private is for a Carrier on which a message goes straight from one instance of the
+// installation to another, over a connection that only those two can read and write, such as
+// mutual TLS between them. Then messages are sealed only if the operator asks for it.
+// Any other carrier gets sealed messages and nothing else. One with a server in between
+// is not private, also with TLS to that server, because the server reads along.
+type Private interface {
+	Carrier
+	Private()
 }
 
 // Receiver takes what a carrier delivers. Its methods don't block, and may be

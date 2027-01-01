@@ -5,12 +5,9 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base32"
 	"encoding/hex"
 	"errors"
 	"fmt"
-
-	"golang.org/x/crypto/chacha20poly1305"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/instkey"
 )
@@ -18,40 +15,26 @@ import (
 // Keys are what a bus outside the database needs of the key of the installation.
 // Every instance on one database makes the same ones, and nobody else can.
 //
-// Whatever carries the messages sees none of their content, and no name: a message
-// is sealed, and a label is a keyed hash. So the carrier can be any network, and a
-// program that got onto it learns how many messages there are and how big, and can
-// send some of its own, which are dropped.
+// A carrier sees no name: a label is a keyed hash, sealed or not. And it sees none of
+// the content of a message that is sealed, which each one is unless the carrier is
+// Private. So the carrier can be any network, and a program that got onto it learns how
+// many messages there are and how big, and can send some of its own, which are dropped.
 type Keys struct {
 	seal   cipher.AEAD
 	labels []byte
-	// Join is what a carrier asks of another instance before it takes it in.
-	Join Join
-}
-
-// Join is how the instances of one installation know each other on a carrier.
-type Join struct {
-	// Name is the same for all instances of the installation, and says nothing
-	// about it.
-	Name string
-	// Secret is known to them only. It is not the key that seals messages, so a
-	// carrier that gives it away gives away no content.
-	Secret string
 }
 
 // NewKeys takes the keys that are derived from the key of the installation, each for
 // its one purpose here: instkey makes them.
 func NewKeys(from instkey.Bus) (*Keys, error) {
-	if len(from.Seal) != chacha20poly1305.KeySize || len(from.Labels) < 32 || len(from.Join) < 32 || len(from.Name) < 8 {
+	if len(from.Labels) < 32 {
 		return nil, errors.New("the keys of the bus are not those that the key of the installation makes")
 	}
-	k := &Keys{labels: from.Labels}
-	var err error
-	if k.seal, err = chacha20poly1305.NewX(from.Seal); err != nil {
-		return nil, err
+	seal, err := instkey.NewAEAD(from.Seal)
+	if err != nil {
+		return nil, fmt.Errorf("the key that seals the messages of the bus: %w", err)
 	}
-	k.Join = Join{Name: "botcore-" + hex.EncodeToString(from.Name), Secret: base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(from.Join)}
-	return k, nil
+	return &Keys{seal: seal, labels: from.Labels}, nil
 }
 
 // Label is the name of a tenant or of the root of a tree, as a carrier sees it.
@@ -80,9 +63,10 @@ func (k *Keys) Label(of Of, name string) Label {
 	return l
 }
 
-// The first bytes of a sealed message. They are not secret, and the seal covers
-// them, so a message of one kind can't pass as one of another.
+// The first bytes of a message. They are not secret, and the seal covers them, so a
+// message of one kind can't pass as one of another.
 const (
+	notSealed   = 0
 	sealVersion = 1
 	sealedWake  = 'w'
 	sealedText  = 't'
@@ -97,6 +81,19 @@ var (
 	// doesn't know.
 	errUnreadable = errors.New("the message has a form that this version of botcore doesn't know")
 )
+
+// plain returns the message for a Private carrier.
+func plain(kind byte, content []byte) []byte {
+	return append([]byte{notSealed, kind}, content...)
+}
+
+// openPlain returns what a message of this kind holds that nobody sealed.
+func openPlain(kind byte, msg []byte) ([]byte, error) {
+	if len(msg) < sealHead || msg[1] != kind {
+		return nil, errStranger
+	}
+	return msg[sealHead:], nil
+}
 
 // sealed returns the message for the carrier.
 func (k *Keys) sealed(kind byte, plain []byte) []byte {

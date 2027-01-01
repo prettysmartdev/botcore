@@ -30,8 +30,8 @@ const (
 // keyRetry is the wait before the key of the installation is read again.
 var keyRetry = pace.Backoff{First: 100 * time.Millisecond, Most: 5 * time.Second, Jitter: true}
 
-// carried is a bus over a Carrier. It carries wake-ups and early text, sealed.
-// What this instance publishes it hears at once, and not again when it comes back.
+// carried is a bus over a Carrier. It carries wake-ups and early text, sealed unless the
+// carrier is Private. What this instance publishes it hears at once, and not again when it comes back.
 type carried struct {
 	c       Carrier
 	key     func(context.Context) (instkey.Bus, error)
@@ -42,6 +42,9 @@ type carried struct {
 	me      string
 	metrics *telemetry.Metrics
 	keys    atomic.Pointer[Keys]
+	private bool        // the carrier is, so a message that isn't sealed is taken
+	seals   bool        // what this instance sends
+	mixed   atomic.Bool // whether it was said that another instance does otherwise
 	failed  atomic.Bool // the key couldn't be read
 
 	mu      sync.Mutex
@@ -81,6 +84,9 @@ type Carried struct {
 	Carrier Carrier
 	// Key reads the key of the installation.
 	Key func(context.Context) (instkey.Bus, error)
+	// Encrypt has the messages sealed on a Private carrier too. On any other they always
+	// are.
+	Encrypt bool
 	// Wake gets the wake-ups, and Text the early text of other instances.
 	Wake   Handler
 	Text   func(Text)
@@ -92,7 +98,8 @@ func NewCarried(o Carried) (Bus, error) {
 	if o.Carrier == nil || o.Key == nil || o.Wake == nil || o.Text == nil || o.Logger == nil {
 		return nil, errors.New("a bus over a carrier needs the carrier, the key of the installation, both handlers and a logger")
 	}
-	return &carried{c: o.Carrier, key: o.Key, h: o.Wake, text: o.Text, heard: newLimited(o.Wake), log: o.Logger,
+	_, private := o.Carrier.(Private)
+	return &carried{c: o.Carrier, private: private, seals: o.Encrypt || !private, key: o.Key, h: o.Wake, text: o.Text, heard: newLimited(o.Wake), log: o.Logger,
 		me: rand.Text()[:senderLen], signal: pace.NewNudge(), stored: map[string]struct{}{},
 		tenants: map[string]*want{}, roots: map[string]*want{}, below: map[string]map[string]struct{}{}}, nil
 }
@@ -135,7 +142,15 @@ func (b *carried) wait(k Kind, tenants []string, any bool) {
 	b.signal.Poke()
 }
 
-// take returns the wake-up that waits, sealed, or nil.
+// message is what the carrier gets for content of this kind.
+func (b *carried) message(keys *Keys, kind byte, content []byte) []byte {
+	if !b.seals {
+		return plain(kind, content)
+	}
+	return keys.sealed(kind, content)
+}
+
+// take returns the message with the wake-up that waits, or nil.
 func (b *carried) take(keys *Keys) []byte {
 	b.mu.Lock()
 	k := b.waiting
@@ -149,7 +164,7 @@ func (b *carried) take(keys *Keys) []byte {
 	if k == 0 {
 		return nil
 	}
-	return keys.sealed(sealedWake, encodeWake(b.me, k, tenants))
+	return b.message(keys, sealedWake, encodeWake(b.me, k, tenants))
 }
 
 // Text sends a piece to the instances that have readers for it. The caller has
@@ -159,7 +174,7 @@ func (b *carried) Text(t Text) {
 	if keys == nil || len(t.Scope) == 0 || len(t.Text) > MostText {
 		return
 	}
-	msg := keys.sealed(sealedText, encodeText(b.me, t))
+	msg := b.message(keys, sealedText, encodeText(b.me, t))
 	b.c.Text(keys.Label(OfTenant, t.Scope.Tenant()), keys.Label(OfRoot, t.Root), msg)
 	b.metrics.BusSent(context.Background(), len(msg))
 }
@@ -192,7 +207,7 @@ func (b *carried) Run(ctx context.Context) {
 	b.mu.Unlock()
 	go func() {
 		defer close(stopped)
-		_ = pace.Caught(b.log, "carrying messages between instances", func() error { b.c.Run(carrying, keys.Join, receiver{b}); return nil })
+		_ = pace.Caught(b.log, "carrying messages between instances", func() error { b.c.Run(carrying, receiver{b}); return nil })
 	}()
 	var wg sync.WaitGroup
 	wg.Go(func() { b.settle(ctx, late) })
@@ -371,12 +386,21 @@ func (b *carried) opened(kind byte, msg []byte) ([]byte, bool) {
 	if keys == nil {
 		return nil, false
 	}
-	plain, err := keys.open(kind, msg)
+	// On a private carrier both forms are good, whatever this instance sends: the setting
+	// can differ between instances, as while it is being changed.
+	open, seals := keys.open, true
+	if b.private && len(msg) > 0 && msg[0] == notSealed {
+		open, seals = openPlain, false
+	}
+	content, err := open(kind, msg)
 	if err != nil {
 		b.dropped(err)
 		return nil, false
 	}
-	return plain, true
+	if seals != b.seals && !b.mixed.Swap(true) {
+		b.log.Warn("bus: another instance has another value of BOTCORE_BUS_ENCRYPT; they hear each other, and each sends as its own value says", "encrypt", b.seals)
+	}
+	return content, true
 }
 
 // dropped counts a message that can't be used. What is in it is a stranger's, so it
