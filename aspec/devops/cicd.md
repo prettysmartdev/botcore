@@ -32,6 +32,8 @@ The existing read-only Nightly workflow can be dispatched on a repair branch wit
 
 Each job has a time limit above that of the tests in it (`TEST_TIMEOUT`, `FAILURE_TIMEOUT`, `CONFORMANCE_TIMEOUT`, `E2E_TIMEOUT` and `E2E_AGENT_HOSTS_TIMEOUT` in the `Makefile`), so that a test that hangs is named in the output instead of being cut off with the job. The stress tests of the store that run one after the other have no limit of their own but that of the package: they fail when nothing has moved for a minute. `StressSharedDatabase` runs beside the other tests and has five minutes, as each of them does.
 
+The Postgres planner-count regression uses a private database: creating or dropping another schema invalidates cached search paths throughout its database. It deliberately changes a schema in the shared test database after warming its connection, and still requires zero new plans for the next ten threads. The test role needs to create databases and enable planner statistics, as the hosted superuser does.
+
 The actions that the pipelines use are pinned to a commit, with the version beside it. A tag can be moved to other code, a commit can't.
 
 In Kubernetes: [`e2e/`](../../e2e) is the one suite that has everything of botcore together. The agent hosts have [one of their own](#agent-hosts-on-kubernetes). What a part does by itself is tested where it is cheaper: the operator in `make test-operator`, what the chart makes in `make chart`.

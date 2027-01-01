@@ -17,6 +17,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/data/store/postgres"
 )
@@ -144,15 +145,27 @@ func TestLongestNames(t *testing.T) {
 func TestThreadsAreCreatedWithoutPlans(t *testing.T) {
 	ctx := t.Context()
 	db := dbtest.Postgres(t)
-	if err := db.Migrate(ctx); err != nil {
-		t.Fatal(err)
+	// Schema creation in any other package invalidates cached search paths in
+	// its database. Measure in a database of our own, not just another schema.
+	name := "plans_" + strings.ToLower(randomText(12))
+	if _, err := db.Pool().Exec(ctx, `CREATE DATABASE `+name); err != nil {
+		t.Fatal("create a private planner database: ", err)
 	}
+	t.Cleanup(func() {
+		if _, err := db.Pool().Exec(context.Background(), `DROP DATABASE `+name); err != nil {
+			t.Error("drop the private planner database: ", err)
+		}
+	})
 	cfg := db.Pool().Config()
+	cfg.ConnConfig.Database = name
+	cfg.ConnConfig.RuntimeParams["search_path"] = "public"
 	cfg.MaxConns = 1
 	plans := 0
+	var planned []string
 	cfg.ConnConfig.OnNotice = func(_ *pgconn.PgConn, n *pgconn.Notice) {
 		if strings.Contains(n.Message, "PLANNER STATISTICS") {
 			plans++
+			planned = append(planned, n.Where)
 		}
 	}
 	cfg.ConnConfig.RuntimeParams["client_min_messages"] = "log"
@@ -161,6 +174,9 @@ func TestThreadsAreCreatedWithoutPlans(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
+	if _, err := schema.MigratePostgres(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
 	s := postgres.New(pool)
 	defer s.Close()
 	if _, err := pool.Exec(ctx, `SET log_planner_stats = on`); err != nil {
@@ -178,12 +194,17 @@ func TestThreadsAreCreatedWithoutPlans(t *testing.T) {
 	if plans == 0 {
 		t.Fatal("Postgres doesn't tell when it makes a plan")
 	}
+	// Other packages create and drop their private schemas while this runs.
+	// That invalidates cached search paths throughout their database.
+	noise := "plans_" + strings.ToLower(randomText(12))
+	db.Exec(t, `CREATE SCHEMA `+noise+`; DROP SCHEMA `+noise)
 	plans = 0
+	planned = nil
 	for range 10 {
 		create("known")
 	}
 	if plans > 0 {
-		t.Errorf("Postgres made %d plans for 10 threads", plans)
+		t.Errorf("Postgres made %d plans for 10 threads; planner contexts: %q", plans, planned)
 	}
 }
 
