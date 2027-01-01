@@ -36,6 +36,7 @@ type server struct {
 	client  botcorev1connect.ClientServiceClient
 	// stop ends the instance before the test does.
 	stop func()
+	app  *command.App
 }
 
 func newServer(t *testing.T, cfg config.Config, o command.AppOptions) *server {
@@ -51,6 +52,7 @@ func newServerOn(t *testing.T, db *dbtest.DB, cfg config.Config, o command.AppOp
 		t.Fatal(err)
 	}
 	usual.LeaseTTL, usual.SweepInterval = 5*time.Second, 50*time.Millisecond
+	usual.BusListen = "127.0.0.1:0" // the instances of a test are on this machine
 	// What the test has set stays.
 	for i, v := range reflect.ValueOf(&cfg).Elem().Fields() {
 		if v.IsZero() {
@@ -65,6 +67,7 @@ func newServerOn(t *testing.T, db *dbtest.DB, cfg config.Config, o command.AppOp
 	url, stop := startApp(t, app)
 	calls := dial(http.DefaultClient, url, with(http.Header{"Authorization": {"Bearer " + token}}))
 	return &server{
+		app:     app,
 		url:     url,
 		stop:    stop,
 		http:    http.DefaultClient,

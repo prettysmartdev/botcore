@@ -112,7 +112,7 @@ func TestHowOftenTheEngineLooks(t *testing.T) {
 			s, e := loops(t)
 			e.Runners.Drop(e.Runners.ByID("r")) // it may look once at the start, for nobody
 			for _, at := range []time.Duration{time.Second, 5 * time.Second} {
-				time.AfterFunc(at, func() { e.heard(bus.Cancelled, false) })
+				time.AfterFunc(at, func() { e.heard(bus.Cancelled, nil, false) })
 			}
 			time.AfterFunc(500*time.Millisecond, func() {
 				e.Runners.Add(&dispatch.Runner{ID: "r2", MaxTurns: 1, Conn: deaf{}, Drop: func() {}})

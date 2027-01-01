@@ -120,8 +120,8 @@ func (m *Metrics) ReaderBehind(ctx context.Context) {
 	m.feedBehind.Add(ctx, 1)
 }
 
-// TextDropped counts steps whose early text was dropped. reason is DroppedReader or
-// DroppedStore.
+// TextDropped counts steps whose early text was dropped. reason is DroppedReader,
+// DroppedStore, DroppedLate, DroppedUnknown or DroppedGeneration.
 func (m *Metrics) TextDropped(ctx context.Context, reason string, steps int) {
 	if m == nil {
 		return
@@ -162,20 +162,31 @@ func (m *Metrics) OutboxSent(ctx context.Context, outcome string) {
 	add(ctx, m.outboxSends, LabelOutcome, outcome)
 }
 
-// BusSent counts a message to the other instances.
-func (m *Metrics) BusSent(ctx context.Context) {
+// BusSent counts a message to the other instances, and its bytes.
+func (m *Metrics) BusSent(ctx context.Context, bytes int) {
 	if m == nil {
 		return
 	}
 	m.busSent.Add(ctx, 1)
+	m.busSentBytes.Add(ctx, int64(bytes))
 }
 
-// BusReceived counts a message from another instance.
-func (m *Metrics) BusReceived(ctx context.Context) {
+// BusReceived counts a message from another instance, and its bytes.
+func (m *Metrics) BusReceived(ctx context.Context, bytes int) {
 	if m == nil {
 		return
 	}
 	m.busReceived.Add(ctx, 1)
+	m.busReceivedBytes.Add(ctx, int64(bytes))
+}
+
+// BusDropped counts a message of the bus that was not used. reason is BusStranger
+// or BusUnreadable.
+func (m *Metrics) BusDropped(ctx context.Context, reason string) {
+	if m == nil {
+		return
+	}
+	add(ctx, m.busDropped, LabelReason, reason)
 }
 
 // BusReconnected says that the instance hears the others again.

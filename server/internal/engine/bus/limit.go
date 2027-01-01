@@ -35,8 +35,9 @@ func newLimited(h Handler) *limited {
 	return &limited{h: h, kinds: map[Kind]*allowance{}}
 }
 
-// take passes on the kinds that there is room for, and the others later.
-func (l *limited) take(k Kind) {
+// take passes on the kinds that there is room for, and the others later. A
+// wake-up that waits is for any tenant by then.
+func (l *limited) take(k Kind, tenants []string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.stopped {
@@ -64,7 +65,10 @@ func (l *limited) take(k Kind) {
 		now |= one
 	}
 	if now != 0 {
-		l.h(now, false)
+		if !now.Has(Stored) {
+			tenants = nil
+		}
+		l.h(now, tenants, false)
 	}
 }
 
@@ -76,7 +80,7 @@ func (l *limited) late(k Kind, a *allowance) {
 	}
 	a.waits = false
 	a.use()
-	l.h(k, false)
+	l.h(k, nil, false)
 }
 
 // stop returns when the handler is not running, and it isn't called any more.

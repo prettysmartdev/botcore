@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"strconv"
 	"strings"
 	"time"
@@ -44,6 +45,9 @@ type Config struct {
 	// Bus names the bus between instances. Empty is the best one that the
 	// database has.
 	Bus string
+	// BusListen is where the bus "nats" takes the connections of the other
+	// instances, and BusAdvertise where they reach it, if that differs.
+	BusListen, BusAdvertise string
 	// PollInterval is how often to look for events for live readers without
 	// being told.
 	PollInterval time.Duration
@@ -178,14 +182,27 @@ func Settings() []Setting {
 			Help: "how long the stop may take after that, also if the database hangs",
 			set:  duration(func(c *Config) *time.Duration { return &c.StopTimeout }, time.Second)},
 		{Name: "bus", Env: "BOTCORE_BUS",
-			Help: "how instances tell each other of news: postgres, memory (only within this one) or poll (not at all); by default postgres on Postgres and memory on SQLite",
+			Help: "how instances tell each other of news and pass on live text: nats (a NATS server inside each instance, which needs bus-listen to be reachable from the others), " +
+				"postgres (news only, by LISTEN and NOTIFY), memory (only within this one) or poll (not at all); by default nats on Postgres and memory on SQLite",
 			set: func(c *Config, v string) error {
-				if v != "postgres" && v != "memory" && v != "poll" {
-					return fmt.Errorf("must be postgres, memory or poll")
+				if v != "nats" && v != "postgres" && v != "memory" && v != "poll" {
+					return fmt.Errorf("must be nats, postgres, memory or poll")
 				}
 				c.Bus = v
 				return nil
 			}},
+		{Name: "bus-listen", Env: "BOTCORE_BUS_LISTEN", Default: ":6222",
+			Help: "address where the bus nats takes the connections of the other instances; only they need to reach it",
+			set: func(c *Config, v string) error {
+				if _, _, err := net.SplitHostPort(v); err != nil {
+					return fmt.Errorf("must be host:port or :port")
+				}
+				c.BusListen = v
+				return nil
+			}},
+		{Name: "bus-advertise", Env: "BOTCORE_BUS_ADVERTISE",
+			Help: "host:port where the other instances reach the bus of this one; by default the host of bus-listen, or else an address of this machine, and the port of bus-listen",
+			set:  func(c *Config, v string) error { c.BusAdvertise = v; return nil }},
 		{Name: "poll-interval", Env: "BOTCORE_POLL_INTERVAL", Default: "1s",
 			Help: "how often to look for events for live readers without being told",
 			set:  duration(func(c *Config) *time.Duration { return &c.PollInterval }, 10*time.Millisecond)},

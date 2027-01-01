@@ -15,6 +15,8 @@ const DevDir = ".botcore"
 var devDefaults = map[string]string{
 	"BOTCORE_SWEEP_INTERVAL":  "250ms",
 	"BOTCORE_NO_RUNNER_AFTER": "3s",
+	// Dev mode stays on this machine, and two of it don't want the same port.
+	"BOTCORE_BUS_LISTEN": "127.0.0.1:0",
 }
 
 // devFixed are the settings that "botcore dev" decides itself. It must not touch

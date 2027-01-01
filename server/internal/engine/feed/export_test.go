@@ -24,3 +24,11 @@ func (f *Feed) Deletes() int64 {
 	defer f.mu.Unlock()
 	return f.deletes
 }
+
+// Forget has the feed let go of all that it only keeps for a while: the turns that
+// ended, the threads that went and the steps that are quiet, as a minute does.
+func (f *Feed) Forget() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sweep(0)
+}

@@ -1,11 +1,14 @@
 package e2e
 
 import (
+	"bufio"
 	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
+	"net/http"
 	"os"
 	"os/exec"
 	"regexp"
@@ -214,6 +217,66 @@ func (s *site) settled(what string) object {
 			fmt.Errorf("Ready is %s (%s), Progressing %s (%s), Degraded %s (%s)", ready, reason, progressing, now, degraded, why)
 	})
 	return o
+}
+
+// connected waits until each of n pods of botcore is connected to all of them on the bus,
+// itself included, and knows of no others.
+func (s *site) connected(n int) {
+	s.t.Helper()
+	until(s.t, fmt.Sprintf("%d pods are connected to each other", n), time.Minute, func() (bool, error) {
+		pods := slices.DeleteFunc(s.pods.list("server"), func(p object) bool { return !working(p) })
+		if len(pods) != n {
+			return false, fmt.Errorf("%d pods are ready", len(pods))
+		}
+		for _, p := range pods {
+			name := p.str("metadata", "name")
+			metrics, err := s.metrics(name)
+			if err != nil {
+				return false, err
+			}
+			for _, gauge := range []string{"botcore_bus_instances_alive", "botcore_bus_instances_connected"} {
+				if want := fmt.Sprintf("%s %d", gauge, n); !strings.Contains("\n"+metrics+"\n", "\n"+want+"\n") {
+					return false, fmt.Errorf("%s doesn't say %s", name, want)
+				}
+			}
+		}
+		return true, nil
+	})
+}
+
+// metrics are those of a pod. Its kubelet forwards the port, which no NetworkPolicy stops.
+func (s *site) metrics(pod string) (string, error) {
+	ctx, cancel := context.WithTimeout(s.t.Context(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, env("KUBECTL", "kubectl"), "port-forward", "-n", s.ns, "pod/"+pod, ":9090")
+	cmd.Env = append(os.Environ(), "KUBECONFIG="+kubeconfig)
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return "", err
+	}
+	if err := cmd.Start(); err != nil {
+		return "", err
+	}
+	defer cmd.Wait()
+	defer cancel()
+	// It says "Forwarding from 127.0.0.1:41234 -> 9090" once it listens.
+	line, err := bufio.NewReader(out).ReadString('\n')
+	if err != nil {
+		return "", fmt.Errorf("the port of %s isn't forwarded: %w", pod, err)
+	}
+	address, _, _ := strings.Cut(strings.TrimPrefix(line, "Forwarding from "), " ")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+address+"/metrics", nil)
+	if err != nil {
+		return "", err
+	}
+	// Past any proxy of this machine, and with no connection left for the next pod.
+	res, err := (&http.Client{Transport: &http.Transport{DisableKeepAlives: true}}).Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+	b, err := io.ReadAll(res.Body)
+	return string(b), err
 }
 
 func (s *site) kubectl(args ...string) string {

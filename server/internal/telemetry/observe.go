@@ -22,6 +22,10 @@ type Instance struct {
 	// Live and Behind are subscriptions.
 	Live, Behind int
 	Listening    bool // on the bus
+	// BusAlive is how many instances the database lists as alive, and BusConnected
+	// how many of them this one hears. Both are 0 on a bus that can't tell, which
+	// then has no such series.
+	BusAlive, BusConnected int
 }
 
 // Database is how it stands with the database that all instances share.
@@ -91,7 +95,7 @@ func (m *Metrics) Observe(instance func() Instance, database func() *Database) (
 	here, err := m.meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
 		m.observeInstance(o, instance())
 		return nil
-	}, m.runners, m.slots, m.slotsInUse, m.feedReaders, m.busListening)
+	}, m.runners, m.slots, m.slotsInUse, m.feedReaders, m.busListening, m.busConnected, m.busAlive)
 	if err != nil {
 		return nil, err
 	}
@@ -120,6 +124,10 @@ func (m *Metrics) observeInstance(o metric.Observer, i Instance) {
 		listening = 1
 	}
 	o.ObserveInt64(m.busListening, listening)
+	if i.BusAlive > 0 {
+		o.ObserveInt64(m.busConnected, int64(i.BusConnected))
+		o.ObserveInt64(m.busAlive, int64(i.BusAlive))
+	}
 }
 
 func (m *Metrics) observeDatabase(o metric.Observer, d *Database) {

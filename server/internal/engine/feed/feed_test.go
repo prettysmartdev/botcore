@@ -120,7 +120,7 @@ func newRig(t *testing.T, o feed.Options) *rig {
 
 // another is an instance on the same database.
 func (r *rig) another(o feed.Options) *rig {
-	b := &rig{T: r.T, db: r.db, st: &spy{Store: r.db.Store}}
+	b := &rig{T: r.T, db: r.db, st: &spy{Store: r.db.Store}, leases: map[string]model.Lease{}}
 	b.run(o)
 	return b
 }
@@ -208,13 +208,18 @@ func (r *rig) storeText(thread, step string, attempt int, offset int64, text str
 	r.addStep(thread, step, model.NewEvent{Type: model.EventStepText, Data: data})
 }
 
-func (r *rig) early(thread, step string, attempt int, offset int64, text string) {
-	r.arrived(time.Now(), thread, step, attempt, offset, text)
+// now is what a check of early text sees of the store at this moment.
+func (r *rig) now() store.Seen {
+	r.Helper()
+	p, err := r.db.Store.Tail(r.Context(), model.Position{}, 0)
+	r.ok(err)
+	return store.Seen{Generation: p.Generation, At: p.End, Deletes: p.Deletes}
 }
 
-func (r *rig) arrived(at time.Time, thread, step string, attempt int, offset int64, text string) {
-	r.feed.Text(feed.Text{Scope: model.Scope{"acme"}, Root: thread, Arrived: at,
-		EarlyText: model.EarlyText{Thread: thread, Step: step, Attempt: attempt, Offset: offset, Text: text}})
+// early is a piece whose check was now.
+func (r *rig) early(thread, step string, attempt int, offset int64, text string) {
+	r.Helper()
+	r.feed.Text(r.checked(thread, "", step, attempt, offset, text))
 }
 
 // sink records what a reader gets. Its text is merged as the proto says.
@@ -547,35 +552,32 @@ func TestDeletedThreadIsForgotten(t *testing.T) {
 func TestEarlyTextThatWasOvertaken(t *testing.T) {
 	r := newRig(t, feed.Options{})
 	a, b, gone := r.thread("acme"), r.thread("acme"), r.thread("acme")
-	before := time.Now()
+	before := r.checked(a, "", "old", 1, 0, "late")
+	// The log moves on, so that the feed begins after the place of that check.
+	r.add(b, ev("meanwhile"))
 	s := r.follow(acme, feed.Start{})
 	r.live(s)
 	// What ended before the feed began to follow the log, it hasn't seen.
-	r.arrived(before, a, "old", 1, 0, "late")
+	r.feed.Text(before)
 
 	turn := r.turnOf(a)
-	piece := func(at time.Time, step string) {
-		r.feed.Text(feed.Text{Scope: model.Scope{"acme"}, Root: a, Arrived: at,
-			EarlyText: model.EarlyText{Thread: a, Turn: turn, Step: step, Attempt: 1, Text: "text"}})
-	}
-	piece(time.Now(), "known")
+	piece := func(step string) { r.feed.Text(r.checked(a, turn, step, 1, 0, "text")) }
+	piece("known")
 	r.until(s, "the text", func() bool { return s.texts[a+"known"] == "text" })
+	late := []feed.Text{r.checked(a, turn, "known", 1, 0, "text"), r.checked(a, turn, "new", 1, 0, "text")}
 	r.addTurn(a, turn, ev(model.EventTurnEnded))
 	r.events(s, model.EventTurnEnded)
-	piece(time.Now(), "known")
-	piece(time.Now(), "new")
+	for _, p := range late {
+		r.feed.Text(p)
+	}
 
 	// The feed has nothing of this thread, so it can't know that it was there.
-	at := time.Now()
+	last := r.checked(gone, "", "gone", 1, 0, "late")
 	r.ok(r.db.Store.Delete(t.Context(), gone, false))
 	r.feed.Heard(bus.Deleted)
-	deletes := func() int64 {
-		p, err := r.db.Store.Tail(t.Context(), model.Position{}, 0)
-		r.ok(err)
-		return p.Deletes
-	}()
+	deletes := r.now().Deletes
 	r.until(s, "the delete to be noticed", func() bool { return r.feed.Deletes() == deletes })
-	r.arrived(at, gone, "gone", 1, 0, "late")
+	r.feed.Text(last)
 
 	// Text that comes in time still gets through, to those who are here and to
 	// those who join.

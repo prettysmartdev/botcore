@@ -56,7 +56,7 @@ func TestWaitingForARuntimeIsLogged(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- e.Run(ctx) }()
-	defer func() { cancel(); <-done }()
+	defer func() { cancel(); <-done; e.Close() }()
 	// One slot, which the first of its turns takes for good.
 	defer e.Connect(ctx, &dispatch.Runner{ID: "r", MaxTurns: 1, Conn: deaf{},
 		Runtimes: map[string]model.RuntimeInfo{"served": {Version: "v1", Caps: model.Capabilities{Replay: true}}}})()

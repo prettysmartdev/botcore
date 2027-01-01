@@ -19,6 +19,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
@@ -75,6 +76,9 @@ type Options struct {
 	// them, rounded up.
 	TenantCatchUps int
 	Logger         *slog.Logger
+	// Listen tells the bus what the readers here need the early text of, as
+	// bus.Bus.Want does. Without it, they get that of this instance only.
+	Listen func(bus.Need) (release func(), ready <-chan struct{})
 	// Tracer is off if it is nil.
 	Tracer *telemetry.Tracer
 	// Metrics is off if it is nil.
@@ -116,6 +120,16 @@ type Feed struct {
 	o   Options
 	log *slog.Logger
 
+	// following counts the live readers by the tenants of what they follow. It
+	// has a lock of its own, because every commit asks.
+	following struct {
+		sync.Mutex
+		tenants map[string]int
+	}
+	// unread is when the last wake-up for stored events came. Until a read that
+	// began after it, what is in memory is not all that there is.
+	unread atomic.Pointer[time.Time]
+
 	news    pace.Nudge // something was stored
 	deleted pace.Nudge // a thread was deleted
 	started pace.Nudge // the first reader is here
@@ -142,16 +156,18 @@ type Feed struct {
 	// gone were dropped. It is zero if that read failed or there was none.
 	confirmed time.Time
 	// deletes is the store's count when threads that are gone were last dropped
-	// from here. gone are those, for as long as text of them may still come.
+	// from here, or -1 if they never were since the feed began to follow the log.
+	// gone are those threads, for as long as it helps to know them by name.
 	deletes int64
 	gone    map[string]time.Time
 	// ended are the turns whose end was read, for as long.
 	ended map[string]time.Time
-	// since is when the feed began to follow the log, or last dropped threads. It
-	// can't name the turns that ended and the threads that went before that if it
-	// kept nothing of them. So a piece of early text that arrived before it, for a
-	// step that isn't known here, is dropped.
-	since  time.Time
+	// floor is the place in the log before which the feed can't tell any more what
+	// happened: where it began to follow the log, or where it was when it last let
+	// go of a turn's end, a thread that went or a step. deletes says the same of
+	// deletes: of those up to it, the feed knows only the threads that it kept
+	// something of then, and below 0 it knows of none. Text uses both.
+	floor  model.Position
 	serial uint64
 
 	// halfway says that a read of the next page didn't get to its end. Only follow
@@ -203,13 +219,72 @@ func New(st store.Store, o Options) (*Feed, error) {
 	if o.TenantCatchUps <= 0 {
 		o.TenantCatchUps = (o.CatchUps + 1) / 2
 	}
-	return &Feed{st: st, o: o, log: o.Logger, news: pace.NewNudge(), deleted: pace.NewNudge(),
-		started: pace.NewNudge(), turns: newTurns(o.CatchUps, o.TenantCatchUps), readers: newIndex(), texts: map[stepKey]*step{}, gone: map[string]time.Time{}, ended: map[string]time.Time{}}, nil
+	if o.Listen == nil {
+		done := make(chan struct{})
+		close(done)
+		o.Listen = func(bus.Need) (func(), <-chan struct{}) { return func() {}, done }
+	}
+	f := &Feed{st: st, o: o, log: o.Logger, news: pace.NewNudge(), deleted: pace.NewNudge(),
+		started: pace.NewNudge(), turns: newTurns(o.CatchUps, o.TenantCatchUps), readers: newIndex(), texts: map[stepKey]*step{}, gone: map[string]time.Time{}, ended: map[string]time.Time{}}
+	f.following.tenants = map[string]int{}
+	return f, nil
+}
+
+// follows reports whether a live reader follows something of one of the tenants.
+// Without any tenant it could be any.
+func (f *Feed) follows(tenants []string) bool {
+	if len(tenants) == 0 {
+		return true
+	}
+	f.following.Lock()
+	defer f.following.Unlock()
+	for _, t := range tenants {
+		if f.following.tenants[t] > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// listen has the instance listen for what a live reader needs, and stop when the
+// returned function is called.
+func (f *Feed) listen(r *reader) (stop func()) {
+	tenants := slices.Clone(r.need.Tenants)
+	for _, root := range r.need.Roots {
+		if !slices.Contains(tenants, root.Tenant) {
+			tenants = append(tenants, root.Tenant)
+		}
+	}
+	f.following.Lock()
+	for _, t := range tenants {
+		f.following.tenants[t]++
+	}
+	f.following.Unlock()
+	release, ready := f.o.Listen(r.need)
+	r.listens = ready
+	return func() {
+		release()
+		f.following.Lock()
+		defer f.following.Unlock()
+		for _, t := range tenants {
+			if f.following.tenants[t]--; f.following.tenants[t] == 0 {
+				delete(f.following.tenants, t)
+			}
+		}
+	}
 }
 
 // Heard takes a message of the bus. It is only a reason to look at the store.
-func (f *Feed) Heard(k bus.Kind) {
-	if k.Has(bus.Stored | bus.Deleted) {
+// tenants are those that events were stored for, if the message says so. For
+// tenants without a reader here, the next look can wait for the poll.
+func (f *Feed) Heard(k bus.Kind, tenants ...string) {
+	if k.Has(bus.Stored) {
+		// First the note and then the look at who reads: a reader that comes at
+		// this moment is counted, or finds the note.
+		now := time.Now()
+		f.unread.Store(&now)
+	}
+	if k.Has(bus.Deleted) || k.Has(bus.Stored) && f.follows(tenants) {
 		f.news.Poke()
 	}
 	if k.Has(bus.Deleted) {
@@ -418,11 +493,23 @@ func (f *Feed) fresh() bool {
 	return !f.confirmed.IsZero() && time.Since(f.confirmed) <= 2*f.o.Poll+staleAfter
 }
 
+// behind reports whether something was stored that no read has looked for yet:
+// a wake-up came after the last read began, and maybe nobody read because no
+// reader here follows its tenants. A reader that comes now hears that it has
+// everything only after a read that began later. f is locked.
+func (f *Feed) behind() bool {
+	unread := f.unread.Load()
+	return unread != nil && !f.confirmed.After(*unread)
+}
+
 // confirm notes a read that vouches for what is kept, and tells the readers who
 // wait for one. f is locked.
 func (f *Feed) confirm(began time.Time) {
 	f.confirmed = began
 	f.readers.each(func(r *reader) {
+		if !r.unread.IsZero() && began.After(r.unread) {
+			r.unread = time.Time{}
+		}
 		if r.textless {
 			r.textless = false
 			f.offerTexts(r)
@@ -495,7 +582,7 @@ func (f *Feed) forget(ctx context.Context, deletes int64, began time.Time) error
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.deletes, f.since = deletes, time.Now()
+	f.deletes = deletes
 	defer f.confirm(began)
 	// Nobody asked about the threads whose first text came meanwhile.
 	maps.DeleteFunc(f.texts, func(k stepKey, _ *step) bool { return !kept[k.thread] })
@@ -629,7 +716,8 @@ func (f *Feed) reload(ctx context.Context) error {
 	// for its own, and miss what lies between.
 	f.readers.each(func(r *reader) { r.leave(why) })
 	f.generation, f.from, f.to, f.recent, f.bytes, f.texts = p.Generation, p.End, p.End, nil, 0, map[stepKey]*step{}
-	f.since = time.Now()
+	// It kept nothing of the turns that ended and the threads that went so far.
+	f.floor, f.deletes = p.End, -1
 	f.confirmed = time.Time{} // until the next read
 	return nil
 }

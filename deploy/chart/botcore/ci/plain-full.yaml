@@ -2,6 +2,7 @@
 fullnameOverride: agents
 operator:
   enabled: false
+bus: postgres
 image:
   digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
   pullSecrets: [registry]

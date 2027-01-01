@@ -118,6 +118,8 @@ type runner struct {
 	bare    bool        // its runtime can do nothing
 	rt      model.RuntimeInfo
 	remove  func()
+	// cancelled are the turns whose cancel the test has seen, for deletion.
+	cancelled map[string]bool
 }
 
 func (rn *runner) Send(_ context.Context, w model.Work) error {
@@ -953,9 +955,15 @@ func TestPauseOutlastsItsLease(t *testing.T) {
 	}
 }
 
+// deletion is the deletion that the runner is sent next. A cancel that it was
+// sent before may come again first: the engine sends one whenever it finds the
+// turn cancelled, and a runner takes that twice without harm.
 func (rn *runner) deletion() *model.Deletion {
 	rn.Helper()
 	w := rn.next()
+	for w.Cancel != nil && rn.cancelled[w.Cancel.Turn] {
+		w = rn.next()
+	}
 	if w.Deleted == nil {
 		rn.Fatalf("runner %s was sent %+v; want a deletion", rn.id, w)
 	}

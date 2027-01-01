@@ -25,6 +25,7 @@ func TestInstall(t *testing.T) {
 		o := usual()
 		o.typed = mode == operator
 		s := install(t, mode, o)
+		s.connected(2)
 		s.load("steady=2&fragile=2&long=1&longms=2000" + typed(mode, 2))
 		s.finish(allowed{})
 		if n := restarts(s.pods.list("server")); n != 0 {
@@ -68,12 +69,14 @@ func TestRollingUpgrade(t *testing.T) {
 		s.kubectl("rollout", "restart", "deployment/botcore")
 		s.ready()
 		note(t, "the restart took %.0fs", time.Since(began).Seconds())
+		s.connected(2)
 
 		began = time.Now()
 		s.helm("upgrade", version(same)...)
 		s.ready()
 		note(t, "the upgrade took %.0fs", time.Since(began).Seconds())
 		until(t, "the old pods are gone", time.Minute, func() (bool, error) { return len(s.pods.list("server")) == 2, nil })
+		s.connected(2)
 		s.steady(5 * time.Second)
 
 		for _, p := range s.pods.list("server") {
@@ -274,6 +277,7 @@ func TestServerScaling(t *testing.T) {
 			until(t, fmt.Sprintf("there are %d pods", n), 3*time.Minute, func() (bool, error) {
 				return s.pods.ready("server") == n && len(s.pods.list("server")) == n, nil
 			})
+			s.connected(n)
 			s.steady(10 * time.Second)
 		}
 		s.finish(allowed{})
@@ -542,7 +546,7 @@ func policies(t *testing.T, s *site) {
 		t.Fatalf("there is no %s", component)
 		return ""
 	}
-	api, ops := address("server")+":8080", address("server")+":9090"
+	api, ops, bus := address("server")+":8080", address("server")+":9090", address("server")+":6222"
 	database := s.get("pod", "botcore-postgres-0").str("status", "podIP") + ":5432"
 	of := func(component, instance string) object {
 		return object{"app.kubernetes.io/name": "botcore", "app.kubernetes.io/component": component, "app.kubernetes.io/instance": instance}
@@ -551,20 +555,22 @@ func policies(t *testing.T, s *site) {
 	must(t, apply(t.Context(), elsewhere, namespace(elsewhere)))
 	t.Cleanup(func() { kubectl(context.Background(), "delete", "namespace", elsewhere, "--wait=false") })
 	for _, c := range []struct {
-		who                string
-		ns                 string
-		labels             object
-		api, ops, database bool
+		who                     string
+		ns                      string
+		labels                  object
+		api, ops, bus, database bool
 	}{
-		{"somebody in another namespace", elsewhere, object{"app": "probe"}, true, false, false},
-		{"somebody in the same namespace", s.ns, object{"app": "probe"}, true, false, false},
-		{"a migration", s.ns, of("migrate", "e2e"), true, false, true},
-		{"a runner", s.ns, of("runner", "agents"), true, false, false},
+		{"somebody in another namespace", elsewhere, object{"app": "probe"}, true, false, false, false},
+		{"somebody in the same namespace", s.ns, object{"app": "probe"}, true, false, false, false},
+		{"a migration", s.ns, of("migrate", "e2e"), true, false, false, true},
+		{"a runner", s.ns, of("runner", "agents"), true, false, false, false},
+		{"an instance of another installation", elsewhere, of("server", "botcore"), true, false, false, false},
+		{"another installation in the same namespace", s.ns, of("server", "other"), true, false, false, true},
 	} {
-		got, err := probe(t.Context(), c.ns, c.labels, api, ops, database)
+		got, err := probe(t.Context(), c.ns, c.labels, api, ops, bus, database)
 		must(t, err)
-		if want := map[string]bool{api: c.api, ops: c.ops, database: c.database}; !maps.Equal(got, want) {
-			t.Errorf("%s reaches %v, and should reach %v (the API, the metrics, the database)", c.who, got, want)
+		if want := map[string]bool{api: c.api, ops: c.ops, bus: c.bus, database: c.database}; !maps.Equal(got, want) {
+			t.Errorf("%s reaches %v, and should reach %v (the API, the metrics, the bus, the database)", c.who, got, want)
 		}
 	}
 }
