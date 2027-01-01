@@ -21,10 +21,10 @@ CONTROLLER_GEN_VERSION     := v0.23.0
 # The Kubernetes API that the tests of operator/ run against: etcd and
 # kube-apiserver, from the releases of kubernetes-sigs/controller-tools. The checksums
 # are those in its envtest-releases.yaml.
-ENVTEST_VERSION := v1.37.0
-ENVTEST_SHA512_linux_amd64  := 1d1c453633b72c161a5d5a886cde7ac850be1a2ac796a9e1d4ffacacc64868295bdd2d57aa66cd0c158f5ce510f5dfe3fbc61ac21bd3dcfb875bd70658aa663a
-ENVTEST_SHA512_linux_arm64  := ae6a670502988200b0131c943758cfd3d3a58cf4e6247ef7f0e6a6467f1cd9a333c802e86101f0446b1b92a0e327387224e1e44fe1a4693da0929c6e529cfe9a
-ENVTEST_SHA512_darwin_arm64 := fb38cfacdd71b5e97a4d4cceac861af5f55069cf783f0e49cf181bfc32eb3e557c2091a534dc5d38f1b92c5ba142bc1979f215a5385b3630ea6a661be6fa161b
+ENVTEST_VERSION := v1.38.0
+ENVTEST_SHA512_linux_amd64  := ee813fab60c2e8bcfbabf09a725f7078738fcacecefb1fb2e2e5a50799631311ee17503830f502033fc345098023c7d492420332898d573667e68417073a17c9
+ENVTEST_SHA512_linux_arm64  := ca9ed43ac0d1d8eac0cb7f88b582c0fcc5580845c6ae64b23dd5a04e20e588950182c902f004a2a23d52e55c2948962f36cd2b898b1ae7c00cd9489c8c8f7721
+ENVTEST_SHA512_darwin_arm64 := 5b44d798b84c05793e8bf805876dbbe959de8a2ce843b1ff42e6ae1f0dd756d3e41abd84838f94f83d28f1a95f353ac4ad4ac399116abd0ab7308e05a7cbb31b
 
 # kind, which makes the cluster of `make e2e` in CI. The checksums are those of its release.
 KIND_VERSION := v0.30.0
