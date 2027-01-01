@@ -488,8 +488,9 @@ func (p *pool) settled() {
 		switch {
 		case turn.Status == "done" || p.expects[turn.Name] || p.mayFail != nil && p.mayFail.MatchString(turn.Error):
 		case mode == real && strings.Contains(turn.Error, "(cleanup_timeout)"):
-			// awman 0.15.3 does that now and then to a command whose agent has ended, with
+			// awman 0.15.3 did that now and then to a command whose agent had ended, with
 			// nothing killed: it could not confirm that the agent's settings were put away.
+			// Nobody has measured it with 0.16, so it is noted if it happens.
 			note(p.t, "awman failed a turn by itself: %+v", turn)
 		default:
 			p.t.Errorf("a turn is %s: %+v", turn.Status, turn)
@@ -525,9 +526,9 @@ func (p *pool) settled() {
 }
 
 // once checks what the hosts' awmans know: no turn has two commands that started, and none is
-// done whose command awman began again. awman 0.15.3 does that with one that was killed before its agent
-// started, and the runner then stops it and fails the turn. That its script didn't run twice
-// is seen from the turn's log.
+// done whose command awman began again. awman 0.16 begins no command of the runner again after a
+// restart. If one did, the runner would stop it and fail the turn. That its script didn't run
+// twice is seen from the turn's log.
 func (p *pool) once(done map[string]bool) {
 	p.t.Helper()
 	hosts, err := p.hosts()

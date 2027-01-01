@@ -70,10 +70,11 @@ spec:
       image: botcore-agent-host-trial:dev
       imagePullPolicy: Never
       restartPolicy: Always          # this makes it a native sidecar
-      # awman 0.15.3 leaves its pid file behind when it is killed. In a new
+      # awman leaves its pid file behind when it is killed. In a new
       # container it is PID 1 again, reads "1" from the file, finds itself
-      # and refuses to start ("already running (PID 1)"), in a loop. Nothing
-      # of the old container can be alive, so the file is removed first.
+      # and refuses to start ("already running (PID 1)"), in a loop: awman #210
+      # (stale awman.pid blocks restart). Nothing of the old container can be
+      # alive, so the file is removed first.
       command: ["sh", "-c", "rm -f /state/awman/data/daemon/awman.pid; exec awman daemon start"]
       env:
         - {name: AWMAN_HOME, value: /state/awman}

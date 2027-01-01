@@ -531,6 +531,12 @@ func (d *Daemon) takeSnapshot(r *http.Request) (int, any) {
 			return status, refusal
 		}
 	}
+	if d.lapse(s); s.lease != nil && s.lease.state != daemon.LeaseFreed && !d.leasesOff {
+		// Of a session with an owner, only that one takes snapshots.
+		if code := d.permit(s, &epoch); code != "" {
+			return refuseLease(code)
+		}
+	}
 	if epoch < s.epoch {
 		return refuse(409, "lease_lost", "the session has seen a higher lease_epoch")
 	}

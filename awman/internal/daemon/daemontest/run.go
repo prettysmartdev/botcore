@@ -47,6 +47,7 @@ type Run struct {
 	stopped      bool // the sandbox was stopped or killed
 	killed       bool // by KillSandbox
 	lost         bool // awman doesn't watch it any more
+	ended        bool // awman has noted that the agent ended well
 	conversation string
 	message      string
 	commit       string
@@ -190,10 +191,10 @@ func (d *Daemon) startNext() bool {
 		return false
 	}
 	for _, c := range d.commands {
-		if c.status != daemon.Queued || busy[c.session] || c.session.setup != daemon.SetupReady {
+		if c.status != daemon.Queued || busy[c.session] || c.session.setup != daemon.SetupReady || c.session.occupied() {
 			continue
 		}
-		c.status, c.started = daemon.Running, now()
+		c.status, c.started, c.begun = daemon.Running, now(), time.Now()
 		c.run, c.events, c.read = nil, nil, 0
 		if c.attempt > 1 {
 			c.log("status_message", map[string]any{"phase": "info", "message": "re-queued after restart"})
@@ -289,10 +290,28 @@ func (d *Daemon) launch(c *command) {
 			defer d.mu.Unlock()
 			r.returned = true
 			d.exited(c, r, err)
+			if d.up { // something can wait for a sandbox that awman was still stopping
+				d.settle(c.session)
+				d.dispatch()
+			}
 			d.notify()
 		}()
-		err = play(ctx, r)
+		if err = play(ctx, r); err == nil {
+			d.ended(r)
+		}
 	}()
+}
+
+// ended notes that an agent has ended well, and lets the test do something before
+// awman pushes the work. It is called without the lock.
+func (d *Daemon) ended(r *Run) {
+	d.mu.Lock()
+	well, before := !r.lost && !r.stopped, d.beforePush
+	r.ended = well
+	d.mu.Unlock()
+	if well && before != nil {
+		before(r.Command)
+	}
 }
 
 // stopSandbox stops a sandbox and has the command end, even if the agent
@@ -315,12 +334,12 @@ func (d *Daemon) stopSandbox(c *command, r *Run) {
 func (d *Daemon) cancelCommand(c *command) {
 	switch {
 	case c.status == daemon.Queued:
-		d.end(c, daemon.Cancelled, "cancelled", cancelledResult("preflight"))
+		d.end(c, daemon.Cancelled, "cancelled", cancelledResult("preflight", "cancelled"))
 	case c.status == daemon.Running && c.cancelled == "":
 		c.cancelled = now()
 		if c.run == nil {
 			// Its sandbox had not started.
-			d.end(c, daemon.Cancelled, "cancelled", cancelledResult("step"))
+			d.end(c, daemon.Cancelled, "cancelled", cancelledResult("step", "cancelled"))
 			d.settle(c.session)
 			d.dispatch()
 			return
@@ -355,7 +374,9 @@ func (d *Daemon) exited(c *command, r *Run, err error) {
 		return
 	}
 	gone := r.returned
-	r.lost = !gone
+	if r.lost = !gone; !gone {
+		c.session.leftovers = append(c.session.leftovers, r)
+	}
 	result := map[string]any{"git": map[string]any{
 		"branch": c.session.branch, "base_sha": "", "head_sha": r.commit, "dirty": false,
 		"changed_files": []string{}, "changed_files_truncated": false,
@@ -387,9 +408,12 @@ func (d *Daemon) exited(c *command, r *Run, err error) {
 		result["failure"] = map[string]any{"stage": stage, "code": name, "message": message}
 	}
 	switch {
+	case c.over != "":
+		status, code = daemon.Cancelled, c.over
+		maps.Copy(result, cancelledResult("step", c.over))
 	case c.cancelled != "":
 		status, code = daemon.Cancelled, "cancelled"
-		maps.Copy(result, cancelledResult("step"))
+		maps.Copy(result, cancelledResult("step", "cancelled"))
 		result["cancelled_at"] = c.cancelled
 	case err != nil:
 		var f *Failure
@@ -490,10 +514,18 @@ func (s *session) close() {
 		s.stopSetup()
 	}
 	s.failPending("session_closed", "the session was closed before the snapshot was stored")
+	if l := s.lease; l != nil && l.state == daemon.LeaseHeld {
+		l.state = daemon.LeaseFreed
+	}
 }
 
 func (s *session) view() Session {
+	last := lease{}
+	if s.lease != nil {
+		last = *s.lease
+	}
 	return Session{
+		Owner: last.owner, Epoch: last.epoch, LeaseState: last.state,
 		ID: s.id, Repo: s.repo, Branch: s.branch, Base: s.base, Push: s.push,
 		Labels: maps.Clone(s.labels), Status: s.status, Setup: s.setup,
 		SnapshotKey: s.snapshotKey, SnapshotFrom: s.snapshotFrom,
@@ -527,9 +559,9 @@ func (d *Daemon) sandboxes() []*Run {
 	return out
 }
 
-func cancelledResult(stage string) map[string]any {
+func cancelledResult(stage, code string) map[string]any {
 	return map[string]any{
-		"outcome": "cancelled", "exit_code": 130, "error": "cancelled",
-		"failure": map[string]any{"stage": stage, "code": "cancelled", "message": "cancelled"},
+		"outcome": "cancelled", "exit_code": 130, "error": code,
+		"failure": map[string]any{"stage": stage, "code": code, "message": code},
 	}
 }

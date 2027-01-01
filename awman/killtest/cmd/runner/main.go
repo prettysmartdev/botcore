@@ -1,7 +1,8 @@
 // Command runner is botcore-awman for the kill tests. It does what serve in
 // awman/cmd/botcore-awman/main.go does, in the same order. Only two things
-// differ: the runtime's times come from the environment, because the real
-// program has no settings for them, and it ends when its standard input does.
+// differ: the runtime's times come from the environment and from the package times,
+// because the real program has no settings for them, and it ends when its standard
+// input does.
 //
 // Usage: runner CONFIG, with BOTCORE_TOKEN and optionally KILLTEST_POLL,
 // KILLTEST_SETTLE, KILLTEST_CANCEL_WAIT, KILLTEST_STOP_WAIT,
@@ -23,6 +24,7 @@ import (
 	"github.com/prettysmartdev/botcore/awman/internal/single"
 	"github.com/prettysmartdev/botcore/awman/internal/space"
 	"github.com/prettysmartdev/botcore/awman/killtest/internal/lifeline"
+	"github.com/prettysmartdev/botcore/awman/killtest/internal/times"
 	"github.com/prettysmartdev/botcore/sdk/runtime"
 )
 
@@ -110,7 +112,7 @@ func serve(ctx context.Context, file string) error {
 
 // options reads the runtime's times. One that isn't set keeps its default.
 func options(log *slog.Logger) (runner.Options, error) {
-	o := runner.Options{Logger: log}
+	o := runner.Options{Logger: log, Lease: times.Rule.For}
 	for name, into := range map[string]*time.Duration{
 		"KILLTEST_POLL": &o.Poll, "KILLTEST_SETTLE": &o.Settle,
 		"KILLTEST_CANCEL_WAIT": &o.CancelWait, "KILLTEST_STOP_WAIT": &o.StopWait,

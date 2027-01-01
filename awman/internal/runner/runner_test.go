@@ -26,6 +26,7 @@ import (
 	"github.com/prettysmartdev/botcore/awman/internal/config"
 	"github.com/prettysmartdev/botcore/awman/internal/daemon"
 	"github.com/prettysmartdev/botcore/awman/internal/daemon/daemontest"
+	"github.com/prettysmartdev/botcore/awman/internal/lease"
 	"github.com/prettysmartdev/botcore/sdk/core"
 	"github.com/prettysmartdev/botcore/sdk/runtime"
 	"github.com/prettysmartdev/botcore/sdk/runtime/runtimetest"
@@ -132,10 +133,15 @@ type process struct {
 	release    func(ctx context.Context, keep string) // runs before a release reaches awman
 	take       func()                                 // runs before a request for a snapshot reaches awman
 	create     func(daemon.Session) daemon.Session    // changes awman's answer
+	// claim runs before a claim or a renewal reaches awman, which doesn't get it if
+	// there is an error.
+	claim func(ctx context.Context, l daemon.Lease) error
 
 	dead chan struct{}
 	once sync.Once
 }
+
+var errDead = errors.New("the process is dead")
 
 func newProcess(api daemon.API) *process { return &process{API: api, dead: make(chan struct{})} }
 
@@ -182,8 +188,29 @@ func (p *process) Session(ctx context.Context, id string) (daemon.Session, error
 	return through(ctx, p, func() (daemon.Session, error) { return p.API.Session(ctx, id) })
 }
 
-func (p *process) CloseSession(ctx context.Context, id string) error {
-	_, err := through(ctx, p, func() (any, error) { return nil, p.API.CloseSession(ctx, id) })
+func (p *process) CloseSession(ctx context.Context, id string, epoch uint64) error {
+	_, err := through(ctx, p, func() (any, error) { return nil, p.API.CloseSession(ctx, id, epoch) })
+	return err
+}
+
+func (p *process) Claim(ctx context.Context, session string, l daemon.Lease) (daemon.Held, error) {
+	return through(ctx, p, func() (daemon.Held, error) {
+		if p.claim != nil {
+			if err := p.claim(ctx, l); err != nil {
+				return daemon.Held{}, err
+			}
+		}
+		return p.API.Claim(ctx, session, l)
+	})
+}
+
+// Release fails at once for a dead process: the runner waits a moment for it, and a
+// crash waits for nothing.
+func (p *process) Release(ctx context.Context, session string, epoch uint64) error {
+	if isClosed(p.dead) {
+		return errDead
+	}
+	_, err := through(ctx, p, func() (any, error) { return nil, p.API.Release(ctx, session, epoch) })
 	return err
 }
 
@@ -279,6 +306,19 @@ type setup struct {
 	wrap func(*Runtime) runtime.Runtime
 }
 
+// quickLease has the times for runtimetest, whose lease is 5 seconds long. awman's
+// is a little more than one second then.
+var quickLease = lease.Rule{Margin: 500 * time.Millisecond, Stopping: 200 * time.Millisecond, Renew: 300 * time.Millisecond, ShortestAwman: 100 * time.Millisecond}
+
+// longLease is quickLease with a lease of awman that nothing in a test waits for. A
+// runner that died leaves its sandbox running then, as it does for a moment with any
+// lease, and the next runner has to stop it.
+func longLease(botcore time.Duration) (lease.Times, error) {
+	times, err := quickLease.For(botcore)
+	times.Awman = time.Minute
+	return times, err
+}
+
 func start(t *testing.T, s setup) *fixture {
 	t.Helper()
 	f := &fixture{
@@ -298,6 +338,10 @@ func start(t *testing.T, s setup) *fixture {
 	limit(&f.o.StopWait, f.o.CancelWait)
 	limit(&f.o.Chase, 10*time.Second)
 	limit(&f.o.DaemonWait, 5*time.Second)
+	if f.o.Lease == nil {
+		f.o.Lease = quickLease.For
+	}
+	f.d.ShortestLease(quickLease.ShortestAwman)
 	f.o.Logger = slog.New(slog.NewTextHandler(f.log, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	if s.cfg != nil {
 		s.cfg(&f.cfg)

@@ -29,10 +29,15 @@ const (
 // cursor of the one before it.
 //
 // The events come as they happen if the stream was there before the first of them.
-// A stream that is opened later gets them late: awman 0.15 passes them on once it has
+// A stream that is opened later gets them late: awman passes them on once it has
 // written them to its log, which it does every 8 KiB or so and when the command
 // ends. It breaks such a stream off after a few seconds. If awman dies, the events that
 // it had not written are lost.
+//
+// A stream that is opened before awman has begun the command is not there in time
+// either: awman looks only once a second whether there is something to follow. It says
+// so at once, with an EventWaiting, and whoever wants the events as they happen opens
+// the stream again then.
 func (c *Client) Events(ctx context.Context, id, after string) iter.Seq2[Event, error] {
 	return func(yield func(Event, error) bool) {
 		if err := c.follow(ctx, id, after, func(e Event) bool { return yield(e, nil) }); err != nil {
@@ -186,6 +191,19 @@ func (f frame) event(cursor string) (e Event, ok bool, err error) {
 	}
 	switch f.name {
 	case "stdout_line", "stderr_line", "step_activity", "agent_identity", "done":
+	case "status_message":
+		// Only the one without an id, which is no event of the command.
+		var w struct {
+			Payload struct {
+				Data struct {
+					Phase string `json:"phase"`
+				} `json:"data"`
+			} `json:"payload"`
+		}
+		if f.id != "" || json.Unmarshal(f.data, &w) != nil || w.Payload.Data.Phase != "queue" {
+			return Event{}, false, nil
+		}
+		return Event{Kind: EventWaiting, Cursor: cursor, Attempt: attempt(cursor)}, true, nil
 	default:
 		return Event{}, false, nil
 	}

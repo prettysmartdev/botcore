@@ -91,8 +91,9 @@ func TestRecordedStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The daemon runs 8 jobs in all, and only 2 of them for the worker API.
-	if s.Version != "0.15.3" || s.MaxJobs != 2 || len(s.Missing()) != 0 {
+	// The daemon runs 8 jobs in all, and only 2 of them for the worker API. It is
+	// one that had no leases yet, and nothing else is missing.
+	if s.Version != "0.15.3" || s.MaxJobs != 2 || s.Leases || !slices.Equal(s.Missing(), []string{"session_leases"}) {
 		t.Errorf("got %+v, missing %v", s, s.Missing())
 	}
 }
@@ -377,11 +378,11 @@ func TestSessions(t *testing.T) {
 	}
 
 	for range 2 {
-		if err := c.CloseSession(t.Context(), first.ID); err != nil {
+		if err := c.CloseSession(t.Context(), first.ID, daemon.NoLease); err != nil {
 			t.Errorf("closing: %v", err)
 		}
 	}
-	if err := c.CloseSession(t.Context(), "ses_none"); err != nil {
+	if err := c.CloseSession(t.Context(), "ses_none", daemon.NoLease); err != nil {
 		t.Errorf("closing one that isn't there: %v", err)
 	}
 	if s, err := c.Session(t.Context(), first.ID); err != nil || !s.Closing {
@@ -602,7 +603,7 @@ func TestUnfinishedAndCancel(t *testing.T) {
 		t.Errorf("one that isn't there: %v", err)
 	}
 	for name, err := range map[string]error{
-		"cancel": c.Cancel(t.Context(), ""), "close": c.CloseSession(t.Context(), ""),
+		"cancel": c.Cancel(t.Context(), ""), "close": c.CloseSession(t.Context(), "", daemon.NoLease),
 	} {
 		if err == nil {
 			t.Errorf("%s worked without an id", name)

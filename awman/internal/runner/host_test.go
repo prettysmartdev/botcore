@@ -546,9 +546,17 @@ func TestHostListens(t *testing.T) {
 	if err := h.Listen("127.0.0.1"); err != nil {
 		t.Fatal(err)
 	}
-	if res, err := http.Post(old+"/v1/calls/begin", "application/json", bytes.NewReader(nil)); err == nil {
+	// It finishes there what it is answering, in the background.
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		res, err := http.Post(old+"/v1/calls/begin", "application/json", bytes.NewReader(nil))
+		if err != nil {
+			break
+		}
 		res.Body.Close()
-		t.Error("the host still listens on the old address")
+		if time.Now().After(end) {
+			t.Error("the host still listens on the old address")
+			break
+		}
 	}
 	res, err := http.Post("http://"+h.Addr().String()+"/v1/calls/begin", "application/json", bytes.NewReader(nil))
 	if err != nil {

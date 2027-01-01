@@ -61,7 +61,7 @@ func TestCutNetwork(t *testing.T) {
 	const (
 		// It is longer here, so that a third of it is a lot more than what a busy
 		// machine adds.
-		lease = 3 * time.Second
+		lease = 4 * time.Second
 		// The SDK ends a turn when the lease was last extended two thirds of its
 		// length ago. Extending it is tried until the cut, so the turn ends that
 		// long after the cut at the latest. The tolerance is for what comes after:
@@ -136,12 +136,13 @@ func TestCutNetwork(t *testing.T) {
 
 // A runner that is told to stop leaves no agent behind when its process is gone,
 // also if awman takes longer to stop one than the runner waits for at the end of a
-// turn. What ends together with the runner, as in a pod, would otherwise be started
-// again by awman, with nobody who follows it.
+// turn. The turn gives its lease up then, so awman kills the agent, and the runner is
+// there until that is done.
 func TestRunnerStopsWhatRuns(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, lease)
-	e.stopTakes = 3 * time.Second // the runner waits for half a second at the end of a turn
+	e.stopTakes = 20 * time.Second // the runner waits for less than a second at the end of a turn
+	e.killTakes = 1500 * time.Millisecond
 	m := e.addMachine("http://" + e.addr)
 	th, s := e.newThread(), parallel("one")
 	e.ledger.hold(nil, s.together...) // the agent never ends by itself
@@ -153,8 +154,8 @@ func TestRunnerStopsWhatRuns(t *testing.T) {
 	if left := e.aliveOf(s.prompt); len(left) != 0 {
 		t.Errorf("the runner is gone, and an agent is alive: %+v", left)
 	}
-	if took := time.Since(began); took < e.stopTakes/2 {
-		t.Errorf("the runner was gone after %v, so it can't have waited for awman, which takes %v", took, e.stopTakes)
+	if took := time.Since(began); took < e.killTakes || took > e.stopTakes {
+		t.Errorf("the runner was gone after %v, and awman takes %v to kill an agent, or %v to stop one", took, e.killTakes, e.stopTakes)
 	}
 	if !m.runner.said("stopping a command before the runner exits") {
 		t.Error("the turn stopped the command by itself, so this shows nothing")

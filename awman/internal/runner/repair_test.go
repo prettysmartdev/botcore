@@ -47,7 +47,7 @@ func startUnanswered(t *testing.T, took func(*fixture, func() error), unfinished
 func TestSessionClosedBetweenTurns(t *testing.T) {
 	f := start(t, setup{})
 	f.must("one")
-	if err := f.d.Client().CloseSession(t.Context(), f.wantSessions(1)[0].ID); err != nil {
+	if err := f.d.Client().CloseSession(t.Context(), f.wantSessions(1)[0].ID, daemon.NoLease); err != nil {
 		t.Fatal(err)
 	}
 	f.Wait(f.Submit("two")) // may fail
@@ -199,9 +199,14 @@ func TestSubmitKillsTheDaemon(t *testing.T) {
 // command is in the same awman session.
 func TestSweepSparesTheNextOwner(t *testing.T) {
 	f := startUnanswered(t, func(*fixture, func() error) {}, func(f *fixture) {
+		session := f.d.Sessions()[0].ID
+		theirs := daemon.Lease{Owner: "next owner", Epoch: 1 << 40, TTL: time.Minute}
+		if _, err := f.d.Client().Claim(context.Background(), session, theirs); err != nil {
+			f.t.Error(err)
+		}
 		if _, err := f.d.Client().Submit(context.Background(), "next owner", daemon.NewCommand{
-			Session: f.d.Sessions()[0].ID, Agent: "claude", Prompt: "theirs", Profile: "t-thread-1",
-			Labels: map[string]string{LabelTurn: "turn-99"},
+			Session: session, Agent: "claude", Prompt: "theirs", Profile: "t-thread-1",
+			Labels: map[string]string{LabelTurn: "turn-99"}, Epoch: theirs.Epoch,
 		}); err != nil {
 			f.t.Error(err)
 		}
@@ -306,25 +311,20 @@ func TestStreamWaitsForTheStart(t *testing.T) {
 	}
 }
 
-// awman says in the stream that it runs a command again, in an event that the
-// client leaves out. The runner has to notice all the same, and not only when
-// the agent writes something.
+// awman can say that it started a command again before the agent has written
+// anything. The runner notices all the same.
 func TestSilentSecondAttempt(t *testing.T) {
-	var died, back atomic.Bool
-	f := start(t, setup{api: func(f *fixture, p *process) {
+	f := start(t, setup{api: func(_ *fixture, p *process) {
 		p.command = func(_ context.Context, _ string, next func() (daemon.Command, error)) (daemon.Command, error) {
 			c, err := next()
-			if err != nil && died.Load() && back.CompareAndSwap(false, true) {
-				// The runner has seen that the daemon is away, and asks for the
-				// events next.
-				f.d.HoldLaunch(false)
-				f.d.Restart()
+			if c.Status == daemon.Running {
+				c.Attempt = 2
 			}
 			return c, err
 		}
 	}})
-	f.must("zero")
 	release := make(chan struct{})
+	defer close(release)
 	f.agent("one", func(ctx context.Context, run *daemontest.Run) error {
 		select {
 		case <-ctx.Done():
@@ -333,13 +333,8 @@ func TestSilentSecondAttempt(t *testing.T) {
 			return f.act(run, "late")
 		}
 	})
-	f.d.HoldLaunch(true)
-	turn := f.Submit("one")
-	f.WaitEvent(turn, EventStart)
-	died.Store(true)
-	f.d.Kill()
-	time.AfterFunc(300*time.Millisecond, func() { close(release) })
-	f.failed(turn, errRerun.Error())
+	f.fails("one", errRerun.Error())
+	f.wantNothingAlive()
 	if f.count("late") > 0 {
 		t.Error("the second attempt acted, and the runner didn't stop it")
 	}

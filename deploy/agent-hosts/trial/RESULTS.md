@@ -19,6 +19,8 @@ Everything below was run. What was not run is listed under [Not tested](#not-tes
 
 Neither awman's main nor awman PR #208 was needed, and neither was built.
 
+**All results are from awman v0.15.3.** The scripts and manifests beside this file are for awman v0.16.0, with `network.hostPorts` and `host.awman.internal`, and have not been run with it. `AWMAN_VERSION=v0.15.3 scripts/00-build.sh` builds the older one, which knows the port only as `runtime.builtin.network.hostPorts` and the host as `host.builtin.internal`.
+
 ## The pod that was tested
 
 `manifests/30-pod.yaml`. One pod, two containers from one image, both as uid 1000:
@@ -166,7 +168,7 @@ So awman's runtime needs nothing from "privileged" except the device. Notes for 
 
 ## Open problems
 
-1. **awman 0.15.3 refuses to start in a restarted container.** When awman is killed, `awman.pid` stays in the socket's directory with the content `1`. The new container's awman is PID 1 again, reads the file, finds a live process called awman with that number, which is itself, and exits: `awman: the awman daemon is already running (PID 1); stop it with 'awman daemon stop'`. The sidecar then crash-loops for as long as the pod lives, because the `emptyDir` survives container restarts. It happened after every kill in question 4 and after every out-of-memory kill. Removing the file is enough. The trial's manifest starts awman with `sh -c "rm -f …/awman.pid; exec awman daemon start"`, which keeps awman as PID 1. A separate init process would not help: awman would get the same low PID each time. The real fix belongs in awman, which should tell its own PID from a stale file. Until then the image needs this wrapper.
+1. **awman 0.15.3 refuses to start in a restarted container.** When awman is killed, `awman.pid` stays in the socket's directory with the content `1`. The new container's awman is PID 1 again, reads the file, finds a live process called awman with that number, which is itself, and exits: `awman: the awman daemon is already running (PID 1); stop it with 'awman daemon stop'`. The sidecar then crash-loops for as long as the pod lives, because the `emptyDir` survives container restarts. It happened after every kill in question 4 and after every out-of-memory kill. Removing the file is enough. The trial's manifest starts awman with `sh -c "rm -f …/awman.pid; exec awman daemon start"`, which keeps awman as PID 1. A separate init process would not help: awman would get the same low PID each time. The real fix belongs in awman, which should tell its own PID from a stale file: awman #210 (stale awman.pid blocks restart). Until then the image needs this wrapper.
 2. **awman does not notice a hung guest** (question 7). Nothing ends such a command except a cancel or the runner's lease.
 3. **A memory limit that is too low becomes a loop** with awman 0.15.3: killed, restarted, same commands again, killed. The chart's rule that the schema refuses such a limit is the right one. Measured for its formula: 512 MiB guest plus about 15 MiB for each slot, plus about 100 MiB for awman, plus room for file cache.
 4. **awman ignores SIGTERM while commands run.** Whatever the runner's drain does, the `awman` container itself only ends when the grace period is over. Since a sidecar gets its SIGTERM after the runner has stopped, that costs time at the end of every pod with a running guest, unless the runner cancels its commands before it exits.

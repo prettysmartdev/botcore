@@ -14,11 +14,13 @@ import (
 )
 
 // startCrashable starts a thread whose first runner can crash. That one gives up
-// soon on a command that it can't cancel, because after the crash it never can.
+// soon on a command that it can't cancel, because after the crash it never can. Its
+// lease of awman lasts longer than the test, so its sandbox is still there for the
+// next runner. TestDeadRunnersSandbox has what happens when nobody comes.
 func startCrashable(t *testing.T) (*fixture, *process) {
 	t.Helper()
 	var p *process
-	f := start(t, setup{o: Options{CancelWait: 30 * time.Millisecond}, api: func(_ *fixture, q *process) { p = q }})
+	f := start(t, setup{o: Options{CancelWait: 30 * time.Millisecond, Lease: longLease}, api: func(_ *fixture, q *process) { p = q }})
 	f.o.CancelWait = 5 * time.Second // for the runners after it
 	return f, p
 }
@@ -93,7 +95,7 @@ func TestPushFails(t *testing.T) {
 	}
 }
 
-// awman 0.15.3 calls a command done that it finds after it was killed between
+// awman can call a command done that it finds after it was killed between
 // the agent's end and the push. Its work is not on the branch, so the turn is
 // not done, and the thread goes on.
 func TestEndedWithoutPush(t *testing.T) {
@@ -232,8 +234,8 @@ func TestRunnerCrashes(t *testing.T) {
 	f.wantStarts("one", 1)
 	f.want(t, "one", "two")
 	f.wantSessions(1)
-	if !strings.Contains(f.log.String(), "an earlier turn left behind") {
-		t.Error("the runner didn't log that it stopped a command")
+	if !strings.Contains(f.log.String(), "awman stops what an earlier owner of the thread left behind") {
+		t.Error("the runner didn't log that awman stopped a command")
 	}
 }
 
@@ -257,9 +259,8 @@ func TestRunnerCrashesBeforeTheStart(t *testing.T) {
 }
 
 // A daemon that comes back in time ends the command as lost, and doesn't run it
-// again. The sandbox goes on, and awman refuses the thread's profile until it
-// is closed. The next turn's runner holds the thread, so it has awman close
-// the profile, which stops the old sandbox, and the turn runs.
+// again. It stops the sandbox that it finds, so the old agent does nothing more, and
+// the next turn runs in the same clone.
 func TestDaemonRestarts(t *testing.T) {
 	f := start(t, setup{})
 	release := make(chan struct{})
@@ -273,23 +274,18 @@ func TestDaemonRestarts(t *testing.T) {
 	if s := find[Stop](f, turn, EventStop); s.Error != "execution_lost" {
 		t.Errorf("stop is %+v", s)
 	}
-	lost := f.commandOf("one")
-	if lost.Attempt != 1 || !slices.Equal(f.d.Alive(), []string{lost.ID}) {
-		t.Fatalf("alive: %v; the lost command: %+v", f.d.Alive(), lost)
+	if lost := f.commandOf("one"); lost.Attempt != 1 {
+		t.Fatalf("the lost command is %+v", lost)
 	}
 
-	f.agent("two", func(_ context.Context, run *daemontest.Run) error {
-		if alive := f.d.Alive(); !slices.Equal(alive, []string{run.Command}) {
-			t.Errorf("%v runs beside the new command", alive)
-		}
-		return f.act(run, "two")
-	})
+	f.acts("two")
 	f.must("two")
 	close(release) // too late: the old sandbox was stopped
 	f.wantNothingAlive()
 	f.wantStarts("one", 1)
 	f.wantStarts("two", 1)
 	f.want(t, "one/first", "two")
+	f.wantSessions(1)
 }
 
 // A command that was queued when the daemon died has done nothing, and awman
@@ -392,51 +388,46 @@ func TestSubmitLosesItsAnswer(t *testing.T) {
 	f.wantNoRepeat(t)
 }
 
-// If the daemon dies between taking a command and starting its sandbox, awman
-// runs it again by itself. The runner doesn't let it, once the agent has written
-// something. TestSilentSecondAttempt has what happens before that.
+// If the daemon dies between taking a command and starting its sandbox, awman ends
+// the command as lost and never starts it.
+func TestDaemonDiesBeforeTheSandbox(t *testing.T) {
+	f := start(t, setup{})
+	f.must("zero")
+	f.acts("one")
+	f.d.HoldLaunch(true)
+	turn := f.Submit("one")
+	f.WaitEvent(turn, EventStart)
+	f.d.Kill()
+	f.d.HoldLaunch(false)
+	f.d.Restart()
+	f.failed(turn, "(execution_lost)")
+	f.wantNothingAlive()
+	f.acts("two")
+	f.must("two")
+	f.wantStarts("one", 0)
+	f.want(t, "two")
+}
+
+// awman runs a command a second time only if it is asked to, and the runner never
+// asks. Should it do so all the same, the runner stops it.
 func TestSecondAttempt(t *testing.T) {
-	for name, tc := range map[string]struct {
-		quick bool // the second attempt is done at once
-	}{
-		"running": {},
-		"done":    {quick: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := start(t, setup{})
-			f.must("zero")
-			f.holds("one", nil)
-			if tc.quick {
-				f.agent("one", func(_ context.Context, run *daemontest.Run) error { return f.act(run, "one/first") })
-			}
-			f.d.HoldLaunch(true)
-			turn := f.Submit("one")
-			f.WaitEvent(turn, EventStart)
-			f.d.Kill()
-			f.d.HoldLaunch(false)
-			f.d.Restart()
-			f.failed(turn, errRerun.Error())
-			f.wantNothingAlive()
-			c := f.commandOf("one")
-			if c.Attempt != 2 {
-				t.Fatalf("attempt %d, so this test shows nothing", c.Attempt)
-			}
-			if !tc.quick && c.Status != daemon.Cancelled {
-				t.Errorf("the command is %s", c.Status)
-			}
-			if c.Starts > 1 {
-				t.Errorf("the prompt was started %d times", c.Starts)
-			}
-			f.acts("two")
-			f.must("two")
-			f.wantNoRepeat(t)
-		})
+	f := start(t, setup{api: func(_ *fixture, p *process) {
+		p.again = func(ev daemon.Event) bool { return ev.Text == "working" }
+	}})
+	f.holds("one", nil)
+	f.fails("one", errRerun.Error())
+	f.wantNothingAlive()
+	if c := f.commandOf("one"); c.Status != daemon.Cancelled {
+		t.Errorf("the command is %s", c.Status)
 	}
+	f.acts("two")
+	f.must("two")
+	f.want(t, "one/first", "two")
 }
 
 // awman can fail to stop a sandbox. The runner says so and doesn't pretend.
 func TestSandboxLeftBehind(t *testing.T) {
-	f := start(t, setup{})
+	f := start(t, setup{o: Options{DaemonWait: 300 * time.Millisecond}})
 	release := make(chan struct{})
 	f.d.LeaveSandbox(true)
 	f.agent("one", func(_ context.Context, run *daemontest.Run) error {
@@ -456,16 +447,19 @@ func TestSandboxLeftBehind(t *testing.T) {
 	if log := f.log.String(); !strings.Contains(log, "level=WARN") || !strings.Contains(log, "did not confirm that its sandbox is gone") {
 		t.Errorf("there is no warning in the log:\n%s", log)
 	}
-	// awman keeps a second agent out of the clone until then, and can't
-	// close the profile either.
-	f.fails("two", "settings_profile_busy")
+	// awman keeps a second agent out of the clone until then.
+	f.fails("two", "(session_cleanup_pending)")
 	f.wantStarts("two", 0)
 	close(release)
 	f.until("the sandbox to go", func() bool { return len(f.d.Alive()) == 0 })
+	f.acts("three")
+	f.must("three")
 	f.wantStarts("one", 1)
-	f.want(t, "one")
+	f.want(t, "one", "three")
 }
 
+// The runner doesn't wait for ever until an agent has stopped. It gives its lease up
+// then, awman kills the sandbox, and the next command starts after that.
 func TestSlowCancel(t *testing.T) {
 	f := start(t, setup{o: Options{CancelWait: 50 * time.Millisecond}, api: func(f *fixture, p *process) {
 		p.submit = func(ctx context.Context, c daemon.NewCommand, next func(context.Context) (daemon.Command, error)) (daemon.Command, error) {
@@ -475,7 +469,8 @@ func TestSlowCancel(t *testing.T) {
 			return next(ctx)
 		}
 	}})
-	f.d.SlowCancel(time.Second)
+	f.d.SlowCancel(time.Minute)
+	f.d.SlowKill(300 * time.Millisecond)
 	f.holds("one", nil)
 	turn := f.Submit("one")
 	f.untilDone("one/first")
@@ -552,14 +547,14 @@ func TestCancelWaitsForASlowStop(t *testing.T) {
 // cancelling it, so that it never starts.
 func TestQueuedCommandIsCancelledOnceAwmanIsBack(t *testing.T) {
 	f := start(t, setup{o: Options{DaemonWait: 50 * time.Millisecond, CancelWait: 50 * time.Millisecond}})
-	f.d.HoldLaunch(true)
+	f.d.MaxJobs(0)
 	turn := f.Submit("one")
 	f.WaitEvent(turn, EventStart)
 	f.d.Kill()
 	f.failed(turn, "the awman daemon did not answer")
 	f.d.Restart()
 	f.until("the command to be cancelled", func() bool { return f.commandOf("one").Status == daemon.Cancelled })
-	f.d.HoldLaunch(false)
+	f.d.MaxJobs(1)
 	f.wantStarts("one", 0)
 	f.wantNothingAlive()
 	f.until("the runner to log that it cancelled the command", func() bool {
@@ -614,7 +609,6 @@ func TestConversationBehindACommandWithoutOne(t *testing.T) {
 	f.fresh()
 	f.failed(turn, "lost its runner")
 	f.acts("three")
-	// The lost run left the profile busy, so the turn has two commands.
 	if got := find[Stop](f, f.must("three"), EventStop); got.Recovered != Resumed || got.Error != "" {
 		t.Errorf("the turn stops as %+v, want the conversation of the first turn and no error", got)
 	}

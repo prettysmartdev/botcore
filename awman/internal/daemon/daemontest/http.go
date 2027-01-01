@@ -25,7 +25,9 @@ import (
 const keepalive = 15 * time.Second
 
 // answer is what a request got. awman keeps it under the request's idempotency
-// key, a refusal too, unless it is a 5xx.
+// key, a refusal too, unless it is a 5xx or one that a lease or a sandbox that is
+// still to be stopped is the reason for: whoever can do it later asks with the same
+// key.
 type answer struct {
 	request string
 	status  int
@@ -71,6 +73,8 @@ func (d *Daemon) routes(life int) http.Handler {
 	handle("POST /v1/worker/sessions", d.createSession)
 	handle("GET /v1/worker/sessions/{id}", d.getSession)
 	handle("DELETE /v1/worker/sessions/{id}", d.closeSession)
+	handle("PUT /v1/worker/sessions/{id}/lease", d.putLease)
+	handle("DELETE /v1/worker/sessions/{id}/lease", d.deleteLease)
 	handle("POST /v1/worker/sessions/{id}/snapshots", d.takeSnapshot)
 	handle("GET /v1/worker/sessions/{id}/snapshots/{snapshot}", d.getSnapshot)
 	handle("POST /v1/worker/snapshots/release", d.releaseSnapshots)
@@ -104,8 +108,12 @@ func (d *Daemon) serve(life int, r *http.Request, body []byte, fn func(*http.Req
 			status, out = encode(refuse(422, "idempotency_conflict", "Idempotency-Key reused with a different request body"))
 		}
 	} else {
-		status, out = encode(fn(r))
-		if key != "" && status < 500 {
+		var result any
+		status, result = fn(r)
+		refusal, _ := result.(map[string]any)
+		passing := refusal["code"] == daemon.LeaseLost || refusal["code"] == daemon.LeaseRequired || refusal["code"] == daemon.CleanupPending
+		status, out = encode(status, result)
+		if key != "" && status < 500 && !(status >= 400 && passing) {
 			d.keys[slot] = &answer{request: asked, status: status, body: out}
 		}
 		if r.Method != http.MethodGet {
@@ -159,6 +167,9 @@ func (d *Daemon) getStatus(*http.Request) (int, any) {
 		// The whole daemon has a limit of its own, which here is no lower.
 		"max_concurrent_jobs": max(d.maxJobs, DefaultMaxJobs),
 	}
+	if d.leasesOff {
+		out["capabilities"] = slices.DeleteFunc(out["capabilities"].([]string), func(c string) bool { return c == "session_leases" })
+	}
 	if !d.snapshotsOff {
 		out["capabilities"] = append(out["capabilities"].([]string), "workspace_snapshots")
 		out["snapshots"] = map[string]any{"method": method, "readable": []string{method}}
@@ -197,6 +208,9 @@ func (s *session) record() map[string]any {
 			asked["from"] = s.snapshotFrom
 		}
 		out["snapshots"] = asked
+	}
+	if s.lease != nil {
+		out["lease"] = s.lease.record()
 	}
 	return out
 }
@@ -343,6 +357,7 @@ func (d *Daemon) createSession(r *http.Request) (int, any) {
 			Key  string  `json:"key"`
 			From *string `json:"from"`
 		} `json:"snapshots"`
+		Lease *leaseRequest `json:"lease"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		return refuse(400, "invalid_request", "%v", err)
@@ -372,6 +387,17 @@ func (d *Daemon) createSession(r *http.Request) (int, any) {
 			return status, refusal
 		}
 	}
+	if in.Lease != nil && !d.leasesOff {
+		l, status, refusal := d.read(*in.Lease)
+		if status != 0 {
+			return status, refusal
+		}
+		if l.epoch < s.epoch {
+			return refuseLease(daemon.LeaseLost)
+		}
+		s.lease, s.epoch = l, l.epoch
+		d.watch(s)
+	}
 	d.sessions = append(d.sessions, s)
 	created := s.record()
 	if d.setup == nil {
@@ -388,7 +414,7 @@ func (d *Daemon) createSession(r *http.Request) (int, any) {
 		err := fn(ctx, view)
 		d.mu.Lock()
 		defer d.mu.Unlock()
-		if d.life != life || s.status != active {
+		if d.life != life || s.status != active || s.setup == daemon.SetupFailed {
 			return
 		}
 		if err != nil {
@@ -418,6 +444,15 @@ func (d *Daemon) closeSession(r *http.Request) (int, any) {
 	s := d.session(r.PathValue("id"))
 	if s == nil {
 		return refuse(404, "session_not_found", "Session '%s' not found", r.PathValue("id"))
+	}
+	epoch, status, refusal := d.queryEpoch(r)
+	if status != 0 {
+		return status, refusal
+	}
+	if s.status != closed {
+		if code := d.permit(s, epoch); code != "" {
+			return refuseLease(code)
+		}
 	}
 	status, dropped := 200, 0
 	if s.status == active {
@@ -450,6 +485,8 @@ func (d *Daemon) createCommand(r *http.Request) (int, any) {
 		Args       []string          `json:"args"`
 		Labels     map[string]string `json:"labels"`
 		Secrets    map[string]string `json:"secrets"`
+		Epoch      *json.Number      `json:"lease_epoch"`
+		OnRestart  string            `json:"on_restart"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		return refuse(400, "invalid_request", "%v", err)
@@ -482,12 +519,37 @@ func (d *Daemon) createCommand(r *http.Request) (int, any) {
 	default:
 		return refuse(400, "invalid_request", "the stand-in has no %q", in.Subcommand)
 	}
-	s := d.session(in.Session)
+	var epoch *uint64
+	if d.leasesOff {
+		in.Epoch = nil
+	}
+	if in.Epoch != nil {
+		e, ok := readEpoch(in.Epoch.String())
+		if !ok {
+			return refuse(400, "invalid_request", "lease_epoch must be a whole number from 0 to 9007199254740991")
+		}
+		epoch = &e
+	}
 	switch {
-	case s == nil || s.status == closed:
+	case !slices.Contains([]string{"", "rerun", "end"}, in.OnRestart):
+		return refuse(400, "invalid_request", "on_restart must be rerun or end")
+	case in.OnRestart == "rerun" && epoch != nil:
+		return refuse(400, "invalid_request", "a command under a lease can't be run again after a restart")
+	case in.OnRestart == "rerun" && o.automation != "":
+		return refuse(400, "invalid_request", "a command with --automation can't be run again after a restart")
+	}
+	s := d.session(in.Session)
+	if s == nil || s.status == closed {
 		return refuse(404, "session_not_found", "Session '%s' not found", in.Session)
+	}
+	if code := d.permit(s, epoch); code != "" {
+		return refuseLease(code)
+	}
+	switch {
 	case s.status == closing:
 		return refuse(409, "session_closing", "session is closing")
+	case d.pending(s):
+		return refuse(409, daemon.CleanupPending, "awman could not stop a sandbox of the session yet")
 	case s.setup == daemon.SetupFailed:
 		return refuse(409, "session_not_ready", "session setup failed")
 	case s.setup != daemon.SetupReady:
@@ -496,6 +558,7 @@ func (d *Daemon) createCommand(r *http.Request) (int, any) {
 	c := &command{
 		id: newID("cmd"), sub: in.Subcommand, session: s, key: r.Header.Get("Idempotency-Key"), args: in.Args, opts: o,
 		labels: maps.Clone(in.Labels), header: r.Header.Clone(), status: daemon.Queued, attempt: 1, queued: now(),
+		epoch: epoch, onRestart: in.OnRestart,
 	}
 	if c.labels == nil {
 		c.labels = map[string]string{}
@@ -562,7 +625,7 @@ func (d *Daemon) stream(life int, w http.ResponseWriter, r *http.Request) {
 	defer quiet.Stop()
 
 	next := 0
-	resumed, waited := after != "", false
+	resumed, waited, late := after != "", false, false
 	for {
 		// Nothing is sent with the lock held, because the reader may be slow.
 		var out bytes.Buffer
@@ -586,13 +649,18 @@ func (d *Daemon) stream(life int, w http.ResponseWriter, r *http.Request) {
 			// Whoever comes back after the last event gets it again.
 			next = len(c.events) - 1
 		}
-		if c.status == daemon.Queued && !waited {
+		unbegun := c.status == daemon.Queued
+		if d.slowStart > 0 && !ended {
+			unbegun = unbegun || time.Since(c.begun) < d.slowStart
+			late = late || unbegun
+		}
+		if unbegun && !waited {
 			waited = true
 			writeEvent(&out, "", event{kind: "status_message", at: now(), data: map[string]any{
 				"phase": "queue", "message": "Waiting for a worker to claim this command...",
 			}}, 0)
 		}
-		for ; next < len(c.events) && (ended || !d.lateEvents); next++ {
+		for ; next < len(c.events) && (ended || !d.lateEvents && !late); next++ {
 			e := c.events[next]
 			writeEvent(&out, fmt.Sprintf("%d:%d", e.attempt, next), e, next)
 		}

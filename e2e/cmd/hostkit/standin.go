@@ -14,27 +14,30 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
 
 // awman is the stand-in for the program awman in an agent host's pod. The work is done by
-// fakeawman and fakeagent of awman/killtest, which know nothing of a pod. This adds what
-// they lack of awman 0.15.3 there:
+// fakeawman and fakeagent of awman/killtest, which have awman's rules for leases
+// and know nothing of a pod. This adds what they lack of awman 0.16 there:
 //
 //   - It starts as the chart starts awman, with "awman daemon start" and AWMAN_HOME.
 //   - It refuses to start where a file awman.pid says that its own process number is awman,
 //     as awman does in a restarted container.
 //   - Told to stop, it waits without a limit until no command runs any more.
-//   - It has no snapshots and no secrets for commands, and gives no address for a journal.
+//   - It names no address of its host for the agents. awman does that only with a port in
+//     network.hostPorts, and the suite's values have none.
 //
-// Unlike awman it forgets its sessions and commands when it ends.
+// Unlike awman it forgets its sessions, their leases and its commands when it ends. So it
+// also has no snapshots, which awman 0.16 has: a stored one is in the thread's Git
+// repository and outlives the pod. One of the stand-in would be lost with its container, and
+// the runner would rely on files that it was told are safe. AGENT_HOSTS=kvm tries those.
 func awman(ctx context.Context, args []string) error {
 	switch strings.Join(args, " ") {
 	case "--version":
-		fmt.Println("awman 0.15.3")
+		fmt.Println("awman 0.16.0")
 		return nil
 	case "daemon start":
 		return daemon(ctx)
@@ -70,6 +73,7 @@ func daemon(ctx context.Context) error {
 	}
 	socket := filepath.Join(inner, "api.sock")
 	work := exec.Command("fakeawman", inner, "/usr/local/bin/fakeagent")
+	work.Env = append(os.Environ(), "KILLTEST_SNAPSHOTS=off")
 	work.Stdout, work.Stderr = os.Stdout, os.Stderr
 	if _, err := work.StdinPipe(); err != nil { // it ends when this does
 		return err
@@ -100,7 +104,7 @@ func daemon(ctx context.Context) error {
 		Rewrite:        func(r *httputil.ProxyRequest) { r.Out.URL.Scheme, r.Out.URL.Host = "http", "awman" },
 		Transport:      t,
 		FlushInterval:  -1, // events come as they happen
-		ModifyResponse: older,
+		ModifyResponse: noHostPorts,
 		ErrorLog:       log.New(io.Discard, "", 0), // a client that went away
 	}
 	go func() { ended <- http.Serve(l, proxy) }()
@@ -142,8 +146,9 @@ func unfinished(c *http.Client) (int, error) {
 	return n, nil
 }
 
-// older takes out of the daemon's status what awman 0.15.3 doesn't have.
-func older(res *http.Response) error {
+// noHostPorts takes out of the daemon's status what awman says only with a port in
+// network.hostPorts.
+func noHostPorts(res *http.Response) error {
 	if res.Request.URL.Path != "/v1/status" {
 		return nil
 	}
@@ -153,10 +158,7 @@ func older(res *http.Response) error {
 	if err != nil {
 		return err
 	}
-	delete(status, "snapshots")
 	delete(status, "host_access")
-	can, _ := status["capabilities"].([]any)
-	status["capabilities"] = slices.DeleteFunc(can, func(c any) bool { return c == "workspace_snapshots" || c == "command_secrets" })
 	b, err := json.Marshal(status)
 	res.Body, res.ContentLength = io.NopCloser(bytes.NewReader(b)), int64(len(b))
 	res.Header.Set("Content-Length", strconv.Itoa(len(b)))

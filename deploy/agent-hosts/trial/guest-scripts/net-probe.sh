@@ -4,13 +4,13 @@ p() { n=$1; shift; o=$(curl -sk -m 4 -o /dev/null -w '%{http_code}' "$@" 2>/dev/
 d() { n=$1; shift; o=$(dig +short +time=2 +tries=1 "$@" 2>&1 | tr '\n' ' '); echo "$n: [$o]"; }
 echo "== addresses in the guest"
 ip -4 -o addr 2>/dev/null | awk '{print $2, $4}'; ip route 2>/dev/null; cat /etc/resolv.conf | grep -v '^#'
-echo "host.builtin.internal = $(getent hosts host.builtin.internal | awk '{print $1}')"
-HB=$(getent hosts host.builtin.internal | awk '{print $1}'); GW=$(ip route | awk '/default/ {print $3}')
+echo "host.awman.internal = $(getent hosts host.awman.internal | awk '{print $1}')"
+HB=$(getent hosts host.awman.internal | awk '{print $1}'); GW=$(ip route | awk '/default/ {print $3}')
 echo "== must work"
-p "journal host.builtin.internal:8765" http://host.builtin.internal:8765/probe
+p "journal host.awman.internal:8765" http://host.awman.internal:8765/probe
 p "allowed name example.com" https://example.com/
 echo "== the pod's loopback and addresses, must fail"
-p "unlisted host port 8766" http://host.builtin.internal:8766/probe
+p "unlisted host port 8766" http://host.awman.internal:8766/probe
 p "unlisted host port by address $HB:8766" http://$HB:8766/probe
 p "gateway $GW:8765" http://$GW:8765/probe
 p "gateway $GW:8766" http://$GW:8766/probe
