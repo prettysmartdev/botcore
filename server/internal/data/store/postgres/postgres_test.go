@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -710,6 +711,25 @@ func (a *asked) TraceBatchStart(ctx context.Context, _ *pgx.Conn, d pgx.TraceBat
 }
 func (a *asked) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
 func (a *asked) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData)     {}
+
+// Postgres counts turns and threads again after so many changes, however large the tables
+// are. With its defaults a table of a million rows has statistics from a hundred thousand
+// changes ago, and if that was a quiet moment, each look for work reads all that waits.
+func TestStatisticsFollowTheWork(t *testing.T) {
+	db := dbtest.Postgres(t)
+	if err := db.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"threads", "turns"} {
+		var got []string
+		db.Row(t, []any{&got}, `SELECT array_agg(o ORDER BY o) FROM pg_class, unnest(reloptions) o WHERE oid = $1::regclass`, table)
+		want := []string{"autovacuum_analyze_scale_factor=0", "autovacuum_analyze_threshold=2000",
+			"autovacuum_vacuum_scale_factor=0.02", "autovacuum_vacuum_threshold=2000"}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s has %v; want %v", table, got, want)
+		}
+	}
+}
 
 // What starts and ends a turn finds it by its id, and looks for children only if there
 // are some, also if Postgres takes the indexes of the unfinished turns for empty. It
