@@ -105,6 +105,7 @@ func journaled(script string) error {
 // holds.
 func write(file, script string) error {
 	name, _, _ := strings.Cut(script, "\n")
+	file = strings.ReplaceAll(file, "/", "-") // an id can have one, and a file's name can't
 	partial := clones.Partial + file
 	if err := os.WriteFile(partial, []byte(name), 0o600); err != nil {
 		return err

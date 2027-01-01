@@ -3,7 +3,12 @@ package daemon
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // The shapes of awman's API, as far as the runner uses them.
@@ -26,6 +31,7 @@ func (w wireStatus) status() Status {
 	s := Status{Version: w.Version, Capabilities: w.Capabilities, MaxJobs: w.MaxJobs}
 	s.Snapshots = slices.Contains(w.Capabilities, "workspace_snapshots")
 	s.Secrets = slices.Contains(w.Capabilities, "command_secrets")
+	s.Leases = slices.Contains(w.Capabilities, "session_leases")
 	var access struct {
 		Address string `json:"address"`
 	}
@@ -53,6 +59,39 @@ type wireNewSession struct {
 	Labels map[string]string `json:"labels,omitempty"`
 	// Snapshots is left out for a session without them.
 	Snapshots *wireSnapshots `json:"snapshots,omitempty"`
+	Lease     *wireLease     `json:"lease,omitempty"`
+	Agents    []string       `json:"agents,omitempty"`
+}
+
+// wireLease is a lease as a request has it.
+type wireLease struct {
+	Owner string `json:"owner"`
+	Epoch uint64 `json:"epoch"`
+	TTL   int64  `json:"ttl_ms"`
+}
+
+// wire checks a lease as awman would, so that one out of range is never sent:
+// an awman that takes it for another would protect less than was asked for.
+func (l Lease) wire() (*wireLease, error) {
+	switch {
+	case l.Owner == "" || utf8.RuneCountInString(l.Owner) > 200 || strings.ContainsFunc(l.Owner, unicode.IsControl):
+		return nil, errors.New("a lease's owner needs a name of 1 to 200 characters, none of them a control character")
+	case l.Epoch == NoLease || l.Epoch > MaxEpoch:
+		return nil, fmt.Errorf("a lease's epoch is from 1 to %d", uint64(MaxEpoch))
+	case l.TTL < time.Millisecond || l.TTL > LongestLease:
+		// awman says itself which one is too short.
+		return nil, fmt.Errorf("a lease lasts from %s to %s", ShortestLease, LongestLease)
+	}
+	return &wireLease{Owner: l.Owner, Epoch: l.Epoch, TTL: l.TTL.Milliseconds()}, nil
+}
+
+// wireHeld is awman's answer to a claim, and a session's word on its last
+// lease.
+type wireHeld struct {
+	Epoch    uint64    `json:"epoch"`
+	Expires  time.Time `json:"expires_at"`
+	State    string    `json:"state"`
+	Stopping []string  `json:"stopping"`
 }
 
 type wireSnapshots struct {
@@ -72,6 +111,7 @@ type wireSession struct {
 	} `json:"setup_error"`
 	Labels    map[string]string `json:"labels"`
 	Snapshots *wireSnapshots    `json:"snapshots"`
+	Lease     *wireHeld         `json:"lease"`
 }
 
 func (w wireSession) session() Session {
@@ -85,6 +125,10 @@ func (w wireSession) session() Session {
 	if w.Snapshots != nil {
 		s.SnapshotKey = w.Snapshots.Key
 	}
+	if l := w.Lease; l != nil {
+		// awman names the state only of a lease that is not held any more.
+		s.Epoch, s.LeaseState = l.Epoch, or(l.State, LeaseHeld)
+	}
 	return s
 }
 
@@ -95,6 +139,19 @@ type wireNewCommand struct {
 	Labels     map[string]string `json:"labels,omitempty"`
 	// Secrets has the values as they are, so this must never be printed.
 	Secrets map[string]string `json:"secrets,omitempty"`
+	// Epoch is left out for a session without a lease.
+	Epoch *uint64 `json:"lease_epoch,omitempty"`
+}
+
+// epoch is an epoch as a request's body has it: nothing for NoLease.
+func epoch(e uint64) (*uint64, error) {
+	switch {
+	case e == NoLease:
+		return nil, nil
+	case e > MaxEpoch:
+		return nil, fmt.Errorf("a lease's epoch can be %d at most", uint64(MaxEpoch))
+	}
+	return &e, nil
 }
 
 type wireCommand struct {

@@ -40,28 +40,29 @@ Automation: the user's own
 - It works without the operator, and makes no resource of the operator's.
 - It needs Kubernetes 1.33 or newer, because native sidecar containers are stable from there on.
 
-**It isn't released until the awman in it has awman PR #208 (restart recovery and leases).** It is built on awman 0.15.3. The release workflow sees to it: it pushes the image and the chart of the agent hosts only if the awman that `Dockerfile.agent-host` names is v0.16.0 or newer, and leaves them out of the release otherwise. It always builds and tries both, and checks awman's checksum and attestation. See [Continuous Integration](cicd.md).
+**It is released only with an awman that has awman PR #208 (restart recovery and leases).** `Dockerfile.agent-host` names v0.16.0, the first release with it. The release workflow sees to it: it pushes the image and the chart of the agent hosts only if the awman that `Dockerfile.agent-host` names is v0.16.0 or newer, and leaves them out of the release otherwise. It always builds and tries both, and checks awman's checksum and attestation. See [Continuous Integration](cicd.md).
 
 **The pod:**
 - One pod is one agent host: `awman` as a native sidecar, and `runner`. So awman starts first and stops last, and a runner that stops still has awman to cancel its commands with.
 - Both come from one image with one awman, so the pair that was tested is the pair that runs. It is for amd64 only, as awman's microVMs are.
 - Both configurations are in annotations of the pod, which it mounts as files, and not in a ConfigMap. So a change of the values replaces the pods, and an old pod that starts again in the middle of an update doesn't get a new configuration that needs more memory than it has.
-- They share the pod's loopback and a small volume with awman's socket, and run as one user, because awman checks who connects. Nothing listens for the outside, so there is no Service and no port. The runner has no metrics yet.
+- They share the pod's loopback, on which the runner's journal listens for the microVMs, and a small volume with awman's socket, and run as one user, because awman checks who connects. Nothing listens for the outside, so there is no Service and no port. The runner has no metrics yet.
 - Agent images are always built elsewhere and pulled, because awman builds only with Docker beside it and a pod has none. awman takes only a host for a registry. So for a path or a digest, the chart writes the whole name of each image into awman's configuration, from the list `agentImages.repositories`.
 
 **Decisions:**
 1. **`kvm.mode` is `privileged` by default**, because that needs nothing else in the cluster. `device-plugin` passed everything in the trial with an unprivileged container, so the guide recommends it for production. CI runs both, so it has no label of its own. The name of the plugin's resource is a value, because it has changed before.
-2. **The chart deletes the files that a killed awman left behind before it starts awman.** In a new container awman 0.15.3 is process 1 again, finds that number in them, takes itself for another daemon and doesn't start. They were also the guard against two daemons on one data folder, so something else has to be:
+2. **The chart deletes the files that a killed awman left behind before it starts awman.** In a new container awman is process 1 again, finds that number in them, takes itself for another daemon and doesn't start: awman #210 (stale awman.pid blocks restart). This stays until that is fixed. They were also the guard against two daemons on one data folder, so something else has to be:
    - **Only one pod can ever use a volume.** The chart makes a claim for each pod itself, with `ReadWriteOncePod`, and has no value for a claim that is there already, which two replicas would share. `ReadWriteOnce` can be chosen for storage without that mode. Then only the StatefulSet keeps to one pod, and nobody may delete a pod by force.
 3. **The release waits for awman**, as above.
 4. **`kvm.gid` is required and has no default.** The device belongs to a group of the node whose number differs between distributions. With a wrong default awman would start, and only the first turn would fail. An init container compares the two and names both.
 5. **One init container is root**, with `CHOWN`, `FOWNER` and `DAC_OVERRIDE` alone. A new volume belongs to root, and awman refuses directories that aren't its own and closed to others. It has ended before awman starts.
-6. **The runner cancels what still runs before it exits.** awman waits for its commands without a limit when it is told to stop. So the pod would wait out its whole grace period, and Kubernetes would then kill awman. And a command that hadn't started its agent by then would start when awman 0.15.3 is back on that volume. It doesn't run one again whose agent had started: that turn fails. The grace period is the time for turns to finish, plus the 80 seconds that the runner may need to cancel and hand back, plus 10. The chart works it out and refuses a shorter one. The default is 480 and 90 seconds, because many node autoscalers wait for 600 at most.
+6. **The runner cancels what still runs before it exits.** awman waits for its commands without a limit when it is told to stop. So the pod would wait out its whole grace period, and Kubernetes would then kill awman. The grace period is the time for turns to finish, plus the 80 seconds that the runner may need to cancel and hand back, plus 10. The chart works it out and refuses a shorter one. The default is 480 and 90 seconds, because many node autoscalers wait for 600 at most.
 7. **A time limit on a turn, off by default**, for sandboxes that hang. awman didn't notice one in the trial, and the runner's lease doesn't help while the runner lives. It is off because it can't tell such a sandbox from a turn that takes long.
+8. **A runtime with a journal works in a pod.** The runner listens on the pod's loopback, and awman's `network.hostPorts` lets a microVM reach that port at `host.awman.internal`. The chart sets it for port 7071 by itself. aw's manifest comes from the value `awman.manifests`, because awman runs only one from its own home, and nothing else in the chart can put a file there. The runner can't read a manifest, so the chart refuses one that lacks a setting without which every turn would fail.
 
 **Memory:** the limit is slots × (guest + overhead + cache) + a base, and the request is the same. The guests are child processes of awman, and the kernel kills all of the container at once if it goes over. So the chart works it out, and refuses one below what was measured: about 15 MiB for each guest on top of its size, and about 100 MiB for awman. The sizes of a guest are also variables of awman, which win over a repository's own configuration, so that no repository can break this sum. There is no limit for CPU, as for botcore.
 
-**Storage:** a StatefulSet, with a volume for each pod for clones, images and the conversations of agents. What has to be right is in botcore and Git, so a lost volume costs time, those conversations and what an interrupted turn hadn't pushed. That is why a host may also run without one.
+**Storage:** a StatefulSet, with a volume for each pod for clones, images and the conversations of agents. What has to be right is in botcore and Git, so a lost volume costs time, those conversations and what an interrupted turn had neither pushed nor stored in a snapshot. Snapshots are refs in the thread's repository, and objects in its clone on the volume. That is why a host may also run without one.
 
 **Probes:** readiness is `botcore-awman doctor`. It doesn't ask botcore, so an outage of botcore makes no pod unready. **awman has no liveness probe**, because a restart kills every sandbox, which is worse than most of what a probe would find.
 
@@ -69,7 +70,7 @@ Automation: the user's own
 
 **Scaling:** a fixed number by default, because a new node with KVM takes minutes and a host that goes has to drain. An autoscaler by the metrics of the queue is optional.
 
-Left for the change to awman 0.16: leases, restart recovery, aw with the journal in a pod, and snapshots.
+Not built: `on_interrupt = "continue"` and `"rerun"`, see [Agents](../genai/agents.md).
 
 ## In general
 

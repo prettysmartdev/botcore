@@ -148,6 +148,16 @@ func (p *proc) quit() {
 	}
 }
 
+// signal sends the process a signal. SIGSTOP has it hang, until SIGCONT. A process that
+// hangs can be killed.
+func (p *proc) signal(sig os.Signal) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.cmd != nil {
+		_ = p.cmd.Process.Signal(sig)
+	}
+}
+
 func (p *proc) running() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()

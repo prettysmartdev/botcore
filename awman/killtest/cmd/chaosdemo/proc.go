@@ -102,6 +102,16 @@ func (p *proc) crash() error {
 	return nil
 }
 
+// signal sends a signal to the process, which has to run.
+func (p *proc) signal(s os.Signal) error {
+	if !p.running() {
+		return fmt.Errorf("%s had ended by itself (see %s)", p.name, p.log)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.cmd.Process.Signal(s)
+}
+
 // stop lets a helper end by itself, and kills it if it takes too long.
 func (p *proc) stop(wait time.Duration) {
 	p.mu.Lock()

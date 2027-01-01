@@ -66,9 +66,9 @@ What runs in the pods is one of two:
 
 - A job with `kvm` fails if its machine has no `/dev/kvm`. So one that is green has run microVMs.
 - After each test, every turn has ended once, no turn's agent has begun twice, and no sandbox is left on a node. With `kvm`, the files of each turn that ended well are on its thread's branch in Git.
-- A turn that loses its host fails, because awman 0.15.3 has no journal, and its thread has to go on with the next turn. The soak lets turns fail for that reason only, and prints how many did. It also prints its `SOAK_SEED`, with which the choices are the same again.
+- A turn that loses its host fails, because the tests' runtime has no journal, and its thread has to go on with the next turn. The soak lets turns fail for that reason only, and prints how many did. It also prints its `SOAK_SEED`, with which the choices are the same again.
 - What isn't tried here:
-  - a turn with aw and a scripted model, and that a drained node fails no turn that has a journal. Both need awman 0.16, and come with the change to it, as does that a turn survives the end of awman.
+  - a turn with aw and a scripted model, and that such a turn survives a drained node and the end of awman.
   - a real agent with a model.
   - a real cloud, with its disks, its network and its autoscaler.
   - more than one machine: the nodes are containers, and share a kernel and a disk.
@@ -96,7 +96,7 @@ Releases:
   5. It pushes the image from step 3 to `ghcr.io/prettysmartdev/botcore`, as `X.Y.Z`, if the GitHub release is still public then: this job can be run again by itself, days later.
   6. In the same way, and also only while the release is public, it builds, tries and pushes the image of the operator, as `ghcr.io/prettysmartdev/botcore-operator`.
   7. After both images it pushes the chart, also only while the release is public, to `ghcr.io/prettysmartdev/charts/botcore`, as `X.Y.Z`. If that is there already, it has to be from the same commit.
-  8. The image and the chart of the agent hosts follow in the same way, as `ghcr.io/prettysmartdev/botcore-agent-host` and `ghcr.io/prettysmartdev/charts/botcore-agent-hosts`, **but only with an awman that is new enough**: `oldest` in [`tools/release/awman.mjs`](../../tools/release/awman.mjs), which is v0.16.0, the first that is to have awman PR #208 (restart recovery and leases). The image has v0.15.3 now, so both jobs are skipped, a notice in the run says why, and `publish.mjs` would refuse them, too. Everything else is published all the same.
+  8. The image and the chart of the agent hosts follow in the same way, as `ghcr.io/prettysmartdev/botcore-agent-host` and `ghcr.io/prettysmartdev/charts/botcore-agent-hosts`, **but only with an awman that is new enough**: `oldest` in [`tools/release/awman.mjs`](../../tools/release/awman.mjs), which is v0.16.0, the first that has awman PR #208 (restart recovery and leases). With an older one both jobs are skipped, a notice in the run says why, and `publish.mjs` would refuse them, too. Everything else is published all the same.
   9. It builds the npm packages again, with the `checksums.txt` that is public now, and tries them against the public release. Then it publishes `@botcore/sdk` and `@botcore/cli`.
 - What builds has no secret and may write nothing. What publishes takes the files from there, installs nothing and runs only [`tools/release/publish.mjs`](../../tools/release/publish.mjs), with its tests in `make test-release`.
 - Every job of a run can replace the files that another one left for the next. So the job that makes them also hands over their digest, as an output of the job, and the one that publishes compares it.
@@ -128,6 +128,8 @@ Go in a release:
 
 awman in a release:
 - [`Dockerfile.agent-host`](../../Dockerfile.agent-host) names the version and the SHA-256 of `awman-linux-amd64`, in the two `ARG` lines at its top. All else that builds, tests or releases reads them there. Change both together, with the checksum from `SHA256SUMS` of awman's release, and run `make verify-awman`. CI doesn't run that, only a release does. The build of the image compares the checksum as well.
+- It names awman v0.16.0, the first release that the runner works with. If one of the two lines is no version or no checksum, the build of the image, `make test-release` and every step of a release fail, also those for everything else. So such a commit must not be merged.
+- `AWMAN_BINARY=/path/to/awman` has `make agent-host-image`, `make e2e-agent-hosts` and `make chaos-demo` take an awman that was built by hand. The image's label and `botcore-awman version` then say `local-` and the start of its checksum. `make agent-host-image-archive`, which builds what a release pushes, and `make verify-awman` refuse it.
 - `oldest` in `tools/release/awman.mjs` has what to look at before it is raised.
 
 The database in a release:

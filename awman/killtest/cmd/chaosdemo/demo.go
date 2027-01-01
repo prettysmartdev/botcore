@@ -40,15 +40,14 @@ type world interface {
 	// stop ends what start brought up, and removes its files unless they are
 	// to be kept.
 	stop(keep bool)
-	// botcore's client, the ledger, and the bot of the demo's thread.
+	// botcore's client, the ledger, and the bot of a thread with one of the two
+	// runtimes, plain or journaled.
 	client() *client.Client
 	ledger() string
-	bot() client.NewBot
-	// prompt is the script that makes an agent of this world do these actions,
-	// one after the other.
-	prompt(name string, acts []string) string
-	// skip says why a victim is not killed here, or nothing.
-	skip(ctx context.Context, victim string) string
+	bot(runtime string) client.NewBot
+	// prompt is what makes the agent of a runtime do these actions, one after the
+	// other.
+	prompt(runtime, name string, acts []string) string
 	// kill ends a victim as a crash does, returns when it is gone, and says what
 	// it did. The sandbox is that of the turn.
 	kill(ctx context.Context, victim string, t *turn) (string, error)
@@ -66,6 +65,7 @@ type world interface {
 // turn is one that the demo has submitted.
 type turn struct {
 	turnResult
+	thread core.ThreadID
 	id     core.TurnID
 	prompt string
 }
@@ -91,7 +91,6 @@ type demo struct {
 	book *book
 	c    *client.Client
 	dir  string // for the retry loop's files
-	th   core.ThreadID
 
 	began time.Time
 	mu    sync.Mutex // guards what follows, and the output
@@ -151,66 +150,77 @@ func run(ctx context.Context, w world, o options) (err error) {
 		<-followed
 	}()
 
-	if err := d.thread(ctx); err != nil {
+	for _, runtime := range []string{plain, journaled} {
+		if err := d.job(ctx, runtime); err != nil {
+			return err
+		}
+	}
+	return d.end(ctx, stop, followed)
+}
+
+// job is one thread from its first turn to its last, with a kill in each turn between.
+func (d *demo) job(ctx context.Context, runtime string) error {
+	prefix, what := "", "a plain agent, whose turn stops when it is cut off"
+	if runtime == journaled {
+		prefix, what = journalPrefix, "aw with botcore's journal, whose turn goes on"
+	}
+	d.say("thread", "%s", what)
+	th, err := d.thread(ctx, runtime)
+	if err != nil {
 		return err
 	}
-	if _, err := d.round(ctx, "first", 3, ""); err != nil {
+	if _, err := d.round(ctx, th, runtime, prefix+"first", 3, ""); err != nil {
 		return err
 	}
 	victims := []string{sandbox, runner, awman, botcore}
-	if o.machine {
+	if d.o.machine {
 		victims = append(victims, machine)
 	}
 	for _, v := range victims {
-		if why := d.skipped(ctx, v); why != "" {
-			d.say("skip", "%s is not killed. %s", article(v), why)
-			d.mu.Lock()
-			d.notes = append(d.notes, fmt.Sprintf("Not shown: a kill of %s. %s", article(v), why))
-			d.mu.Unlock()
+		if v == awman && d.o.killAwman == "no" {
+			const why = "awman is not killed alone: `-kill-awman no` says so."
+			d.say("skip", why)
+			if runtime == plain {
+				d.mu.Lock()
+				d.notes = append(d.notes, "Not shown: "+why)
+				d.mu.Unlock()
+			}
 			continue
 		}
-		if _, err := d.round(ctx, v, 4, v); err != nil {
+		if _, err := d.round(ctx, th, runtime, prefix+v, 4, v); err != nil {
 			return err
 		}
 	}
 	// The thread goes on. A turn that awman fails by itself is no answer to
 	// that, so another one is asked.
 	for try, name := 1, "last"; ; try, name = try+1, fmt.Sprintf("last-%d", try+1) {
-		t, err := d.round(ctx, name, 3, "")
+		t, err := d.round(ctx, th, runtime, prefix+name, 3, "")
 		if err != nil {
 			return err
 		}
 		if t.Status == "done" || knownFault(t.turnResult) == "" || try == 3 {
-			break
+			return nil
 		}
 	}
-	return d.end(ctx, stop, followed)
 }
 
-func (d *demo) skipped(ctx context.Context, victim string) string {
-	if victim == awman || victim == machine && d.o.killAwman == "yes" {
-		switch d.o.killAwman {
-		case "yes":
-			return ""
-		case "no":
-			return "`-kill-awman no` says so."
-		}
-	}
-	return d.w.skip(ctx, victim)
-}
+// journalPrefix begins the names of the turns with the journal, and so those of their
+// actions.
+const journalPrefix = "aw-"
 
-// thread makes the bot and the thread of the job.
-func (d *demo) thread(ctx context.Context) error {
-	bot := d.w.bot()
-	return d.patiently(ctx, "make the thread", func(ctx context.Context) error {
+// thread makes the bot and the thread of a job.
+func (d *demo) thread(ctx context.Context, runtime string) (th core.ThreadID, err error) {
+	bot := d.w.bot(runtime)
+	err = d.patiently(ctx, "make the thread", func(ctx context.Context) error {
 		if _, _, err := d.c.PutBot(ctx, bot); err != nil {
 			return err
 		}
 		// A thread that an earlier try made, whose answer got lost, stays empty.
-		th, err := d.c.Create(ctx, client.NewThread{Scope: core.Scope{"chaos-demo"}, Bot: bot.Name})
-		d.th = th
+		var err error
+		th, err = d.c.Create(ctx, client.NewThread{Scope: core.Scope{"chaos-demo"}, Bot: bot.Name})
 		return err
 	})
+	return th, err
 }
 
 // patiently repeats a call while botcore is away, for as long as the world
@@ -331,12 +341,13 @@ func (d *demo) arrived(id string) bool {
 // round runs one turn of the job, and the same actions in the retry loop. If
 // there is a victim, it dies when the second action of both has reached the
 // ledger and before either has an answer, and the retry loop dies with it.
-func (d *demo) round(ctx context.Context, name string, actions int, victim string) (*turn, error) {
+func (d *demo) round(ctx context.Context, th core.ThreadID, runtime, name string, actions int, victim string) (*turn, error) {
 	acts := make([]string, actions)
 	for i := range acts {
 		acts[i] = fmt.Sprintf("%s/%d", name, i+1)
 	}
-	t := &turn{turnResult: turnResult{Name: name, Victim: victim, Acts: acts}, prompt: d.w.prompt(name, acts)}
+	t := &turn{turnResult: turnResult{Name: name, Victim: victim, Acts: acts, Journal: runtime == journaled},
+		thread: th, prompt: d.w.prompt(runtime, name, acts)}
 	at := acts[1]
 	if victim == "" {
 		d.say("turn", "%s: %d actions, and nothing is killed", name, actions)
@@ -351,7 +362,7 @@ func (d *demo) round(ctx context.Context, name string, actions int, victim strin
 	}
 	err := d.patiently(ctx, "submit the turn "+name, func(ctx context.Context) error {
 		// The name is the key, so a submit whose answer got lost makes no second turn.
-		sub, err := d.c.Submit(ctx, d.th, client.Input{Text: t.prompt, Key: name})
+		sub, err := d.c.Submit(ctx, th, client.Input{Text: t.prompt, Key: name})
 		t.id = sub.Turn
 		return err
 	})
@@ -436,11 +447,11 @@ func article(victim string) string {
 	return "the " + victim
 }
 
-// events reads the whole log of the thread.
-func (d *demo) events(ctx context.Context) ([]core.Event, error) {
+// events reads the whole log of a thread.
+func (d *demo) events(ctx context.Context, th core.ThreadID) ([]core.Event, error) {
 	var all []core.Event
 	for {
-		page, err := d.c.Events(ctx, d.th, int64(len(all)), 0)
+		page, err := d.c.Events(ctx, th, int64(len(all)), 0)
 		if err != nil {
 			return nil, err
 		}
@@ -458,7 +469,7 @@ func (d *demo) events(ctx context.Context) ([]core.Event, error) {
 // ended reads from the log whether a turn has ended, how often and how, and
 // which of its actions the log has. An error means that botcore is away.
 func (d *demo) ended(ctx context.Context, t *turn) (bool, error) {
-	events, err := d.events(ctx)
+	events, err := d.events(ctx, t.thread)
 	if err != nil {
 		return false, err
 	}
@@ -470,7 +481,7 @@ func (d *demo) ended(ctx context.Context, t *turn) (bool, error) {
 
 // read fills in what the log says of a turn.
 func read(events []core.Event, t *turn) {
-	t.Ends, t.Logged = 0, nil
+	t.Ends, t.Logged, t.Returned = 0, nil, nil
 	for _, e := range events {
 		if e.Turn != t.id {
 			continue
@@ -483,9 +494,15 @@ func read(events []core.Event, t *turn) {
 				t.Status, t.Error = end.Status, end.Error
 			}
 		case "tool_call":
+			// With the journal, a call has a second event once its result is stored.
+			var call struct{ ID, Status string }
+			_ = json.Unmarshal(e.Data, &call)
 			for _, act := range t.Acts {
 				if called(string(e.Data), act) && !slices.Contains(t.Logged, act) {
 					t.Logged = append(t.Logged, act)
+				}
+				if t.Journal && call.ID == act && call.Status == "completed" && !slices.Contains(t.Returned, act) {
+					t.Returned = append(t.Returned, act)
 				}
 			}
 		}
@@ -538,15 +555,17 @@ func (d *demo) end(ctx context.Context, stop func(), followed <-chan struct{}) e
 		return fmt.Errorf("reading the ledger: %w", err)
 	}
 	d.take(recs)
-	events, err := d.events(ctx)
-	if err != nil {
-		return fmt.Errorf("reading the thread's log: %w", err)
-	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	logs := map[core.ThreadID][]core.Event{}
 	o := outcome{Records: slices.Clone(d.recs), Sandboxes: left}
 	for _, t := range d.turns {
-		read(events, t)
+		if _, have := logs[t.thread]; !have {
+			if logs[t.thread], err = d.events(ctx, t.thread); err != nil {
+				return fmt.Errorf("reading the thread's log: %w", err)
+			}
+		}
+		read(logs[t.thread], t)
 		o.Turns = append(o.Turns, t.turnResult)
 	}
 
@@ -564,7 +583,7 @@ func (d *demo) end(ctx context.Context, stop func(), followed <-chan struct{}) e
 	}
 	wrong := problems(o)
 	if len(wrong) == 0 {
-		fmt.Fprintln(out, "\nThe job kept its promise: no action of it reached the ledger twice, every turn ended once, and no sandbox is left.")
+		fmt.Fprintln(out, "\nThe job kept its promise: no action of it reached the ledger twice, every turn ended once, every turn with the journal is done, and no sandbox is left.")
 		return nil
 	}
 	fmt.Fprintln(out, "\nTHE DEMO FAILED:")

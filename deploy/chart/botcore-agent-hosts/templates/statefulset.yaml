@@ -56,6 +56,9 @@ spec:
         {{- range $i, $agent := keys $v.awman.agents | sortAlpha }}
         {{ $ours }}/awman-agent-{{ $i }}: {{ get $v.awman.agents $agent | toJson }}
         {{- end }}
+        {{- range $i, $manifest := keys $v.awman.manifests | sortAlpha }}
+        {{ $ours }}/aw-manifest-{{ $i }}: {{ get $v.awman.manifests $manifest | toJson }}
+        {{- end }}
     spec:
       automountServiceAccountToken: false
       # Variables for the namespace's Services could be taken for awman's own.
@@ -174,6 +177,11 @@ spec:
               {{- if $v.awman.agents }}
               cp /etc/awman/agents/*.toml {{ $home }}/agents/
               {{- end }}
+              {{- if $v.awman.manifests }}
+              rm -rf {{ $state }}/home/.aw/manifests
+              mkdir -p {{ $state }}/home/.aw/manifests
+              cp /etc/awman/manifests/*.toml {{ $state }}/home/.aw/manifests/
+              {{- end }}
           resources:
             requests: {cpu: 10m, memory: 16Mi}
             limits: {memory: 64Mi}
@@ -191,11 +199,11 @@ spec:
           image: {{ $image }}
           imagePullPolicy: {{ $v.image.pullPolicy }}
           restartPolicy: Always
-          # When awman 0.15.3 is killed, it leaves files behind that say that process 1 is awman,
-          # or that it is just starting. In the new container it is process 1 itself, and would
-          # wait for itself for ever. Nothing of the old container is alive then, so they go. They
-          # are also what keeps two awmans from one directory, which is Kubernetes' task here:
-          # see "One pod for each volume" in README.md.
+          # When awman is killed, it leaves files behind that say that process 1 is awman, or that
+          # it is just starting. In the new container it is process 1 itself, takes itself for
+          # another awman and doesn't start: awman #210 (stale awman.pid blocks restart). Nothing of
+          # the old container is alive then, so they go. They are also what keeps two awmans from
+          # one directory, which is Kubernetes' task here: see "One pod for each volume" in README.md.
           command:
             - sh
             - -c
@@ -261,7 +269,7 @@ spec:
             timeoutSeconds: 15
             failureThreshold: 2
           resources:
-            {{- toYaml $v.runner.resources | nindent 12 }}
+            {{- include "agentHosts.runnerResources" . | nindent 12 }}
           securityContext:
             {{- include "agentHosts.restricted" . | nindent 12 }}
           terminationMessagePolicy: FallbackToLogsOnError
@@ -293,6 +301,11 @@ spec:
               - path: agents/{{ $agent }}.toml
                 fieldRef:
                   fieldPath: metadata.annotations['{{ $ours }}/awman-agent-{{ $i }}']
+              {{- end }}
+              {{- range $i, $manifest := keys $v.awman.manifests | sortAlpha }}
+              - path: manifests/{{ $manifest }}.toml
+                fieldRef:
+                  fieldPath: metadata.annotations['{{ $ours }}/aw-manifest-{{ $i }}']
               {{- end }}
         - name: runner-config
           downwardAPI:

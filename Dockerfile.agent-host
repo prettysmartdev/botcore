@@ -9,8 +9,12 @@
 # The awman in the image. This is the one place that names it: the Makefile reads the
 # version from these lines. The checksum is that of awman-linux-amd64 in the release's
 # SHA256SUMS. They change together.
-ARG AWMAN_VERSION=v0.15.3
-ARG AWMAN_SHA256=b02bf8dd44d32d9393a1b95aa9a9bcc56d58511ee011400ff870118b7ad48111
+#
+# v0.16.0 is awman's commit 2738c1ca, and the first release that the runner works with: it needs
+# awman's leases. `make verify-awman` checks the file against its attestation, which a release
+# does. `make agent-host-image AWMAN_BINARY=...` takes an awman that you have built instead.
+ARG AWMAN_VERSION=v0.16.0
+ARG AWMAN_SHA256=4230cd3c55a7b50fa64221501f1fb074ce4348158dfbef4086985c8b7299a72e
 
 # As in Dockerfile: the digest has a build of an old commit get the same Go again.
 FROM --platform=$BUILDPLATFORM golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS build
@@ -22,6 +26,13 @@ RUN go work init ./proto ./sdk ./awman && cd awman && go mod download
 COPY . .
 ARG VERSION COMMIT AWMAN_VERSION
 RUN make agent-host-binaries VERSION="$VERSION" COMMIT="$COMMIT" AWMAN_VERSION="$AWMAN_VERSION" OUT=/out
+
+# awman alone, so that AWMAN_BINARY of the Makefile can put another one in this place. BuildKit
+# refuses the download if it has another checksum.
+FROM scratch AS awman
+ARG AWMAN_VERSION AWMAN_SHA256
+ADD --checksum=sha256:$AWMAN_SHA256 \
+	https://github.com/prettysmartdev/awman/releases/download/$AWMAN_VERSION/awman-linux-amd64 /awman-linux-amd64
 
 # awman needs glibc 2.35 or newer, and this has 2.39.
 FROM --platform=linux/amd64 ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
@@ -35,16 +46,13 @@ RUN apt-get update \
 	&& groupadd --gid 1000 agenthost \
 	&& useradd --uid 1000 --gid 1000 --create-home --shell /usr/sbin/nologin agenthost \
 	&& find / -xdev -type f -perm /6000 -exec chmod a-s {} +
-ARG AWMAN_VERSION AWMAN_SHA256
-# BuildKit refuses the download if it has another checksum.
-ADD --checksum=sha256:$AWMAN_SHA256 --chmod=0755 \
-	https://github.com/prettysmartdev/awman/releases/download/$AWMAN_VERSION/awman-linux-amd64 /usr/local/bin/awman
+COPY --from=awman --chmod=0755 /awman-linux-amd64 /usr/local/bin/awman
 COPY --from=build /out/ /usr/local/bin/
 COPY LICENSE /usr/share/doc/botcore/
 USER 1000:1000
 WORKDIR /home/agenthost
 CMD ["botcore-awman", "help"]
-ARG VERSION COMMIT
+ARG VERSION COMMIT AWMAN_VERSION
 LABEL org.opencontainers.image.title="botcore-agent-host" \
 	org.opencontainers.image.description="Runs coding agents for botcore in awman's microVMs, on Kubernetes" \
 	org.opencontainers.image.source="https://github.com/prettysmartdev/botcore" \

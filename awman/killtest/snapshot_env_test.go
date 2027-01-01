@@ -19,6 +19,7 @@ import (
 	"github.com/prettysmartdev/botcore/awman/internal/daemon/daemontest"
 	rt "github.com/prettysmartdev/botcore/awman/internal/runner"
 	"github.com/prettysmartdev/botcore/awman/killtest/internal/clones"
+	"github.com/prettysmartdev/botcore/awman/killtest/internal/times"
 	"github.com/prettysmartdev/botcore/sdk/core"
 )
 
@@ -113,6 +114,7 @@ func (s *snaps) addHost() *host {
 	d, stop := daemontest.New(h.dir, func(err error) { s.t.Errorf("the stand-in: %v", err) }, func(d *daemontest.Daemon) {
 		h.d = d
 		d.SlowCancel(stopTakes)
+		d.ShortestLease(times.Rule.ShortestAwman)
 		if len(s.hosts) > 0 {
 			d.ShareSnapshots(s.hosts[0].d)
 		}

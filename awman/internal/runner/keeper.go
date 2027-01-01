@@ -126,14 +126,29 @@ func (k *keeper) save(until time.Time) (string, error) {
 	s := k.r.a.session
 	ctx, done := context.WithDeadline(k.r.a.turn, until)
 	defer done()
-	for {
+	for ended := 0; ; {
 		k.r.mu.Lock()
 		stored := k.id
 		k.r.mu.Unlock()
-		snap, err := s.rt.api.TakeSnapshot(ctx, s.id, daemon.TakeSnapshot{Epoch: s.epoch(), Stored: stored})
+		epoch := s.epoch()
+		snap, err := s.rt.api.TakeSnapshot(ctx, s.id, daemon.TakeSnapshot{Epoch: epoch, Stored: stored})
 		switch c := daemon.Code(err); {
 		case ctx.Err() != nil:
 			return "", errLate
+		case gone[c]:
+			// The turn's lease has ended, and awman has killed the command or is
+			// about to: awman was started again, or the runner stood still. The
+			// call is done and its files are there, so they are saved under a new
+			// lease. A runner that has lost the thread gets none.
+			s.disown(epoch, c)
+			err := s.claim(ctx)
+			if errors.Is(err, errTaken) || errors.Is(err, errUnowned) || errors.Is(err, errNoLeases) {
+				return "", errOver
+			}
+			// Otherwise awman may be away for a moment, and is asked again.
+			if ended++; err == nil && ended == 1 {
+				continue
+			}
 		case err == nil && snap.State == daemon.SnapshotFailed && !again[snap.FailureCode]:
 			k.r.log.Error("awman could not store a snapshot", "code", snap.FailureCode, "error", snap.FailureMessage)
 			return "", refusedSnapshot(snap.FailureCode)
@@ -226,6 +241,12 @@ func (k *keeper) await(e *kept) (string, error) {
 			return id, nil
 		case ctx.Err() != nil:
 			return "", errLate
+		case err == nil && snap.State == daemon.SnapshotFailed && gone[snap.FailureCode]:
+			// awman drops a snapshot that was pending when its lease ended.
+			if err := k.retake(e.until); err != nil {
+				return "", err
+			}
+			continue
 		case err == nil && snap.State == daemon.SnapshotFailed && !again[snap.FailureCode]:
 			r.log.Error("awman could not store a snapshot", "code", snap.FailureCode, "error", snap.FailureMessage)
 			return "", refusedSnapshot(snap.FailureCode)

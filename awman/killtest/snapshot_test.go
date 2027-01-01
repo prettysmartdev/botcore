@@ -257,8 +257,7 @@ func TestMoveWithSnapshot(t *testing.T) {
 		}},
 		{"awman restarted", "failed", func(s *snaps, h *host, one *turn) *turn {
 			tn := s.begin(one.thread, "two", "one")
-			h.d.Restart()
-			s.kill(sandbox, tn.prompt)
+			h.d.Restart() // it stops the sandbox
 			s.end(tn)
 			return tn
 		}},
@@ -287,7 +286,7 @@ func TestMoveWithSnapshot(t *testing.T) {
 					h.gone()
 				} else {
 					b, _ := s.ran(two)
-					if err := h.d.Client().CloseSession(s.ctx, b.session); err != nil {
+					if err := h.d.Client().CloseSession(s.ctx, b.session, daemon.NoLease); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -383,7 +382,7 @@ func TestSnapshotNotStored(t *testing.T) {
 		set  func(h *host)
 	}{
 		{"it fails", func(h *host) { h.d.FailSnapshots("push_failed") }},
-		{"it is stored too late", func(h *host) {
+		{"it would be stored too late", func(h *host) {
 			h.d.HoldSnapshots(true)
 			time.AfterFunc(snapshotWait*3/2, func() { h.d.HoldSnapshots(false) })
 		}},
@@ -420,7 +419,12 @@ func TestSnapshotNotStored(t *testing.T) {
 			}
 			h.d.FailSnapshots("")
 			if strings.Contains(tc.name, "late") {
-				s.until("the late snapshot", func() bool { return len(s.stored(one.thread)) == 2 })
+				// The turn gave its lease up, and awman drops what was pending then. It
+				// never turns up later, where no ref would name it.
+				time.Sleep(snapshotWait)
+				if l := h.d.Snapshots(repo, string(one.thread)); len(l) != 2 || l[1].State != daemon.SnapshotFailed {
+					t.Errorf("awman has the snapshots %+v, want the first turn's and one that failed", l)
+				}
 				s.wantRef(one.thread, id)
 			}
 			three := s.submit(one.thread, work("three", fails, "one", "two"))
@@ -508,7 +512,7 @@ func TestLateRequestOfOldOwner(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			const lease = 3 * time.Second
+			const lease = 4 * time.Second
 			s := newSnaps(t, lease)
 			h := s.addHost()
 			one, _ := s.failed(s.newThread(), "one")

@@ -3,7 +3,7 @@
 # of manifests/10-registry.yaml (NodePort 30500).
 set -eu
 cd "$(dirname "$0")/.."
-AWMAN_VERSION=${AWMAN_VERSION:-v0.15.3}
+AWMAN_VERSION=${AWMAN_VERSION:-v0.16.0}
 sum=$(curl -sfL "https://github.com/prettysmartdev/awman/releases/download/$AWMAN_VERSION/SHA256SUMS" |
   awk '$2 == "awman-linux-amd64" {print $1}')
 [ -n "$sum" ] || { echo "no published checksum for $AWMAN_VERSION" >&2; exit 1; }

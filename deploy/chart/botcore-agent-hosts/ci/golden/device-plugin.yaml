@@ -379,11 +379,11 @@ spec:
           image: "registry.example.com:5000/botcore-agent-host:1.2.3@sha256:1111111111111111111111111111111111111111111111111111111111111111"
           imagePullPolicy: IfNotPresent
           restartPolicy: Always
-          # When awman 0.15.3 is killed, it leaves files behind that say that process 1 is awman,
-          # or that it is just starting. In the new container it is process 1 itself, and would
-          # wait for itself for ever. Nothing of the old container is alive then, so they go. They
-          # are also what keeps two awmans from one directory, which is Kubernetes' task here:
-          # see "One pod for each volume" in README.md.
+          # When awman is killed, it leaves files behind that say that process 1 is awman, or that
+          # it is just starting. In the new container it is process 1 itself, takes itself for
+          # another awman and doesn't start: awman #210 (stale awman.pid blocks restart). Nothing of
+          # the old container is alive then, so they go. They are also what keeps two awmans from
+          # one directory, which is Kubernetes' task here: see "One pod for each volume" in README.md.
           command:
             - sh
             - -c
