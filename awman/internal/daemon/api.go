@@ -402,6 +402,10 @@ const (
 	EventConversation = "conversation"
 	// EventDone is the last one: the command's result is stored.
 	EventDone = "done"
+	// EventWaiting says that this stream does not follow the command yet: awman has
+	// nothing of it to listen to, and looks again only once a second. What the command
+	// does before that, the stream gets late. See Client.Events.
+	EventWaiting = "waiting"
 )
 
 // The kinds of activity.

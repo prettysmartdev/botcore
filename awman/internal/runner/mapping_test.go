@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/prettysmartdev/botcore/awman/internal/config"
 	"github.com/prettysmartdev/botcore/awman/internal/daemon"
@@ -300,6 +301,37 @@ func TestLateEvents(t *testing.T) {
 	f.wantTypes(turn, EventStart, EventThinking, EventToolCall, EventActivity, EventThinking, EventMessage, EventStop)
 	if got, want := f.text(turn), "thinking\ntool_use\ntool_result\nthinking\nend\n"; got != want {
 		t.Errorf("the text is %q, want %q", got, want)
+	}
+}
+
+// awman has something of a command to follow only a moment after it took the command
+// from its queue, and a stream that is opened before gets the events at the command's
+// end. The runner opens the stream again until awman follows the command, so the
+// agent's words come while it works, however long that moment is.
+func TestEventsComeWhileTheAgentWorks(t *testing.T) {
+	for _, slow := range []time.Duration{time.Millisecond, 30 * time.Millisecond, 300 * time.Millisecond} {
+		t.Run(slow.String(), func(t *testing.T) {
+			f := start(t, setup{})
+			f.d.SlowStart(slow)
+			release := make(chan struct{})
+			f.agent("one", func(ctx context.Context, run *daemontest.Run) error {
+				run.Output("working")
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				run.Message("end")
+				return nil
+			})
+			turn := f.Submit("one")
+			f.until("the agent's first words while it works", func() bool { return strings.Contains(f.text(turn), "working") })
+			close(release)
+			f.end(turn, runtimetest.Done)
+			if got, want := f.text(turn), "working\nend\n"; got != want {
+				t.Errorf("the text is %q, want %q", got, want)
+			}
+		})
 	}
 }
 

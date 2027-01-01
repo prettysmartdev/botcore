@@ -992,6 +992,7 @@ func (s *session) follow(ctx context.Context, id string, out chan<- daemon.Event
 		}
 		broke = true
 	}
+	opened := time.Now() // when awman had begun the command
 	for {
 		if broke {
 			// Either the daemon is away, or it came back. It can have ended the
@@ -1020,9 +1021,21 @@ func (s *session) follow(ctx context.Context, id string, out chan<- daemon.Event
 				continue
 			}
 		}
+		early := false
 		for ev, err := range s.rt.api.Events(ctx, id, cursor) {
 			if err != nil {
 				break
+			}
+			if ev.Kind == daemon.EventWaiting {
+				// awman has nothing of the command to listen to yet, and this stream
+				// would look again only in a second, after the first events. So the
+				// stream is opened again, until awman follows the command from its
+				// start. After streamEarly the runner takes what it gets.
+				if cursor == "" && time.Since(opened) < streamEarly {
+					early = true
+					break
+				}
+				continue
 			}
 			if ev.Attempt > 1 {
 				return errRerun
@@ -1040,6 +1053,12 @@ func (s *session) follow(ctx context.Context, id string, out chan<- daemon.Event
 		if ctx.Err() != nil {
 			return context.Cause(ctx)
 		}
+		if early {
+			if err := sleep(ctx, min(s.rt.o.Poll, streamRetry)); err != nil {
+				return err
+			}
+			continue
+		}
 		broke = true
 		if err := sleep(ctx, s.rt.o.Poll); err != nil {
 			return err
@@ -1047,14 +1066,31 @@ func (s *session) follow(ctx context.Context, id string, out chan<- daemon.Event
 	}
 }
 
+// The stream of a command has to be there before awman's first event of it: awman
+// passes on nothing that a stream has missed until its log has it, which is at the end
+// for an agent that says little. awman has that first event some 50 ms after it took
+// the command from its queue, and something to follow a few milliseconds after that
+// moment. So the runner looks often whether the command has left the queue (begun), and
+// then opens the stream again every streamRetry as long as awman says that it has
+// nothing to follow (follow). A fixed wait in place of that was too long on a quick
+// machine: the events of whole turns came only at their end.
+const (
+	// streamRetry is the pause before the stream is opened again.
+	streamRetry = 5 * time.Millisecond
+	// streamEarly is for how long after the command's start the runner opens the
+	// stream again. Later it takes a stream that waits, and its events late.
+	streamEarly = 2 * time.Second
+	// queuePoll is how often the runner asks whether a command has left the queue.
+	queuePoll = 20 * time.Millisecond
+)
+
 // begun waits until awman has started a command, so that its events come as they
 // happen. A stream that is opened while the command is in awman's queue looks only once
-// a second whether it has started, and misses the first events then. After that awman
-// passes nothing on until its log has what was missed, which is at the end for an agent
-// that says little. The events only come late if begun gets this wrong. Its error is
-// awman's or the end of ctx, or errRerun.
+// a second whether it has started, and misses the first events then. The events only
+// come late if this and follow get it wrong. Its error is awman's or the end of ctx, or
+// errRerun.
 func (s *session) begun(ctx context.Context, id string) error {
-	for since := time.Now(); ; {
+	for {
 		c, err := s.rt.api.Command(ctx, id)
 		if err != nil {
 			return err
@@ -1063,15 +1099,9 @@ func (s *session) begun(ctx context.Context, id string) error {
 			return errRerun
 		}
 		if c.Status != daemon.Queued {
-			// awman opens the stream's source a few milliseconds after it says that the
-			// command runs, and has its first event a tenth of a second later.
-			return sleep(ctx, min(s.rt.o.Poll, 40*time.Millisecond))
+			return nil
 		}
-		wait := 20 * time.Millisecond
-		if time.Since(since) > 5*time.Second { // another command has the place
-			wait = 100 * time.Millisecond
-		}
-		if err := sleep(ctx, min(s.rt.o.Poll, wait)); err != nil {
+		if err := sleep(ctx, min(s.rt.o.Poll, queuePoll)); err != nil {
 			return err
 		}
 	}

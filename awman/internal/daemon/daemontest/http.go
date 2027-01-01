@@ -625,7 +625,7 @@ func (d *Daemon) stream(life int, w http.ResponseWriter, r *http.Request) {
 	defer quiet.Stop()
 
 	next := 0
-	resumed, waited := after != "", false
+	resumed, waited, late := after != "", false, false
 	for {
 		// Nothing is sent with the lock held, because the reader may be slow.
 		var out bytes.Buffer
@@ -649,13 +649,18 @@ func (d *Daemon) stream(life int, w http.ResponseWriter, r *http.Request) {
 			// Whoever comes back after the last event gets it again.
 			next = len(c.events) - 1
 		}
-		if c.status == daemon.Queued && !waited {
+		unbegun := c.status == daemon.Queued
+		if d.slowStart > 0 && !ended {
+			unbegun = unbegun || time.Since(c.begun) < d.slowStart
+			late = late || unbegun
+		}
+		if unbegun && !waited {
 			waited = true
 			writeEvent(&out, "", event{kind: "status_message", at: now(), data: map[string]any{
 				"phase": "queue", "message": "Waiting for a worker to claim this command...",
 			}}, 0)
 		}
-		for ; next < len(c.events) && (ended || !d.lateEvents); next++ {
+		for ; next < len(c.events) && (ended || !d.lateEvents && !late); next++ {
 			e := c.events[next]
 			writeEvent(&out, fmt.Sprintf("%d:%d", e.attempt, next), e, next)
 		}

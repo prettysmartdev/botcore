@@ -82,6 +82,7 @@ type Daemon struct {
 	refuseResume  string
 	profileSticks bool
 	lateEvents    bool
+	slowStart     time.Duration
 	failPush      *Failure
 	skipPush      bool
 	beforePush    func(command string)
@@ -154,6 +155,7 @@ type command struct {
 	status          string
 	attempt, starts int
 	queued, started string
+	begun           time.Time // when it left the queue
 	finished        string
 	cancelled       string // when Cancel was asked for
 	over            string // the code of the lease's end that ends the command, or empty
@@ -318,6 +320,16 @@ func (d *Daemon) RefuseResume(code string) {
 // written to its log. If the daemon dies before that, they are lost.
 func (d *Daemon) LateEvents(on bool) {
 	d.set(func() { d.lateEvents = on })
+}
+
+// SlowStart is for how long after a command has left the queue there is nothing of it
+// to follow yet. awman needs a few milliseconds for that. A stream that is opened in
+// that time, or while the command is queued, is told that it waits, and gets the
+// command's events only when it has ended, as LateEvents has it for all: awman looks
+// for such a stream only once a second, and what it missed by then holds the rest up.
+// With 0, which is the default, every stream gets the events as they happen.
+func (d *Daemon) SlowStart(wait time.Duration) {
+	d.set(func() { d.slowStart = wait })
 }
 
 // FailPush makes every push fail in this way, or succeed again with nil.

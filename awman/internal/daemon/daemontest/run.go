@@ -194,7 +194,7 @@ func (d *Daemon) startNext() bool {
 		if c.status != daemon.Queued || busy[c.session] || c.session.setup != daemon.SetupReady || c.session.occupied() {
 			continue
 		}
-		c.status, c.started = daemon.Running, now()
+		c.status, c.started, c.begun = daemon.Running, now(), time.Now()
 		c.run, c.events, c.read = nil, nil, 0
 		if c.attempt > 1 {
 			c.log("status_message", map[string]any{"phase": "info", "message": "re-queued after restart"})
