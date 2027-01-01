@@ -10,11 +10,11 @@
 # version from these lines. The checksum is that of awman-linux-amd64 in the release's
 # SHA256SUMS. They change together.
 #
-# awman v0.16.0 isn't released, so there is no checksum, and what stands here is none: the build
-# fails, and so does all else that reads this line. `make agent-host-image AWMAN_BINARY=...` takes
-# an awman that you have built.
+# v0.16.0 is awman's commit 2738c1ca, and the first release that the runner works with: it needs
+# awman's leases. `make verify-awman` checks the file against its attestation, which a release
+# does. `make agent-host-image AWMAN_BINARY=...` takes an awman that you have built instead.
 ARG AWMAN_VERSION=v0.16.0
-ARG AWMAN_SHA256=unknown-until-awman-v0.16.0-is-released
+ARG AWMAN_SHA256=4230cd3c55a7b50fa64221501f1fb074ce4348158dfbef4086985c8b7299a72e
 
 # As in Dockerfile: the digest has a build of an old commit get the same Go again.
 FROM --platform=$BUILDPLATFORM golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS build

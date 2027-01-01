@@ -6,7 +6,7 @@ You need none of this if your nodes have no KVM. A runner dials out to botcore, 
 
 **This is experimental**, for as long as awman gives its microVM runtime that label.
 
-**The chart isn't released yet.** Its image has awman 0.16, and the runner works with no older one. The chart is released once awman v0.16.0 is. Until then it is for trying, from a checkout of this repository, with [an awman that you build](#before-awman-v0160). What isn't there yet is in [What is left](#what-is-left).
+**The chart isn't released yet.** Its image has awman 0.16.0, and the runner works with no older one. The chart is released with botcore's first release. Until then it is for trying, from a checkout of this repository. What isn't there yet is in [What is left](#what-is-left).
 
 These pages have the steps for one kind of cluster each:
 
@@ -44,9 +44,9 @@ make agent-host-image AGENT_HOST_IMAGE_TAG=registry.example.com/botcore-agent-ho
 docker push registry.example.com/botcore-agent-host:dev
 ```
 
-### Before awman v0.16.0
+### With an awman that you build
 
-The build above takes awman from its release, and fails as long as there is none. For trying, it also takes an awman that you have built from awman's `main`:
+The build above takes awman v0.16.0 from its release, and checks its checksum. For trying, it also takes an awman that you have built, for example from awman's `main`:
 
 ```sh
 make agent-host-image AWMAN_BINARY=/path/to/awman AGENT_HOST_IMAGE_TAG=registry.example.com/botcore-agent-host:dev

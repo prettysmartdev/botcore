@@ -7,7 +7,7 @@ installation step by step, with the nodes, the images of the agents, upgrades an
 when something is wrong.
 
 **Experimental, and not released yet.** awman's microVMs are experimental. The image has awman
-0.16, and the runner works with no older one. The chart is released once awman v0.16.0 is.
+0.16.0, and the runner works with no older one. The chart is released with botcore's first release.
 
 It needs Kubernetes 1.33 or newer, Helm 3 or 4, and nodes with linux/amd64. It works without the
 chart [`botcore`](../botcore/README.md), wherever botcore runs, and brings nothing that the

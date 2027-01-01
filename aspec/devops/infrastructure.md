@@ -40,7 +40,7 @@ Automation: the user's own
 - It works without the operator, and makes no resource of the operator's.
 - It needs Kubernetes 1.33 or newer, because native sidecar containers are stable from there on.
 
-**It isn't released until the awman in it has awman PR #208 (restart recovery and leases).** `Dockerfile.agent-host` names v0.16.0, which isn't released yet. The release workflow sees to it: it pushes the image and the chart of the agent hosts only if the awman that `Dockerfile.agent-host` names is v0.16.0 or newer, and leaves them out of the release otherwise. It always builds and tries both, and checks awman's checksum and attestation. See [Continuous Integration](cicd.md).
+**It is released only with an awman that has awman PR #208 (restart recovery and leases).** `Dockerfile.agent-host` names v0.16.0, the first release with it. The release workflow sees to it: it pushes the image and the chart of the agent hosts only if the awman that `Dockerfile.agent-host` names is v0.16.0 or newer, and leaves them out of the release otherwise. It always builds and tries both, and checks awman's checksum and attestation. See [Continuous Integration](cicd.md).
 
 **The pod:**
 - One pod is one agent host: `awman` as a native sidecar, and `runner`. So awman starts first and stops last, and a runner that stops still has awman to cancel its commands with.
