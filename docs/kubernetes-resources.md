@@ -51,7 +51,7 @@ Short name: `bc`.
 | `image` | text, required |  | Image of botcore, with a tag or a digest. A new one is an upgrade. |
 | `imagePullPolicy` | `Always`, `IfNotPresent`, `Never` | `IfNotPresent` | ImagePullPolicy of the instances and of the operator's Jobs. |
 | `imagePullSecrets` | list of objects |  | ImagePullSecrets for the image. |
-| `imagePullSecrets[].name` | text |  | Name of the referent. This field is effectively required, but due to backwards compatibility is allowed to be empty. Instances of this type with an empty value here are almost certainly wrong. More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names |
+| `imagePullSecrets[].name` | text |  | name of the referent. This field is effectively required, but due to backwards compatibility is allowed to be empty. Instances of this type with an empty value here are almost certainly wrong. More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names |
 | `migration` | object |  | Migration bounds the Job that changes the tables. |
 | `migration.activeDeadlineSeconds` | integer | `1800` | ActiveDeadlineSeconds is how long the Job may take before it is stopped and tried again. No instance runs meanwhile. The versions of the tables that it has finished stay, and of the one that it was at, only the transaction that was going on is undone. So one transaction alone must take less. |
 | `networkPolicy` | object |  | NetworkPolicy limits who may connect to the instances. |
@@ -155,7 +155,7 @@ Short name: `bct`.
 | `installation.image` | text, required |  | Image of botcore. |
 | `installation.imagePullPolicy` | text |  | ImagePullPolicy of the image. |
 | `installation.imagePullSecrets` | list of objects |  | ImagePullSecrets for the image. |
-| `installation.imagePullSecrets[].name` | text |  | Name of the referent. This field is effectively required, but due to backwards compatibility is allowed to be empty. Instances of this type with an empty value here are almost certainly wrong. More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names |
+| `installation.imagePullSecrets[].name` | text |  | name of the referent. This field is effectively required, but due to backwards compatibility is allowed to be empty. Instances of this type with an empty value here are almost certainly wrong. More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names |
 | `installation.schema` | text |  | Schema of Postgres. |
 | `installation.serviceAccountName` | text |  | ServiceAccountName that the Job runs as. |
 | `installation.urlSecret` | object, required |  | URLSecret is where the database URL is. |
@@ -201,7 +201,7 @@ Short name: `rp`.
 | `image` | text, required |  | Image of the runner. It gets BOTCORE_URL, BOTCORE_TOKEN, BOTCORE_RUNNER_SLOTS and BOTCORE_RUNNER_GRACE_SECONDS in its environment, and has to use them. |
 | `imagePullPolicy` | `Always`, `IfNotPresent`, `Never` | `IfNotPresent` | ImagePullPolicy of the image. |
 | `imagePullSecrets` | list of objects |  | ImagePullSecrets for the image. |
-| `imagePullSecrets[].name` | text |  | Name of the referent. This field is effectively required, but due to backwards compatibility is allowed to be empty. Instances of this type with an empty value here are almost certainly wrong. More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names |
+| `imagePullSecrets[].name` | text |  | name of the referent. This field is effectively required, but due to backwards compatibility is allowed to be empty. Instances of this type with an empty value here are almost certainly wrong. More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names |
 | `livenessProbe` | Probe |  | LivenessProbe says when a pod has to be started again. It shouldn't go by whether the runner reaches botcore: a restart doesn't bring that back, and breaks its turns off. |
 | `minReadySeconds` | integer | `10` | MinReadySeconds is how long a new pod has to be ready before an old one is stopped, so that an image that ends right after its start doesn't replace one that works. |
 | `networkPolicy` | object |  | NetworkPolicy limits what the pods may connect to. Nobody may connect to them. |
