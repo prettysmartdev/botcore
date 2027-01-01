@@ -41,6 +41,25 @@ type tenure struct {
 	renewing context.Context
 	quit     context.CancelFunc
 	done     chan struct{}
+
+	// until is how long the lease lasts at least, as far as the runner knows.
+	mu    sync.Mutex
+	until time.Time
+}
+
+// lasts notes that the lease lasts until at least then.
+func (t *tenure) lasts(then time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if then.After(t.until) {
+		t.until = then
+	}
+}
+
+func (t *tenure) lastsUntil() time.Time {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.until
 }
 
 // errGivenUp is why a lease ended that the runner gave up itself.
@@ -213,7 +232,7 @@ func (s *session) lost() error {
 func (s *session) claim(ctx context.Context) error {
 	s.tmu.Lock()
 	defer s.tmu.Unlock()
-	if s.holds(s.id) {
+	if s.holds(s.id) && s.fresh(ctx) {
 		return nil
 	}
 	seen, err := s.lastEpoch(ctx, s.id)
@@ -228,10 +247,34 @@ func (s *session) claim(ctx context.Context) error {
 func (s *session) claimFrom(ctx context.Context, seen uint64) error {
 	s.tmu.Lock()
 	defer s.tmu.Unlock()
-	if s.holds(s.id) {
+	if s.holds(s.id) && s.fresh(ctx) {
 		return nil
 	}
 	return s.claimAfter(ctx, seen)
+}
+
+// fresh sees to it that a lease that the runner holds has time left for what is about
+// to start under it. After awman was away, most of it can be over, and the next renewal
+// may come too late. It is false if awman has ended the lease, and tmu is held.
+func (s *session) fresh(ctx context.Context) bool {
+	t := s.ten
+	left := time.Until(t.lastsUntil().Round(0))
+	if left > s.times.Awman-s.times.Renew*3/2 || !s.relied() {
+		return true
+	}
+	ctx, done := context.WithTimeout(ctx, s.times.Answer)
+	defer done()
+	l := daemon.Lease{Owner: s.rt.owner, Epoch: t.epoch, TTL: s.times.Awman}
+	at := time.Now()
+	_, err := s.rt.api.Claim(ctx, t.session, l)
+	switch c := daemon.Code(err); {
+	case err == nil:
+		t.lasts(at.Add(l.TTL))
+	case gone[c]:
+		t.lose(&leaseEnded{c})
+		return false
+	}
+	return true // the goroutine that renews it deals with any other error
 }
 
 func (s *session) claimAfter(ctx context.Context, seen uint64) error {
@@ -300,6 +343,8 @@ func (s *session) obtain(ctx context.Context, id string, seen uint64, create fun
 	t := &tenure{session: id, epoch: epoch, done: make(chan struct{})}
 	t.held, t.lose = context.WithCancelCause(context.Background())
 	t.renewing, t.quit = context.WithCancel(context.Background())
+	// Noted here too, for a claim that comes before the goroutine below has run.
+	t.lasts(sent.Add(l.TTL))
 	s.ten = t
 	go t.keep(s.rt.api, l, s.times, sent, s.owned, s.log)
 	return id, nil
@@ -384,7 +429,7 @@ func (t *tenure) keep(api daemon.API, l daemon.Lease, times lease.Times, sent ti
 	}
 	// until is how long the lease lasts at least. awman counts from when it
 	// reads a request, which is later than when it was sent.
-	until := sent.Add(l.TTL)
+	t.lasts(sent.Add(l.TTL))
 	slack := min(time.Second, times.Renew/2)
 	tick := time.NewTicker(times.Renew)
 	defer tick.Stop()
@@ -405,6 +450,7 @@ func (t *tenure) keep(api daemon.API, l daemon.Lease, times lease.Times, sent ti
 		// is suspended.
 		late := max(now.Sub(last), now.Round(0).Sub(last.Round(0))) - times.Renew
 		last = now
+		until := t.lastsUntil()
 		if now.Round(0).Sub(until.Round(0)) > 0 || now.After(until) {
 			log.Error("the lease on the thread's awman session ran out before the runner renewed it", "session", t.session)
 			t.lose(&leaseEnded{daemon.LeaseExpired})
@@ -434,7 +480,7 @@ func (t *tenure) keep(api daemon.API, l daemon.Lease, times lease.Times, sent ti
 		}
 		switch c := daemon.Code(err); {
 		case err == nil:
-			until = at.Add(l.TTL)
+			t.lasts(at.Add(l.TTL))
 		case withoutLeases(err):
 			log.Error("another awman answers now, and it has no leases", "session", t.session, "error", err)
 			t.lose(errNoLeases)
