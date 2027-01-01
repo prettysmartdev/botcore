@@ -65,6 +65,11 @@ func TestCheck(t *testing.T) {
 		{"tui not command", "server/internal/tui", "server/internal/command", false, false},
 		{"cli not tui", "server/internal/cli", "server/internal/tui", false, false},
 		{"cli not client", "server/internal/cli", "sdk/client", false, false},
+		{"send uses the client", "server/internal/send", "sdk/client", true, true},
+		{"send not command", "server/internal/send", "server/internal/command", false, false},
+		{"send not acp", "server/internal/send", "sdk/acp", false, false},
+		{"cli not send", "server/internal/cli", "server/internal/send", false, false},
+		{"main uses send", "server/cmd/botcore", "server/internal/send", true, true},
 		{"main uses tui", "server/cmd/botcore", "server/internal/tui", true, true},
 
 		{"submit uses command", "server/submit", "server/internal/command", true, true},

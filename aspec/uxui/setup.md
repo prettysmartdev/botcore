@@ -47,9 +47,11 @@ In a container:
 On a developer's machine:
 - Run `botcore dev` in the project. It needs no configuration. In a terminal it shows the threads, the runners and the log.
 - `botcore tui` shows the same for a botcore that runs elsewhere, such as one in a container or on a server: set `BOTCORE_URL` and `BOTCORE_TOKEN`.
-- Run `botcore new` for a runner and a client to start with, and start them as it says.
+- Run `botcore new` for a runner and a client to start with, and go on as it says.
+- `botcore dev --run .` starts botcore and the project's runner together, and stops both. It runs `make botcore/run`, so it needs `make`, on Linux or macOS. Otherwise, start the runner in a terminal of its own.
+- `botcore dev send "Hello"` sends a message to an agent and prints the reply.
 - If something doesn't work, run `botcore doctor`.
-- [`cli.md`](cli.md) has the details of all three.
+- [`cli.md`](cli.md) has the details of all of them.
 
 Initial configuration of a server:
 - Point `BOTCORE_DATABASE_URL` at a Postgres database or a SQLite file.

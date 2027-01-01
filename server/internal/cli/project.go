@@ -56,6 +56,10 @@ func newProject(e Env, args []string) int {
 	for _, n := range s.Next {
 		fmt.Fprintf(e.Stdout, "  %s\n", n)
 	}
+	fmt.Fprint(e.Stdout, "\nThe one with --run starts botcore and the runner. To start each in a terminal of its own instead:\n")
+	for _, n := range s.Apart {
+		fmt.Fprintf(e.Stdout, "  %s\n", n)
+	}
 	return 0
 }
 

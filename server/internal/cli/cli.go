@@ -26,12 +26,17 @@ type Env struct {
 	// Environ is the whole environment, in the form of os.Environ. A name that
 	// is spelt wrong is only found there.
 	Environ []string
-	// Stdin is only read by "botcore dev --stop-with-stdin". InputTerminal says that
-	// it is a terminal.
+	// Stdin is only read by "botcore dev --stop-with-stdin", and by the commands that ask
+	// something in a terminal. InputTerminal says that it is a terminal.
 	Stdin         io.Reader
 	InputTerminal bool
 	Stdout        io.Writer
 	Stderr        io.Writer
+	// Self is the path of this binary, which "botcore dev --run" starts once more for
+	// each runner, as its guard. Without it the runners have none.
+	Self string
+	// LogTerminal says that Stderr is a terminal, which can show colours.
+	LogTerminal bool
 	// Terminal says that a person sits at Stdout and at the input.
 	Terminal bool
 	// Kubectl is the kubectl that "botcore init" calls. Empty means the one on the
@@ -47,6 +52,11 @@ type Env struct {
 	// View shows a botcore in the terminal until ctx ends or the user closes it. That
 	// stops botcore too if it is "botcore dev". Nil if there is no such view.
 	View func(ctx context.Context, v View) error
+	// Send sends a message to a thread and follows the reply, for "botcore dev send". It
+	// is there for the same reason as View: it is a client. ErrorTerminal says that a
+	// person sees Stderr, where it asks.
+	Send          func(ctx context.Context, s Send) error
+	ErrorTerminal bool
 }
 
 // Instance is a botcore that has its port. Run has to be called, and works until
@@ -64,6 +74,9 @@ func Run(ctx context.Context, e Env) int {
 	if len(e.Args) == 0 {
 		usage(e.Stderr)
 		return 2
+	}
+	if e.Args[0] == guardCommand && len(e.Args) == 3 {
+		return guarding(e.Stdin, e.Args[1:])
 	}
 	if e.Args[0] == "help" {
 		if len(e.Args) == 1 {
@@ -119,6 +132,8 @@ func Run(ctx context.Context, e Env) int {
 	switch c.Name {
 	case "dev":
 		return dev(ctx, e, args)
+	case "dev send":
+		return devSend(ctx, e, args)
 	case "doctor":
 		return doctor(ctx, e, args)
 	case "tui":
@@ -235,12 +250,18 @@ func find(args []string) (found command.CLICommand, rest []string, ok bool) {
 	return found, rest, ok
 }
 
+// inGroup says that the command is one of a group, which lists it.
+func inGroup(c command.CLICommand) bool {
+	first, _, more := strings.Cut(c.Name, " ")
+	return more && slices.ContainsFunc(command.Catalogue(), func(g command.CLICommand) bool { return g.Group && g.Name == first })
+}
+
 // usage lists the commands, without those inside a group.
 func usage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: botcore <command>")
 	fmt.Fprintln(w, "\nCommands:")
 	for _, c := range command.Catalogue() {
-		if !strings.Contains(c.Name, " ") {
+		if !inGroup(c) {
 			fmt.Fprintf(w, "  %-12s %s\n", c.Name, c.Help)
 		}
 	}
@@ -295,6 +316,16 @@ func commandUsage(w io.Writer, c command.CLICommand) {
 // in values to its options by their names, and refuses a flag without a value, as
 // that of a variable which isn't set.
 func parse(c string, args []string, values map[string]any) error {
+	pos, err := parseArgs(c, args, values)
+	if err == nil && len(pos) > 0 {
+		err = fmt.Errorf("unexpected argument %q", pos[0])
+	}
+	return err
+}
+
+// parseArgs is parse for a command that takes other arguments too, between the flags
+// or after "--". It returns them.
+func parseArgs(c string, args []string, values map[string]any) ([]string, error) {
 	fs := flag.NewFlagSet(c, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	for name, v := range values {
@@ -307,21 +338,26 @@ func parse(c string, args []string, values map[string]any) error {
 			fs.BoolVar(v, name, false, "")
 		case *time.Duration:
 			fs.DurationVar(v, name, 0, "")
+		case *[]string: // a flag that can be there more than once
+			fs.Func(name, "", func(s string) error {
+				if s == "" {
+					return errors.New("it is empty")
+				}
+				*v = append(*v, s)
+				return nil
+			})
 		}
 	}
-	if err := fs.Parse(args); err != nil {
-		return config.FlagError(err)
+	pos, err := parseMixed(fs, args)
+	if err != nil {
+		return nil, err
 	}
-	if fs.NArg() > 0 {
-		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
-	}
-	var err error
 	fs.Visit(func(f *flag.Flag) {
-		if f.Value.String() == "" {
+		if _, many := values[f.Name].(*[]string); !many && f.Value.String() == "" {
 			err = fmt.Errorf("--%s is empty", f.Name)
 		}
 	})
-	return err
+	return pos, err
 }
 
 // sentence is a line of help on its own.

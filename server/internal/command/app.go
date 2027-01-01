@@ -385,8 +385,15 @@ func Catalogue() []CLICommand {
 			{"json", "", "print where botcore serves as one line of JSON, and log in JSON"},
 			{"stop-with-stdin", "", "stop when the standard input closes; for a program that starts botcore dev and may end without stopping it"},
 			{"no-tui", "", "print the log also in a terminal, instead of a view of the threads"},
+			{"run", "DIR", "also start the runner of the project in DIR, and stop it with botcore: it runs \"make botcore/run\" there, with BOTCORE_URL and BOTCORE_TOKEN set; more than once for several runners"},
 			{"listen", "HOST", "the address to listen on, without a port; by default 127.0.0.1"},
 			{"unsafe-listen", "", "allow an address that other machines can reach, although everybody knows the token; for a container"},
+		}},
+		{Name: "dev send", Takes: "[MESSAGE] [flags]", NoDatabase: true, Help: "send a message to an agent of a running botcore dev and print its reply; without a MESSAGE, follow the turn that runs in the thread, and answer its questions", Options: []CLIOption{
+			{"thread", "ID", "go on with this thread; by default a new one is started"},
+			{"runtime", "NAME", "the runtime of a new thread; by default the one that the connected runners offer, if it is only one"},
+			{"dir", "DIR", "the directory of botcore dev; by default " + config.DevDir + " in this directory"},
+			{"url", "URL", "the botcore to send to, with the token in BOTCORE_TOKEN; by default BOTCORE_URL, or else the botcore dev of the directory"},
 		}},
 		{Name: "tui", NoDatabase: true, Help: "show the threads and the runners of a running botcore in the terminal", Options: []CLIOption{
 			{"url", "URL", "the botcore to show; by default BOTCORE_URL"},

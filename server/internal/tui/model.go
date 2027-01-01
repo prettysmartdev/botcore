@@ -45,6 +45,8 @@ type Settings struct {
 	// Log is that of a botcore in this process, which ends with the view. Nil for
 	// one elsewhere.
 	Log *Log
+	// Components are the names that lines of the log begin with: see Options.
+	Components []string
 	// Plain is for a terminal without colours.
 	Plain bool
 	// Now is the clock. Nil means time.Now.
@@ -74,6 +76,7 @@ type Model struct {
 
 	prompt  *prompt
 	confirm *confirm
+	pick    *pick
 	unsure  []unsure
 	help    bool
 	said    string // what came of an action
@@ -119,7 +122,7 @@ func New(ctx context.Context, c Client, s Settings) *Model {
 	if s.Now == nil {
 		s.Now = time.Now
 	}
-	return &Model{ctx: ctx, client: c, url: s.URL, now: s.Now, theme: newTheme(s.Plain), log: s.Log,
+	return &Model{ctx: ctx, client: c, url: s.URL, now: s.Now, theme: newTheme(s.Plain).with(s.Components), log: s.Log,
 		threads: threads{pages: []place{{}}}, unserved: map[core.ThreadID]time.Time{}}
 }
 
@@ -165,10 +168,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, m.update(msg)
 }
 
+// asks reports whether the view waits for the user to answer something.
+func (m *Model) asks() bool { return m.prompt != nil || m.confirm != nil || m.pick != nil }
+
 func (m *Model) update(msg tea.Msg) tea.Cmd {
 	cmd := m.take(msg)
 	// What the user was at comes first.
-	if len(m.unsure) > 0 && m.prompt == nil && m.confirm == nil {
+	if len(m.unsure) > 0 && !m.asks() {
 		in := m.unsure[0]
 		m.unsure = m.unsure[1:]
 		m.askInputAgain(in.to, in.text, in.key)
@@ -183,7 +189,7 @@ func (m *Model) take(msg tea.Msg) tea.Cmd {
 	case tickMsg:
 		return tea.Batch(m.due(), again())
 	case logMsg:
-		m.logLines = m.log.snapshot()
+		m.logLines = m.theme.components(m.log.snapshot())
 		return m.awaitLog()
 	case threadsMsg:
 		m.gotThreads(msg)
@@ -276,6 +282,8 @@ func (m *Model) key(msg tea.KeyPressMsg) tea.Cmd {
 			return c.yes()
 		}
 		return nil
+	case m.pick != nil:
+		return m.keyInPick(name)
 	case m.help:
 		m.help = false
 		return nil
@@ -376,6 +384,8 @@ func (m *Model) keyInThreads(name string) tea.Cmd {
 		if t, ok := l.chosen(); ok {
 			return m.openThread(t)
 		}
+	case "N":
+		return m.beginThread()
 	case "n", "right":
 		return m.turnPage(1)
 	case "p", "left":
@@ -488,6 +498,9 @@ func (m *Model) act(said string, f func(context.Context) error) tea.Cmd {
 // askInput asks for input and submits it.
 func (m *Model) askInput(th core.ThreadID) tea.Cmd { return m.askInputAgain(th, "", "") }
 
+// newKey is the key of an input that was never sent.
+func newKey() string { return "tui/" + rand.Text() }
+
 // askInputAgain is askInput with the text of a submit that may have got through.
 // The same text goes out with the same key, so it is never there twice.
 func (m *Model) askInputAgain(th core.ThreadID, sent, key string) tea.Cmd {
@@ -501,21 +514,27 @@ func (m *Model) askInputAgain(th core.ThreadID, sent, key string) tea.Cmd {
 		}
 		key := key
 		if key == "" || text != sent {
-			key = "tui/" + rand.Text()
+			key = newKey()
 		}
-		return m.call(func(ctx context.Context) tea.Msg {
-			_, err := m.client.Submit(ctx, th, client.Input{Text: text, Key: key})
-			switch {
-			case err == nil:
-				return doneMsg{said: "submitted to " + short(string(th))}
-			case client.IsRetryable(err) || errors.Is(err, context.DeadlineExceeded):
-				return doneMsg{err: err, then: func() tea.Cmd {
-					m.unsure = append(m.unsure, unsure{th, text, key})
-					return nil
-				}}
-			}
-			return doneMsg{err: err}
-		}), true
+		return m.submit(th, text, key), true
+	})
+}
+
+// submit sends input. If it isn't known whether that got through, the user is asked
+// whether to send it again.
+func (m *Model) submit(th core.ThreadID, text, key string) tea.Cmd {
+	return m.call(func(ctx context.Context) tea.Msg {
+		_, err := m.client.Submit(ctx, th, client.Input{Text: text, Key: key})
+		switch {
+		case err == nil:
+			return doneMsg{said: "submitted to " + short(string(th))}
+		case client.IsRetryable(err) || errors.Is(err, context.DeadlineExceeded):
+			return doneMsg{err: err, then: func() tea.Cmd {
+				m.unsure = append(m.unsure, unsure{th, text, key})
+				return nil
+			}}
+		}
+		return doneMsg{err: err}
 	})
 }
 
@@ -556,7 +575,7 @@ func (m *Model) delete(th core.ThreadID, tree bool) tea.Cmd {
 		switch {
 		case errors.Is(err, core.ErrHasChildren) && !tree:
 			return doneMsg{then: func() tea.Cmd {
-				if m.prompt == nil && m.confirm == nil {
+				if !m.asks() {
 					m.confirm = &confirm{short(string(th)) + " has children. Delete it with all threads below it? y/n", func() tea.Cmd { return m.delete(th, true) }}
 				}
 				return nil
@@ -690,6 +709,8 @@ func (m *Model) keys() string {
 		quit = "q stop botcore"
 	}
 	switch {
+	case m.pick != nil:
+		return "up down choose  enter goes on  esc back"
 	case m.help:
 		return "any key goes back"
 	case m.open != nil:
@@ -703,13 +724,15 @@ func (m *Model) keys() string {
 		}
 		return out
 	case m.tab == tabThreads:
-		return "enter open  i input  d delete  / id  s scope  r runtime  t status  x clear  n p page  ? help  " + quit
+		return "enter open  N new  i input  d delete  / id  s scope  r runtime  t status  x clear  n p page  ? help  " + quit
 	}
 	return "up down scroll  tab next  ? help  " + quit
 }
 
 func (m *Model) body(w, h int) []string {
 	switch {
+	case m.pick != nil:
+		return m.viewPick(w, h)
 	case m.help:
 		return m.helpLines(w)
 	case m.open != nil:
@@ -753,6 +776,7 @@ func (m *Model) helpLines(w int) []string {
 		"",
 		"In the list of threads:",
 		"  enter  show the thread live",
+		"  N  begin a thread with a runtime of the connected runners",
 		"  /  find a thread by the start of its id",
 		"  s  only a scope   r  only a runtime   t  the next status   x  all",
 		"  n p  the next and the previous page",

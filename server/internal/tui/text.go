@@ -22,11 +22,46 @@ func (s style) Render(text string) string {
 }
 
 // theme is how things look. What a colour says, the text says too.
-type theme struct{ bold, dim, chosen, good, busy, warn, bad style }
+type theme struct {
+	bold, dim, chosen, good, busy, warn, bad style
+	// parts has the colour of each component that writes the log. It is empty
+	// without colours: the names are in the lines anyway.
+	parts map[string]style
+	plain bool
+}
+
+// with gives each component of the log a colour, in the order that "botcore dev"
+// has for them in a terminal without the view.
+func (t theme) with(components []string) theme {
+	if t.plain {
+		return t
+	}
+	colours := []ansi.BasicColor{ansi.Cyan, ansi.Green, ansi.Yellow, ansi.Magenta, ansi.Blue, ansi.Red}
+	t.parts = map[string]style{}
+	for i, name := range components {
+		t.parts[name] = style(ansi.NewStyle().ForegroundColor(colours[i%len(colours)]))
+	}
+	return t
+}
+
+// components colours the name that a line of the log begins with, up to the bar
+// behind it.
+func (t theme) components(lines []string) []string {
+	if len(t.parts) == 0 {
+		return lines
+	}
+	for i, line := range lines {
+		name, _, ok := strings.Cut(line, " | ")
+		if s, known := t.parts[strings.TrimRight(name, " ")]; ok && known {
+			lines[i] = s.Render(line[:len(name)+3]) + line[len(name)+3:]
+		}
+	}
+	return lines
+}
 
 func newTheme(plain bool) theme {
 	s := ansi.NewStyle
-	t := theme{bold: style(s().Bold()), dim: style(s().Faint()), chosen: style(s().Reverse(true)), warn: style(s().Bold()), bad: style(s().Bold())}
+	t := theme{plain: plain, bold: style(s().Bold()), dim: style(s().Faint()), chosen: style(s().Reverse(true)), warn: style(s().Bold()), bad: style(s().Bold())}
 	if !plain {
 		// The colours of the terminal's own palette, so they fit its background.
 		t.good, t.busy = style(s().ForegroundColor(ansi.Green)), style(s().ForegroundColor(ansi.Cyan))

@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -16,6 +17,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/command"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/instance"
+	"github.com/prettysmartdev/botcore/server/internal/send"
 	"github.com/prettysmartdev/botcore/server/internal/tui"
 )
 
@@ -25,6 +27,7 @@ var version, commit string
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	var b binary
+	self, _ := os.Executable() // without it, the runners of "botcore dev --run" have no guard
 	code := cli.Run(ctx, cli.Env{
 		Args:          os.Args[1:],
 		Getenv:        os.Getenv,
@@ -34,10 +37,14 @@ func main() {
 		Stderr:        os.Stderr,
 		InputTerminal: isatty.IsTerminal(os.Stdin.Fd()) || isatty.IsCygwinTerminal(os.Stdin.Fd()),
 		Terminal:      isatty.IsTerminal(os.Stdout.Fd()) && isatty.IsTerminal(os.Stdin.Fd()),
+		Self:          self,
+		LogTerminal:   isatty.IsTerminal(os.Stderr.Fd()),
 		Build:         build(),
 		Open:          b.open,
 		Probe:         instance.Probe,
 		View:          view,
+		Send:          sendTo,
+		ErrorTerminal: isatty.IsTerminal(os.Stderr.Fd()) || isatty.IsCygwinTerminal(os.Stderr.Fd()),
 	})
 	stop()
 	b.finish()
@@ -77,5 +84,23 @@ func (b *binary) finish() {
 }
 
 func view(ctx context.Context, v cli.View) error {
-	return tui.Run(ctx, tui.Options{URL: v.URL, Token: v.Token, Logs: v.Logs, Input: os.Stdin, Output: os.Stdout, Environ: os.Environ()})
+	return tui.Run(ctx, tui.Options{URL: v.URL, Token: v.Token, Logs: v.Logs, Components: v.Components, Input: os.Stdin, Output: os.Stdout, Environ: os.Environ()})
+}
+
+// sendTo gives the errors of the client the form that the CLI knows.
+func sendTo(ctx context.Context, s cli.Send) error {
+	err := send.Run(ctx, send.Options{URL: s.URL, Token: s.Token, Thread: s.Thread, Runtime: s.Runtime, Message: s.Message, Again: s.Again,
+		Input: s.Input, Forget: forgetTyped, Plain: s.Plain, Stdout: s.Stdout, Stderr: s.Stderr})
+	var known *send.Error
+	switch {
+	case errors.Is(err, send.ErrQuestionOpen):
+		return cli.ErrQuestionOpen
+	case !errors.As(err, &known):
+		return err
+	}
+	err = &command.Error{Code: command.CodeUnavailable, Message: known.Message, Fix: known.Fix}
+	if known.Misused {
+		err = command.Invalid(err)
+	}
+	return err
 }
