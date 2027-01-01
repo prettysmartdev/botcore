@@ -22,6 +22,25 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.validate_ci
     uses: ./.github/workflows/ci.yml
 
+  committed-branch:
+    name: Committed modules (branch validation)
+    if: github.event_name == 'workflow_dispatch' && inputs.validate_ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify source
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git show -s --format='source=%H tree=%T' HEAD
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: "**/go.sum"
+      - run: make committed
+
   # Not on pull requests: a new report about a dependency would fail them all.
   vuln:
     runs-on: ubuntu-latest
