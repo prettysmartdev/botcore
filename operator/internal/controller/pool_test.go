@@ -62,7 +62,6 @@ func (w *world) poolRuns(name string) func() bool {
 func TestPool(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	w.names["support"] = "r_1"
 	w.botcore("b", nil)
 	w.pool("p", nil)
 	w.run(false, w.poolRuns("p"))
@@ -128,7 +127,6 @@ func TestPool(t *testing.T) {
 func TestPoolIsScaled(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	w.names["support"] = "r_1"
 	w.botcore("b", nil)
 	w.pool("p", func(p *v1alpha1.RunnerPool) { p.Spec.Scaling = v1alpha1.PoolScaling{Min: ptr.To[int32](0), Max: 4} })
 	w.run(false, w.poolRuns("p"))
@@ -137,7 +135,7 @@ func TestPoolIsScaled(t *testing.T) {
 
 	// Up at once: one look is enough.
 	o := w.operator()
-	w.runtimes = map[string]scaling.Load{"r_1": {Ready: 25, Oldest: time.Second}, "r_2": {Ready: 1000}}
+	w.runtimes = map[string]scaling.Load{w.id("support"): {Ready: 25, Oldest: time.Second}, w.id("other"): {Ready: 1000}}
 	o.round()
 	if n := w.replicas("p-runner"); n != 3 {
 		t.Errorf("%d pods for 25 turns", n)
@@ -148,7 +146,7 @@ func TestPoolIsScaled(t *testing.T) {
 	w.play()
 
 	// The turns run now, and less and less of them. The pods go only after the window.
-	w.runtimes = map[string]scaling.Load{"r_1": {Running: 2}}
+	w.runtimes = map[string]scaling.Load{w.id("support"): {Running: 2}}
 	began := w.clock.Now()
 	w.run(true, size(1))
 	if took := w.clock.Now().Sub(began); took < 290*time.Second || took > 330*time.Second {
@@ -168,7 +166,7 @@ func TestPoolIsScaled(t *testing.T) {
 	w.loadErr = nil
 
 	// A runtime that has nothing to do.
-	w.runtimes = map[string]scaling.Load{"r_2": {Ready: 5}}
+	w.runtimes = map[string]scaling.Load{w.id("other"): {Ready: 5}}
 	w.run(false, size(0))
 }
 
@@ -311,7 +309,6 @@ func TestPoolLearnsItsRuntimes(t *testing.T) {
 func TestTokenOfPodsThatStay(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	w.names["support"] = "r_1"
 	w.botcore("b", nil)
 	w.pool("p", nil)
 	w.run(false, w.poolRuns("p"))
@@ -346,7 +343,6 @@ func TestTokenOfPodsThatStay(t *testing.T) {
 func TestTokenOfPodsThatStartLate(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	w.names["support"] = "r_1"
 	w.botcore("b", nil)
 	w.pool("p", nil)
 	w.run(false, w.poolRuns("p"))
@@ -365,7 +361,7 @@ func TestTokenOfPodsThatStartLate(t *testing.T) {
 		ids = append(ids, w.theToken("p-runner").Status.Active.ID)
 	}
 	rotate("x")
-	w.runtimes = map[string]scaling.Load{"r_1": {Ready: 25}}
+	w.runtimes = map[string]scaling.Load{w.id("support"): {Ready: 25}}
 	w.run(false, func() bool { return len(w.pods(render.PoolSelector("p"))) == 3 })
 	rotate("y")
 	o := w.operator()
@@ -393,7 +389,6 @@ func TestTokenOfPodsThatStartLate(t *testing.T) {
 func TestPoolIsDeleted(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	w.names["support"] = "r_1"
 	w.botcore("b", nil)
 	w.pool("p", nil)
 	w.run(false, w.poolRuns("p"))
@@ -434,7 +429,6 @@ func TestPoolIsDeleted(t *testing.T) {
 func TestPoolThatIsRefused(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	w.names["support"] = "r_1"
 	w.botcore("b", nil)
 	w.pool("p", nil)
 	w.run(false, w.poolRuns("p"))
@@ -450,7 +444,7 @@ func TestPoolThatIsRefused(t *testing.T) {
 	}
 	w.run(false, refused)
 	// The runners that are there are still scaled.
-	w.runtimes = map[string]scaling.Load{"r_1": {Ready: 25, Oldest: time.Second}}
+	w.runtimes = map[string]scaling.Load{w.id("support"): {Ready: 25, Oldest: time.Second}}
 	w.run(false, func() bool { return w.replicas("p-runner") == 3 })
 	o := w.operator()
 	for range 5 {
@@ -485,7 +479,6 @@ func TestPoolWhoseBotcoreIsMissing(t *testing.T) {
 	w := newWorld(t)
 	w.pool("p", nil)
 	w.run(false, func() bool { return reason(w.thePool("p").Status.Conditions, v1alpha1.Degraded) == "BotcoreMissing" })
-	w.names["support"] = "r_1"
 	w.botcore("b", nil)
 	w.run(false, w.poolRuns("p"))
 }
@@ -493,7 +486,6 @@ func TestPoolWhoseBotcoreIsMissing(t *testing.T) {
 func TestPoolOfAnotherAutoscaler(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	w.names["support"] = "r_1"
 	w.botcore("b", nil)
 	w.pool("p", func(p *v1alpha1.RunnerPool) { p.Spec.Scaling = v1alpha1.PoolScaling{Mode: v1alpha1.ScaleByHPA, Max: 7} })
 	delegated := func() bool {
@@ -502,10 +494,10 @@ func TestPoolOfAnotherAutoscaler(t *testing.T) {
 	w.run(false, delegated)
 	hpa := &autoscalingv2.HorizontalPodAutoscaler{}
 	w.get("p-runner", hpa)
-	if m := hpa.Spec.Metrics[0].External; hpa.Spec.MaxReplicas != 7 || !slices.Equal(m.Metric.Selector.MatchExpressions[0].Values, []string{"r_1"}) {
+	if m := hpa.Spec.Metrics[0].External; hpa.Spec.MaxReplicas != 7 || !slices.Equal(m.Metric.Selector.MatchExpressions[0].Values, []string{w.id("support")}) {
 		t.Errorf("the autoscaler is %+v", hpa.Spec)
 	}
-	w.runtimes = map[string]scaling.Load{"r_1": {Ready: 1000}}
+	w.runtimes = map[string]scaling.Load{w.id("support"): {Ready: 1000}}
 	d := &appsv1.Deployment{}
 	w.get("p-runner", d)
 	d.Spec.Replicas = ptr.To[int32](5)
@@ -535,7 +527,7 @@ func TestPoolOfAnotherAutoscaler(t *testing.T) {
 	so.SetKind("ScaledObject")
 	w.get("p-runner", so)
 	query, _, _ := unstructured.NestedSlice(so.Object, "spec", "triggers")
-	if q := query[0].(map[string]any)["metadata"].(map[string]any)["query"].(string); !strings.Contains(q, `runtime_id=~"r_1"`) {
+	if q := query[0].(map[string]any)["metadata"].(map[string]any)["query"].(string); !strings.Contains(q, `runtime_id=~"`+w.id("support")+`"`) {
 		t.Errorf("the query is %q", q)
 	}
 	if w.has("p-runner", hpa) {
@@ -546,4 +538,63 @@ func TestPoolOfAnotherAutoscaler(t *testing.T) {
 		p.Spec.Scaling = v1alpha1.PoolScaling{Mode: v1alpha1.ScaleByNobody, Min: ptr.To[int32](2), Max: 7}
 	})
 	w.run(false, func() bool { return w.replicas("p-runner") == 2 && !w.has("p-runner", so) })
+}
+
+// What stops pods from getting ready is in the status at once, and not only once Kubernetes
+// has given the Deployment up. What a container wrote is there only for botcore's own.
+func TestPodsThatDontGetOn(t *testing.T) {
+	t.Parallel()
+	pull := &corev1.ContainerStatus{State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff", Message: `Back-off pulling image "typo"`}}}
+	crash := &corev1.ContainerStatus{State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff", Message: "back-off 10s"}},
+		LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 7, Message: "a line before\nthe reason is here\n"}}}
+	for _, c := range []struct {
+		name       string
+		trouble    *corev1.ContainerStatus
+		pool, both string // what the status of the pool and that of the installation have to say
+	}{
+		{"image", pull, `ImagePullBackOff Back-off pulling image "typo"`, `ImagePullBackOff Back-off pulling image "typo"`},
+		{"crash", crash, "exit code 7", "the reason is here"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			w.botcore("b", nil)
+			w.pool("p", nil)
+			w.run(false, w.poolRuns("p"))
+			w.unready, w.trouble = true, c.trouble
+			w.changePool("p", func(p *v1alpha1.RunnerPool) { p.Spec.Image = "runner:typo" })
+			w.change("b", func(b *v1alpha1.Botcore) {
+				b.Spec.Resources = &corev1.ResourceRequirements{Requests: corev1.ResourceList{"cpu": resource.MustParse("2")}}
+			})
+			degraded := func(all []metav1.Condition) string {
+				if c := meta.FindStatusCondition(all, v1alpha1.Degraded); c != nil && c.Status == metav1.ConditionTrue {
+					return c.Message
+				}
+				return ""
+			}
+			var pool, both string
+			w.run(false, func() bool {
+				p, b := &v1alpha1.RunnerPool{}, &v1alpha1.Botcore{}
+				w.get("p", p)
+				w.get("b", b)
+				pool, both = degraded(p.Status.Conditions), degraded(b.Status.Conditions)
+				return pool != "" && both != ""
+			})
+			if !strings.Contains(pool, c.pool) || strings.Contains(pool, "the reason is here") {
+				t.Errorf("the pool says %q", pool)
+			}
+			if !strings.Contains(both, c.both) || strings.Contains(both, "a line before") {
+				t.Errorf("the installation says %q", both)
+			}
+			w.unready = false
+			w.changePool("p", func(p *v1alpha1.RunnerPool) { p.Spec.Image = "runner:2" })
+			w.change("b", func(b *v1alpha1.Botcore) { b.Spec.Resources = nil })
+			w.run(false, func() bool {
+				p, b := &v1alpha1.RunnerPool{}, &v1alpha1.Botcore{}
+				w.get("p", p)
+				w.get("b", b)
+				return degraded(p.Status.Conditions) == "" && degraded(b.Status.Conditions) == "" && w.poolRuns("p")()
+			})
+		})
+	}
 }

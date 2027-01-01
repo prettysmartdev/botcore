@@ -23,7 +23,7 @@ spec:
   renewBefore: {{ .Values.certificate.renewBefore }}
   usages: [server auth]
   privateKey:
-    algorithm: ECDSA
-    size: 256
+    algorithm: {{ .Values.certificate.privateKey.algorithm }}
+    size: {{ .Values.certificate.privateKey.size }}
     rotationPolicy: Always
 {{- end }}

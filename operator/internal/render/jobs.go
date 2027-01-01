@@ -129,7 +129,7 @@ func job(m metav1.ObjectMeta, botcore string, in v1alpha1.Installation, c Comman
 	var mounts []corev1.VolumeMount
 	var volumes []corev1.Volume
 	if in.CASecret != nil {
-		volumes = append(volumes, file("database-ca", *in.CASecret, "ca.crt", false))
+		volumes = append(volumes, file("database-ca", *in.CASecret, "ca.crt", "ca.crt", false))
 		mounts = append(mounts, corev1.VolumeMount{Name: "database-ca", MountPath: databaseCADir, ReadOnly: true})
 	}
 	return &batchv1.Job{TypeMeta: metav1.TypeMeta{APIVersion: "batch/v1", Kind: "Job"}, ObjectMeta: m,

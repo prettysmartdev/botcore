@@ -495,6 +495,7 @@ func TestOpsListenFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.InstallationKey = dbtest.Key
 	if _, err := Open(t.Context(), cfg, Options{App: command.AppOptions{Logger: r.out.log()}, Listen: true}); err == nil || !strings.Contains(err.Error(), "BOTCORE_OPS_LISTEN") {
 		t.Errorf("Open: %v; want an error that names the setting", err)
 	}
@@ -696,6 +697,7 @@ func TestNotReadyWithoutPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.InstallationKey = dbtest.Key
 	out := &output{}
 	in, err := Open(t.Context(), cfg, Options{App: command.AppOptions{Logger: out.log()}, Listen: true})
 	if err != nil {

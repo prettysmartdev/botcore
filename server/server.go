@@ -1,7 +1,9 @@
 // Package server is botcore as a library, for a program that embeds it. With
 // SQLite that makes one binary with nothing to run beside it:
 //
-//	opts := server.Options{DatabaseURL: "sqlite:app.db"}
+//	key, err := installation.ParseKey(os.Getenv("APP_BOTCORE_KEY")) // made once, with "botcore key create"
+//	if err != nil { ... }
+//	opts := server.Options{DatabaseURL: "sqlite:app.db", InstallationKey: key}
 //	if err := server.Migrate(ctx, opts); err != nil { ... }
 //	bc, err := server.New(ctx, opts)
 //	if err != nil { ... }
@@ -24,8 +26,10 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/installation"
 	"github.com/prettysmartdev/botcore/server/internal/command"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
+	"github.com/prettysmartdev/botcore/server/internal/data/instkey"
 	"github.com/prettysmartdev/botcore/server/internal/instance"
 )
 
@@ -34,6 +38,12 @@ type Options struct {
 	// DatabaseURL is a Postgres URL, or a SQLite file such as
 	// "sqlite:botcore.db". It wins over BOTCORE_DATABASE_URL in Getenv.
 	DatabaseURL string
+	// InstallationKey is the key of the installation: make one with "botcore key
+	// create" or installation.NewKey, keep it outside the database, and pass the same
+	// one at every start and to every instance on the database. It wins over
+	// BOTCORE_INSTALLATION_KEY and BOTCORE_INSTALLATION_KEY_FILE in Getenv. New
+	// needs one, from here or from there. Migrate doesn't.
+	InstallationKey installation.Key
 	// Getenv gives the settings of "botcore serve" by the names of their
 	// environment variables, such as BOTCORE_LEASE_TTL. Pass os.Getenv, or a
 	// function over values of your own. Without it, or where it returns "",
@@ -107,8 +117,13 @@ var (
 	// meanwhile, or is a standby now. The same call may work later.
 	ErrUnreachable = command.ErrUnreachable
 	// ErrConfig: an option or a setting is wrong, or the database knows no such
-	// user, password or database name. Trying again doesn't help.
+	// user, password or database name. Trying again doesn't help. A missing
+	// installation key is one of these.
 	ErrConfig = command.ErrConfig
+	// ErrWrongKey: the installation key is not the one that the database was set up
+	// with. Every instance on a database needs the same key. Trying again doesn't
+	// help.
+	ErrWrongKey = command.ErrWrongKey
 )
 
 // SchemaError is behind ErrNotMigrated, ErrSchemaTooNew and ErrOldLayout, for
@@ -120,9 +135,22 @@ func (o Options) config() (config.Config, error) {
 	if getenv == nil {
 		getenv = func(string) string { return "" }
 	}
+	if !o.InstallationKey.IsZero() {
+		// The option wins, so the variables are not even read.
+		given := getenv
+		getenv = func(name string) string {
+			if name == instkey.Env || name == instkey.EnvFile {
+				return ""
+			}
+			return given(name)
+		}
+	}
 	cfg, _, err := config.Resolve(nil, getenv)
 	if o.DatabaseURL != "" {
 		cfg.DatabaseURL = o.DatabaseURL
+	}
+	if err == nil && !o.InstallationKey.IsZero() {
+		cfg.InstallationKey, err = instkey.Parse(o.InstallationKey.Reveal())
 	}
 	return cfg, err
 }

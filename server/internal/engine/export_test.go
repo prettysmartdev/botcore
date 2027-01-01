@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
+	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
 
@@ -20,6 +21,9 @@ func Filled(o Options) Options {
 	o.PollInterval, o.NoRunnerAfter = cmp.Or(o.PollInterval, time.Second), cmp.Or(o.NoRunnerAfter, 10*time.Second)
 	o.Tuning = cmp.Or(o.Tuning, config.Tuned())
 	o.Logger = cmp.Or(o.Logger, slog.New(slog.DiscardHandler))
+	if o.Key.IsZero() {
+		o.Key = dbtest.Key
+	}
 	return o
 }
 

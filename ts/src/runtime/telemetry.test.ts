@@ -58,7 +58,7 @@ const th = threadId(1);
 const tn = turnId(1);
 
 // The identifiers of the names that the turns' thread has.
-const ids = { tenantId: "t_lmqmuyzth33n", runtimeId: "r_txkeqhiinajd" };
+const ids = { tenantId: "t_90210012142c0334", runtimeId: "r_7ed847a4b7b754c2" };
 const ofNames = { "botcore.tenant.id": ids.tenantId, "botcore.runtime.id": ids.runtimeId };
 
 function traced(attempt: number, thread = th, turn = tn): Assignment {

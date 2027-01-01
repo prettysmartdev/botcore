@@ -15,6 +15,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/internal/command"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
+	"github.com/prettysmartdev/botcore/server/internal/data/instkey"
 	"github.com/prettysmartdev/botcore/server/internal/telemetry"
 )
 
@@ -33,6 +34,9 @@ type Env struct {
 	Stderr        io.Writer
 	// Terminal says that a person sits at Stdout and at the input.
 	Terminal bool
+	// Kubectl is the kubectl that "botcore init" calls. Empty means the one on the
+	// PATH.
+	Kubectl string
 	// Build is what the binary is.
 	Build command.Build
 	// Open opens an instance that listens. The entry point passes it in, because an
@@ -102,8 +106,12 @@ func Run(ctx context.Context, e Env) int {
 	switch c.Name {
 	case "version": // it works whatever the environment is
 		return version(e, args)
+	case "new":
+		return newProject(e, args)
 	case "init":
-		return initialize(e, args)
+		return initialize(ctx, e, args)
+	case "key create":
+		return keyCreate(e, args)
 	}
 	if err := config.CheckEnviron(e.Environ); err != nil {
 		return misused(e, c.Name, err)
@@ -117,10 +125,10 @@ func Run(ctx context.Context, e Env) int {
 		return tui(ctx, e, args)
 	}
 	if getenv := e.Getenv; c.Name != "serve" {
-		// These commands take no calls. Somebody who has the variables of dev.env in
-		// the shell can use them.
+		// These commands take no calls. Somebody who has the variables of a runner or of
+		// dev.env in the shell can use them.
 		e.Getenv = func(name string) string {
-			if v := getenv(name); name != "BOTCORE_TOKEN" || v != config.DevToken {
+			if v := getenv(name); name != "BOTCORE_TOKEN" || !config.ForClients(v) {
 				return v
 			}
 			return ""
@@ -128,6 +136,9 @@ func Run(ctx context.Context, e Env) int {
 	}
 	if strings.HasPrefix(c.Name, "token ") {
 		return token(ctx, e, c.Name, args)
+	}
+	if c.Name == "key replace" {
+		return keyReplace(ctx, e, args)
 	}
 	if c.Name == "migrate" {
 		return migrate(ctx, e, args)
@@ -144,6 +155,9 @@ func Run(ctx context.Context, e Env) int {
 	cfg, rest, err := config.Resolve(settings, e.Getenv)
 	if err == nil && len(rest) > 0 {
 		err = fmt.Errorf("unexpected argument %q", rest[0])
+	}
+	if err == nil && c.Name == "serve" {
+		err = cfg.NeedKey("botcore serve") // before it waits for the database
 	}
 	if err != nil {
 		return misused(e, c.Name, err)
@@ -177,7 +191,8 @@ func isHelp(arg string) bool { return arg == "-h" || arg == "-help" || arg == "-
 
 // misused reports a command line or a setting that is wrong.
 func misused(e Env, name string, err error) int {
-	fmt.Fprintf(e.Stderr, "botcore %s: %v\nSee \"botcore %s --help\".\n", name, err, name)
+	// Somebody can type the key where it doesn't belong.
+	fmt.Fprintf(e.Stderr, "botcore %s: %s\nSee \"botcore %s --help\".\n", name, instkey.Hide(err.Error()), name)
 	return 2
 }
 
@@ -187,6 +202,12 @@ func failed(e Env, name string, err error) int {
 	var ce *command.Error
 	if errors.As(err, &ce) && ce.Fix != "" {
 		fmt.Fprintf(e.Stderr, "Fix: %s\n", ce.Fix)
+	}
+	if errors.Is(err, command.ErrWrongKey) {
+		return ExitWrongKey
+	}
+	if errors.Is(err, command.ErrConfig) && !errors.Is(err, command.ErrRefused) {
+		return 2 // as in misused: the URL of the database is only looked at when it is opened
 	}
 	return 1
 }
@@ -253,13 +274,13 @@ func commandUsage(w io.Writer, c command.CLICommand) {
 		fmt.Fprintln(w, "\nEnvironment:")
 	}
 	for _, s := range command.Settings() {
-		if !c.Flags && !s.Database {
+		if !c.Flags && !s.Database && !(c.Key && s.Key) {
 			continue
 		}
 		flag := ""
 		if s.Secret {
 			flag = "(secret)"
-		} else {
+		} else if c.Flags {
 			flag = "--" + s.Flag
 		}
 		def := ""
@@ -289,8 +310,7 @@ func parse(c string, args []string, values map[string]any) error {
 		}
 	}
 	if err := fs.Parse(args); err != nil {
-		// The package writes a flag with one dash, and botcore with two.
-		return errors.New(strings.Replace(err.Error(), "defined: -", "defined: --", 1))
+		return config.FlagError(err)
 	}
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))

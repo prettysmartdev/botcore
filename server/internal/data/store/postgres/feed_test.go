@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
@@ -296,6 +298,58 @@ func TestOneOfManyRaisesTheGeneration(t *testing.T) {
 		}
 		if times != 1 {
 			t.Errorf("%d instances raised the generation; want 1", times)
+		}
+	}
+}
+
+// Postgres compiles a query that it expects to be expensive (jit_above_cost), and that
+// takes some hundred milliseconds. So a page of the feed must look as cheap as it is, also
+// while Postgres knows nothing about the events yet, as after a restore.
+func TestFeedPagesLookCheap(t *testing.T) {
+	const threads, events = 300, 100
+	ctx := t.Context()
+	db := dbtest.Postgres(t)
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	db.Exec(t, `ALTER TABLE events SET (autovacuum_enabled = false)`)
+	db.Exec(t, `INSERT INTO threads (id, root_id, tenant, scope, runtime, log_pos)
+		SELECT id, id, 't', 't/u/', 'r', 1 FROM (SELECT gen_random_uuid() AS id FROM generate_series(1, $1::int)) s`, threads)
+	if err := pgx.BeginFunc(ctx, db.Pool(), func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, postgres.LockAppend); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO events (thread_id, seq, tenant, type, pos)
+			SELECT id, n, 't', 'x', 1 FROM threads, generate_series(1, $1::int) n`, events)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var limit float64
+	db.Row(t, []any{&limit}, `SELECT setting::float FROM pg_settings WHERE name = 'jit_above_cost'`)
+	var few []string
+	db.Row(t, []any{&few}, `SELECT array_agg(id::text) FROM (SELECT id FROM threads LIMIT 20) t`)
+	start := []any{0, "00000000-0000-0000-0000-000000000000", 0, 1 << 40}
+	for _, tc := range []struct {
+		what, query string
+		args        []any
+	}{
+		{"the horizon", postgres.HorizonQuery, nil},
+		{"a page for all readers", postgres.TailPage, start},
+		{"a page of a tenant", postgres.ScopePage, append(start[:4:4], "t", "t/", "t0")},
+		{"a page of some threads", postgres.ThreadsPage, append(start[:4:4], few, []string{})},
+	} {
+		var plan []struct {
+			Plan struct {
+				Cost float64 `json:"Total Cost"`
+			}
+		}
+		if err := db.Pool().QueryRow(ctx, `EXPLAIN (FORMAT JSON) `+strings.ReplaceAll(tc.query, ":limit", "500"), tc.args...).Scan(&plan); err != nil {
+			t.Fatal(tc.what, err)
+		}
+		t.Logf("%s: %.0f", tc.what, plan[0].Plan.Cost)
+		if cost := plan[0].Plan.Cost; cost >= limit {
+			t.Errorf("Postgres expects %s to cost %.0f, and would compile it from %.0f on", tc.what, cost, limit)
 		}
 	}
 }

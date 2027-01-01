@@ -78,24 +78,26 @@ func (s *Store) page(ctx context.Context, query string, after model.Position, li
 	var scope string
 	var created int64
 	var covered bool
-	read := 0
-	err := s.reader().Each(ctx, []any{&p.Generation, &p.Deletes, &p.End.N, &e.At.N, &e.ThreadID, &e.Seq, &e.TurnID, &e.StepKey, &e.Type, &e.ID,
-		ops.JSON{To: &e.Data}, &created, &scope, &e.Root, &covered}, func() {
+	read, size := 0, 0
+	err := s.reader().some(ctx, []any{&p.Generation, &p.Deletes, &p.End.N, &e.At.N, &e.ThreadID, &e.Seq, &e.TurnID, &e.StepKey, &e.Type, &e.ID,
+		ops.JSON{To: &e.Data}, &created, &scope, &e.Root, &covered}, func() bool {
 		if e.Seq == 0 {
-			return // the page is empty
+			return true // the page is empty
 		}
 		read++
 		p.To = e.At
 		if covered {
 			e.Time, e.Scope = time.UnixMicro(created), model.ParseScope(scope)
 			p.Events = append(p.Events, e)
+			size += len(e.Data)
 		}
+		return size < store.PageBytes
 	}, query, append([]any{after.N, max(limit, 0)}, args...)...)
 	if err != nil {
 		return store.Page{}, dbErr(ctx, err)
 	}
 	p.Stored = p.End
-	p.More = limit > 0 && read >= limit
+	p.More = size >= store.PageBytes || limit > 0 && read >= limit
 	if !p.More {
 		p.To = p.End
 	}

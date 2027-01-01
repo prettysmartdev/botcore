@@ -30,8 +30,8 @@ const (
 	// StateAnnotation is on the Deployment of a Botcore. See the state machine in
 	// internal/controller/botcore.go.
 	StateAnnotation = "botcore.prettysmart.dev/state"
-	// DatabaseAnnotation is on the instances. It says by keyed checksums which database and
-	// which certificate they were started for. See internal/controller/identity.go.
+	// DatabaseAnnotation is on the instances. It says by keyed checksums which database,
+	// which certificate and which installation key they were started for. See internal/controller/identity.go.
 	DatabaseAnnotation = "botcore.prettysmart.dev/database"
 	// AddressAnnotation is on the Deployment of a Botcore. It says how the instances are
 	// reached. See Served.
@@ -151,12 +151,12 @@ func fromSecret(name string, ref v1alpha1.KeyRef, key string) corev1.EnvVar {
 		LocalObjectReference: corev1.LocalObjectReference{Name: ref.Name}, Key: key}}}
 }
 
-// file mounts one key of a Secret as a file.
-func file(name string, ref v1alpha1.KeyRef, key string, optional bool) corev1.Volume {
+// file has one key of a Secret as a file with the name path.
+func file(name string, ref v1alpha1.KeyRef, key, path string, optional bool) corev1.Volume {
 	if ref.Key != "" {
 		key = ref.Key
 	}
-	src := &corev1.SecretVolumeSource{SecretName: ref.Name, Items: []corev1.KeyToPath{{Key: key, Path: "ca.crt"}}}
+	src := &corev1.SecretVolumeSource{SecretName: ref.Name, Items: []corev1.KeyToPath{{Key: key, Path: path}}}
 	if optional {
 		src.Optional = ptr.To(true)
 	}

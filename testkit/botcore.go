@@ -53,7 +53,8 @@ type Botcore struct {
 }
 
 // Serve starts a botcore and waits until it serves. cmd makes the command that has
-// it listen at an address. It returns an error if botcore doesn't get the address.
+// it listen at an address. If that names a database and no installation key, Serve gives
+// it the Key of the database. It returns an error if botcore doesn't get the address.
 func Serve(t testing.TB, addr *Addr, log string, cmd func(listen string) *exec.Cmd) (*Botcore, error) {
 	b := &Botcore{t: t, addr: addr, cmd: cmd, log: log}
 	t.Cleanup(func() {
@@ -65,7 +66,11 @@ func Serve(t testing.TB, addr *Addr, log string, cmd func(listen string) *exec.C
 }
 
 func (b *Botcore) try() error {
-	p, err := Start(b.cmd(b.addr.String()), b.log)
+	cmd := b.cmd(b.addr.String())
+	if err := withKey(cmd); err != nil {
+		return err
+	}
+	p, err := Start(cmd, b.log)
 	if err != nil {
 		return err
 	}

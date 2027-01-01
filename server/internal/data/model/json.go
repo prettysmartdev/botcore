@@ -18,6 +18,10 @@ const (
 	// and after the decimal point of a number in JSON.
 	maxWhole    = 131072
 	maxFraction = 16383
+	// growth is how many bytes the numbers of a value may take for each byte of it,
+	// next to the room for one number of maxWhole digits. Postgres stores a number
+	// with all its digits, so that "1e1000" takes a thousand bytes when it is read.
+	growth = 4
 )
 
 // CheckText refuses, with ErrInvalid, bytes that are not text or that have a
@@ -31,7 +35,8 @@ func CheckText(s string) error {
 
 // CheckJSON refuses, with ErrInvalid, what is not JSON, strings in it that are
 // not text (with a zero byte or half a surrogate pair), and numbers that are
-// too large or too precise to store.
+// too large or too precise to store, or take too much room together once their
+// exponents are written out.
 func CheckJSON(b []byte) error {
 	if !json.Valid(b) {
 		return fmt.Errorf("%w: a value is not valid JSON", ErrInvalid)
@@ -39,6 +44,7 @@ func CheckJSON(b []byte) error {
 	if err := CheckText(string(b)); err != nil {
 		return err
 	}
+	room := growth*len(b) + maxWhole
 	for i := 0; i < len(b); {
 		switch c := b[i]; {
 		case c == '"':
@@ -52,8 +58,12 @@ func CheckJSON(b []byte) error {
 			for i+n < len(b) && strings.IndexByte("0123456789+-.eE", b[i+n]) >= 0 {
 				n++
 			}
-			if !storable(string(b[i : i+n])) {
+			digits, ok := stored(string(b[i : i+n]))
+			if !ok {
 				return fmt.Errorf("%w: a number is out of range", ErrInvalid)
+			}
+			if room -= digits; room < 0 {
+				return fmt.Errorf("%w: the numbers of a value are too long once their exponents are written out; send such numbers as text", ErrInvalid)
 			}
 			i += n
 		default:
@@ -98,22 +108,25 @@ func checkString(b []byte) (int, error) {
 	return i + 1, nil
 }
 
-// storable reports whether Postgres can store a JSON number.
-func storable(number string) bool {
-	digits := strings.TrimPrefix(number, "-")
+// stored returns how many digits Postgres stores of a JSON number, and whether it
+// can store it.
+func stored(number string) (digits int, ok bool) {
+	written := strings.TrimPrefix(number, "-")
 	exp := 0
-	if i := strings.IndexAny(digits, "eE"); i >= 0 {
+	if i := strings.IndexAny(written, "eE"); i >= 0 {
 		var err error
-		if exp, err = strconv.Atoi(digits[i+1:]); err != nil || exp > math.MaxInt32/2 || exp < -math.MaxInt32/2 {
-			return false
+		if exp, err = strconv.Atoi(written[i+1:]); err != nil || exp > math.MaxInt32/2 || exp < -math.MaxInt32/2 {
+			return 0, false
 		}
-		digits = digits[:i]
+		written = written[:i]
 	}
-	whole, fraction, _ := strings.Cut(digits, ".")
-	if len(fraction)-exp > maxFraction {
-		return false
-	}
+	whole, fraction, _ := strings.Cut(written, ".")
+	after := max(len(fraction)-exp, 0)
 	all := whole + fraction
 	leading := len(all) - len(strings.TrimLeft(all, "0"))
-	return leading == len(all) || len(whole)-leading+exp <= maxWhole
+	before := 1 // a zero
+	if leading < len(all) {
+		before = max(len(whole)-leading+exp, 1)
+	}
+	return before + after, after <= maxFraction && before <= maxWhole
 }

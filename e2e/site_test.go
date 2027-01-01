@@ -2,8 +2,10 @@ package e2e
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -49,6 +52,7 @@ type options struct {
 	slots   int      // how many threads a runner holds
 	runners bool     // false leaves them out
 	typed   bool     // a runner on the SDK for TypeScript, too; only with the operator
+	init    bool     // the key and its Secret come from "botcore init" in a terminal
 }
 
 func usual() options {
@@ -69,6 +73,11 @@ func install(t *testing.T, mode string, o options) *site {
 	name := strings.ToLower(regexp.MustCompile(`[^A-Za-z0-9]+`).ReplaceAllString(t.Name(), "-"))
 	s := prepare(t, name, mode)
 	s.sets = append(s.sets, o.sets...)
+	if o.init {
+		s.initKey()
+	} else {
+		s.installationKey(keySecret)
+	}
 	s.database()
 	note(t, "the database is there")
 	s.helm("install")
@@ -133,6 +142,86 @@ func (s *site) clear(ctx context.Context, wait bool) {
 var ledgerRule = object{
 	"ports": []object{{"port": report.Port, "protocol": "TCP"}},
 	"to":    []object{{"podSelector": object{"matchLabels": object{"app": "load"}}}},
+}
+
+// keySecret is the Secret with the installation key that the values of the chart's examples
+// name.
+const keySecret = "botcore-installation-key"
+
+var keyForm = regexp.MustCompile(`^bck_1_[A-Z2-7]{52}_[A-Z2-7]{8}$`)
+
+// installationKey makes a key as the guide says for a script, and a Secret with it.
+func (s *site) installationKey(secret string) {
+	s.t.Helper()
+	key, err := command(s.t.Context(), nil, "docker", "run", "--rm", "--network", "none", serverImage+":v1", "key", "create")
+	must(s.t, err)
+	if !keyForm.MatchString(key) {
+		s.t.Fatal("botcore key create printed something else than a key")
+	}
+	must(s.t, apply(s.t.Context(), s.ns, object{"apiVersion": "v1", "kind": "Secret", "metadata": object{"name": secret}, "stringData": object{"key": key}}))
+}
+
+// initKey makes the key and its Secret as a person does: with "botcore init" of the
+// image, in a terminal, with the person's kubectl, whose context has the namespace. It
+// answers that the key is saved, and yes to the Secret. The key is in no argument, and
+// what the terminal showed is thrown away.
+func (s *site) initKey() {
+	s.t.Helper()
+	ctx := s.t.Context()
+	dir := s.t.TempDir()
+	// The binary of the image runs here too: it has nothing but itself.
+	holder, err := command(ctx, nil, "docker", "create", serverImage+":v1")
+	must(s.t, err)
+	holder = strings.TrimSpace(holder)
+	_, err = command(ctx, nil, "docker", "cp", holder+":/botcore", filepath.Join(dir, "botcore"))
+	_, _ = command(ctx, nil, "docker", "rm", holder)
+	must(s.t, err)
+	// A kubeconfig of its own, with the namespace of this test in the context.
+	kc, err := os.ReadFile(kubeconfig)
+	must(s.t, err)
+	own := filepath.Join(dir, "kubeconfig")
+	must(s.t, os.WriteFile(own, kc, 0o600))
+	path, err := exec.LookPath(env("KUBECTL", "kubectl"))
+	must(s.t, err)
+	path, err = filepath.Abs(path)
+	must(s.t, err)
+	must(s.t, os.Symlink(path, filepath.Join(dir, "kubectl")))
+	environ := append(os.Environ(), "KUBECONFIG="+own, "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	set := exec.CommandContext(ctx, path, "config", "set-context", "--current", "--namespace", s.ns)
+	set.Env = environ
+	if out, err := set.CombinedOutput(); err != nil {
+		s.t.Fatalf("kubectl config set-context: %v\n%s", err, out)
+	}
+	// script gives it a terminal. Its input stays open until "botcore init" has ended.
+	run, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(run, "script", "--quiet", "--return", "--command", filepath.Join(dir, "botcore")+" init", "/dev/null")
+	cmd.Env = environ
+	cmd.Dir = dir
+	in, err := cmd.StdinPipe()
+	must(s.t, err)
+	var shown bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &shown, &shown
+	must(s.t, cmd.Start())
+	_, err = io.WriteString(in, "y\ny\n")
+	must(s.t, err)
+	err = cmd.Wait()
+	_ = in.Close()
+	// What it showed has the key, so only what follows the Secret is told.
+	_, end, made := strings.Cut(shown.String(), "Create this Secret?")
+	if err != nil || !made || !strings.Contains(end, "The Secret "+keySecret+" in the namespace "+s.ns+" has the key") {
+		if keyForm.MatchString(strings.TrimSpace(end)) || strings.Contains(end, "bck_1_") {
+			end = "(not shown: it has a key)"
+		}
+		s.t.Fatalf("botcore init: %v; asked for the Secret: %v; after that it said:\n%s", err, made, end)
+	}
+	secret := s.get("secret", keySecret)
+	b64, _ := secret.at("data", "key").(string)
+	key, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil || !keyForm.Match(key) {
+		s.t.Fatal("the Secret that botcore init made has something else than a key")
+	}
+	note(s.t, "botcore init made the Secret %s", keySecret)
 }
 
 // database applies the Postgres of the chart's examples.

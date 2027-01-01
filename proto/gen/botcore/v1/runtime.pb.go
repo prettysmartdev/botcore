@@ -805,7 +805,7 @@ type TurnInfo struct {
 	// What stands for the names of the thread's runtime and its tenant where names must
 	// not be, such as in metrics and traces. botcore's own have the same ones, and
 	// ListRuntimes and ListTenants find the names. Both are empty from a botcore that is
-	// older than the fields.
+	// older than the fields, and if its database didn't answer.
 	RuntimeId     string `protobuf:"bytes,5,opt,name=runtime_id,json=runtimeId,proto3" json:"runtime_id,omitempty"`
 	TenantId      string `protobuf:"bytes,6,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
 	unknownFields protoimpl.UnknownFields

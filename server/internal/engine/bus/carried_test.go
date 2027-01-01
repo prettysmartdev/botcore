@@ -4,10 +4,14 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/prettysmartdev/botcore/server/internal/data/instkey"
 )
 
 // listener is a carrier that only notes what it is asked to listen to.
@@ -23,7 +27,7 @@ func newListener() *listener {
 	return &listener{labels: map[Label]int{}, stopped: make(chan struct{}), flushed: make(chan []byte, 16)}
 }
 
-func (l *listener) Run(ctx context.Context, _ Join, r Receiver) {
+func (l *listener) Run(ctx context.Context, r Receiver) {
 	defer close(l.stopped)
 	l.mu.Lock()
 	l.r = r
@@ -57,7 +61,7 @@ func (l *listener) listens() map[Label]int {
 	return out
 }
 
-func carriedOver(t *testing.T, c Carrier, key func(context.Context) ([]byte, error)) *carried {
+func carriedOver(t *testing.T, c Carrier, key func(context.Context) (instkey.Bus, error)) *carried {
 	t.Helper()
 	b, err := NewCarried(Carried{Carrier: c, Key: key, Wake: func(Kind, []string, bool) {}, Text: func(Text) {},
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
@@ -74,13 +78,13 @@ func TestWantWhileStarting(t *testing.T) {
 	for range 300 {
 		l := newListener()
 		has := make(chan struct{})
-		b := carriedOver(t, l, func(ctx context.Context) ([]byte, error) {
+		b := carriedOver(t, l, func(ctx context.Context) (instkey.Bus, error) {
 			select {
 			case <-has:
 			case <-ctx.Done():
-				return nil, ctx.Err()
+				return instkey.Bus{}, ctx.Err()
 			}
-			return make([]byte, 32), nil
+			return testBus, nil
 		})
 		ctx, cancel := context.WithCancel(t.Context())
 		ran := make(chan struct{})
@@ -141,7 +145,7 @@ func TestWantWhileStarting(t *testing.T) {
 func TestCarrierOutlivesRun(t *testing.T) {
 	l := newListener()
 	var heard atomic.Int32
-	b, err := NewCarried(Carried{Carrier: l, Key: func(context.Context) ([]byte, error) { return make([]byte, 32), nil },
+	b, err := NewCarried(Carried{Carrier: l, Key: func(context.Context) (instkey.Bus, error) { return testBus, nil },
 		Wake: func(_ Kind, _ []string, here bool) {
 			if !here {
 				heard.Add(1)
@@ -151,8 +155,8 @@ func TestCarrierOutlivesRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Another instance with the same key makes the message.
-	other := carriedOver(t, newListener(), func(context.Context) ([]byte, error) { return nil, nil })
-	keys, err := NewKeys(make([]byte, 32))
+	other := carriedOver(t, newListener(), func(context.Context) (instkey.Bus, error) { return instkey.Bus{}, nil })
+	keys, err := NewKeys(testBus)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,12 +214,12 @@ func TestCarrierOutlivesRun(t *testing.T) {
 // and readers don't wait for it: they get the text from the log.
 func TestWantWithoutTheKey(t *testing.T) {
 	failed := make(chan struct{}, 1)
-	b := carriedOver(t, newListener(), func(context.Context) ([]byte, error) {
+	b := carriedOver(t, newListener(), func(context.Context) (instkey.Bus, error) {
 		select {
 		case failed <- struct{}{}:
 		default:
 		}
-		return nil, context.DeadlineExceeded
+		return instkey.Bus{}, context.DeadlineExceeded
 	})
 	need := Need{Tenants: []string{"acme"}, Roots: []Root{{ID: "root", Tenant: "other"}}}
 	_, early := b.Want(need) // before anybody knows
@@ -235,3 +239,78 @@ func TestWantWithoutTheKey(t *testing.T) {
 		}
 	}
 }
+
+// private is a listener that is Private.
+type private struct{ *listener }
+
+func (private) Private() {}
+
+// Messages are sealed on any carrier that doesn't say that it is private, whatever the
+// setting. On a private one the setting decides what an instance sends, and it takes both
+// forms, so that two instances with different settings hear each other.
+func TestWhatIsSealed(t *testing.T) {
+	keys, err := NewKeys(testBus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := strings.Repeat("o", senderLen)
+	wakes := map[string][]byte{"sealed": keys.sealed(sealedWake, encodeWake(other, Deleted, nil)), "not sealed": plain(sealedWake, encodeWake(other, Deleted, nil))}
+	for name, tc := range map[string]struct {
+		private, encrypt bool
+		sends            string
+		takes            []string
+	}{
+		"any carrier":                     {false, false, "sealed", []string{"sealed"}},
+		"any carrier, with the setting":   {false, true, "sealed", []string{"sealed"}},
+		"private carrier":                 {true, false, "not sealed", []string{"sealed", "not sealed"}},
+		"private carrier and the setting": {true, true, "sealed", []string{"sealed", "not sealed"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newListener()
+			var c Carrier = l
+			if tc.private {
+				c = private{l}
+			}
+			var heard int
+			var log strings.Builder
+			made, err := NewCarried(Carried{Carrier: c, Encrypt: tc.encrypt, Key: func(context.Context) (instkey.Bus, error) { return testBus, nil },
+				Wake: func(_ Kind, _ []string, here bool) {
+					if !here {
+						heard++
+					}
+				}, Text: func(Text) {}, Logger: slog.New(slog.NewTextHandler(&log, nil))})
+			if err != nil {
+				t.Fatal(err)
+			}
+			b := made.(*carried)
+			b.keys.Store(keys)
+			b.Publish(Deleted)
+			b.Flush(t.Context())
+			if msg := <-l.flushed; (msg[0] == notSealed) != (tc.sends == "not sealed") {
+				t.Errorf("it sends %x; want it %s", msg[0], tc.sends)
+			}
+			for form, msg := range wakes {
+				for range 2 {
+					_, ok := b.opened(sealedWake, msg)
+					if want := slices.Contains(tc.takes, form); ok != want {
+						t.Errorf("one that is %s is taken: %v; want %v", form, ok, want)
+					}
+				}
+				if _, ok := b.opened(sealedText, msg); ok {
+					t.Errorf("a wake-up that is %s is taken as text", form)
+				}
+			}
+			for _, short := range [][]byte{nil, {notSealed}, {sealVersion}} {
+				if _, ok := b.opened(sealedWake, short); ok {
+					t.Errorf("%x is taken", short)
+				}
+			}
+			if n := strings.Count(log.String(), "another value of BOTCORE_BUS_ENCRYPT"); n != len(tc.takes)-1 {
+				t.Errorf("the log says %d times that another instance differs; want %d:\n%s", n, len(tc.takes)-1, log.String())
+			}
+		})
+	}
+}
+
+// testBus are the keys of the bus of an installation of the tests.
+var testBus = instkey.New().Bus()

@@ -40,7 +40,7 @@ func CreateThread(ctx context.Context, inTx InTx, n store.NewThread) (model.Thre
 			Key(n.Runtime), Optional(n.Bot), version); err != nil {
 			return err
 		}
-		return nameThread(ctx, t, row.Thread())
+		return nil
 	})
 	if err != nil {
 		return model.Thread{}, err

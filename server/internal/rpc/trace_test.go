@@ -138,7 +138,7 @@ func (e *exported) check(callers ...string) {
 			// A name of a tenant, a runtime or a runner is an identifier.
 			text := kv.Value.Emit()
 			if prefix, is := map[string]string{"botcore.tenant.id": "t_", "botcore.runtime.id": "r_", "botcore.runner.id": "rn_"}[string(kv.Key)]; is {
-				if !regexp.MustCompile("^" + prefix + "[a-z2-7]{12}$").MatchString(text) {
+				if !regexp.MustCompile("^" + prefix + "[0-9a-f]{16}$").MatchString(text) {
 					e.Errorf("%s has the %s %q", s.Name(), kv.Key, text)
 				}
 			} else if regexp.MustCompile(`acme|echo|nobodys|\bw[12]?\b`).MatchString(text) {

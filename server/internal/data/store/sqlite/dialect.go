@@ -39,7 +39,6 @@ var dialect = ops.New(ops.Dialect{
 						AND NOT EXISTS (SELECT 1 FROM refs r WHERE r.thread_id = t.id AND r.key = d.key))
 		), :now, t.lease_until -- null without an owner
 		FROM threads t WHERE t.id IN (SELECT value FROM json_each($1)) ORDER BY t.depth DESC, t.id`,
-	NameThread: nameThread,
 })
 
 // marked are the open turns of the threads $1, or of these just the turn $2.

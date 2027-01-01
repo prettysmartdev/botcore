@@ -162,10 +162,26 @@ func (s *runtimeServer) Work(ctx context.Context, req *botcorev1.WorkRequest, st
 	defer context.AfterFunc(s.stopping, cancel)()
 	c := &conn{out: make(chan *botcorev1.WorkResponse, 64)}
 	defer func() { s.handBack(ctx, id, c.close()) }()
-	done := make(chan *command.Error, 1)
+	done, connected := make(chan *command.Error, 1), make(chan struct{})
+	hello.Connected = func() { close(connected) }
 	go func() { done <- s.cmds.Work(ctx, id, hello, c) }()
 
-	// The first message tells the runner it is connected.
+	ended := func(cerr *command.Error) error {
+		if cerr != nil {
+			return toConnect(cerr)
+		}
+		if s.stopping.Err() != nil {
+			return errStopping()
+		}
+		return ctxErr(ctx)
+	}
+
+	// The first message tells the runner it is connected, so one that is refused gets none.
+	select {
+	case <-connected:
+	case cerr := <-done:
+		return ended(cerr)
+	}
 	if err := stream.Send(&botcorev1.WorkResponse{Message: &botcorev1.WorkResponse_Ping{Ping: &botcorev1.Ping{}}}); err != nil {
 		cancel()
 		<-done
@@ -177,13 +193,7 @@ func (s *runtimeServer) Work(ctx context.Context, req *botcorev1.WorkRequest, st
 		var msg *botcorev1.WorkResponse
 		select {
 		case cerr := <-done:
-			if cerr != nil {
-				return toConnect(cerr)
-			}
-			if s.stopping.Err() != nil {
-				return errStopping()
-			}
-			return ctxErr(ctx)
+			return ended(cerr)
 		case msg = <-c.out:
 		case <-t.C:
 			msg = &botcorev1.WorkResponse{Message: &botcorev1.WorkResponse_Ping{Ping: &botcorev1.Ping{}}}

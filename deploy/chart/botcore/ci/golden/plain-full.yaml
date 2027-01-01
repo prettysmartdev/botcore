@@ -267,6 +267,8 @@ spec:
               value: "-c search_path=agents"
             - name: PGSSLROOTCERT
               value: /etc/botcore/database-ca/ca.crt
+            - name: BOTCORE_INSTALLATION_KEY_FILE
+              value: /etc/botcore/installation-key/key
             - name: BOTCORE_DB_POOL_SIZE
               value: "10"
             - name: BOTCORE_CATCH_UPS
@@ -356,6 +358,9 @@ spec:
               drop: [ALL]
           terminationMessagePolicy: FallbackToLogsOnError
           volumeMounts:
+            - name: installation-key
+              mountPath: /etc/botcore/installation-key
+              readOnly: true
             - name: tls
               mountPath: /etc/botcore/tls
               readOnly: true
@@ -363,6 +368,14 @@ spec:
               mountPath: /etc/botcore/database-ca
               readOnly: true
       volumes:
+        - name: installation-key
+          secret:
+            secretName: botcore-installation-key
+            # For the group of the pod, which botcore runs with.
+            defaultMode: 0440
+            items:
+              - key: key
+                path: key
         - name: tls
           secret:
             secretName: agents-tls
@@ -496,7 +509,7 @@ spec:
   usages: [server auth]
   privateKey:
     algorithm: ECDSA
-    size: 256
+    size: 384
     rotationPolicy: Always
 
 ---

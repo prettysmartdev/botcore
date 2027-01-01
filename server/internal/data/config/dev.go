@@ -1,6 +1,10 @@
 package config
 
-import "slices"
+import (
+	"slices"
+
+	"github.com/prettysmartdev/botcore/server/internal/data/instkey"
+)
 
 // DevToken is the admin token of "botcore dev". It is the same everywhere, so it
 // is no secret, and no other botcore takes it: see the setting "token".
@@ -21,7 +25,8 @@ var devDefaults = map[string]string{
 
 // devFixed are the settings that "botcore dev" decides itself. It must not touch
 // the database that the environment names for something else.
-var devFixed = []string{DatabaseEnv, "BOTCORE_LISTEN", "BOTCORE_TLS_CERT", "BOTCORE_TLS_KEY", "BOTCORE_TOKEN", "BOTCORE_OPS_LISTEN"}
+var devFixed = []string{DatabaseEnv, "BOTCORE_LISTEN", "BOTCORE_TLS_CERT", "BOTCORE_TLS_KEY", "BOTCORE_TOKEN", "BOTCORE_OPS_LISTEN",
+	instkey.Env, instkey.EnvFile}
 
 // ResolveDev is Resolve for "botcore dev". It takes the settings from the
 // environment, except those that dev mode decides, and returns the names of these

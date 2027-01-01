@@ -101,8 +101,8 @@ function attributes(a: Attrs): Attributes {
   const all: Attributes = {
     [keyThread]: ident(a.thread),
     [keyTurn]: ident(a.turn),
-    [keyTenant]: hashed("t", a.tenantId),
-    [keyRuntime]: hashed("r", a.runtimeId),
+    [keyTenant]: identifier("t", a.tenantId),
+    [keyRuntime]: identifier("r", a.runtimeId),
     [keyMode]: a.mode,
     [keyEffect]: a.effect,
     [keyStatus]: a.status,
@@ -123,12 +123,12 @@ const ident = (id: unknown) =>
  * Leaves out what doesn't have the form of the identifiers that botcore makes for names. So no name
  * can get out, whatever is sent in the place of one.
  */
-const hashed = (prefix: "t" | "r", id: unknown) =>
-  typeof id === "string" && id.length === 14 && id.startsWith(`${prefix}_`) && /^[a-z2-7]{12}$/.test(id.slice(2)) ? id : undefined;
+const identifier = (prefix: "t" | "r", id: unknown) =>
+  typeof id === "string" && id.length === 18 && id.startsWith(`${prefix}_`) && /^[0-9a-f]{16}$/.test(id.slice(2)) ? id : undefined;
 
 /**
  * The label of a runtime whose identifier the runner doesn't know, because botcore is older than the
- * field that has it. botcore's own metrics have the same word.
+ * field that has it or couldn't read it. botcore's own metrics have the same word.
  */
 const unnamed = "other";
 
@@ -334,7 +334,7 @@ export class Telemetry {
 
   /** Counts a run of a turn, with the identifier of the runtime that came with it. */
   turnEnded(runtimeId: string | undefined, status: Fate): void {
-    safely("counting", () => this.#metrics?.turns.add(1, { runtime_id: hashed("r", runtimeId) ?? unnamed, status }));
+    safely("counting", () => this.#metrics?.turns.add(1, { runtime_id: identifier("r", runtimeId) ?? unnamed, status }));
   }
 
   /** Counts a work stream that broke. */

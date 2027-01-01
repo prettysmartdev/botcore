@@ -17,6 +17,7 @@ import (
 	"math"
 	"net"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -54,6 +55,11 @@ func (e unreachable) Unwrap() []error {
 type missing struct{ error }
 
 func (e missing) Unwrap() []error { return []error{e.error, fs.ErrNotExist} }
+
+// byServer makes err a model.ErrRefused. Its text stays the same.
+type byServer struct{ error }
+
+func (e byServer) Unwrap() []error { return []error{e.error, model.ErrRefused} }
 
 // marked makes err a model.ErrUnreachable if it is an outage.
 func marked(outage bool, err error) error {
@@ -173,6 +179,11 @@ func Migrate(ctx context.Context, url string, onlyNew bool) ([]int, error) {
 		return nil, err
 	}
 	if isFile {
+		// SQLite only says that it can't open the file. It can come yet, with a disk.
+		dir := filepath.Dir(path)
+		if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
+			return nil, marked(true, fmt.Errorf("can't make the file %s: there is no directory %s", path, dir))
+		}
 		s, err := sqlite.Open(ctx, path, true)
 		if err != nil {
 			return nil, marked(sqlite.IsOutage(ctx, err), fmt.Errorf("can't open %s: %w", path, err))
@@ -198,6 +209,11 @@ func Migrate(ctx context.Context, url string, onlyNew bool) ([]int, error) {
 		migrate = schema.MigrateNewPostgres
 	}
 	applied, err := migrate(ctx, pool)
+	var refused *pgconn.PgError
+	if errors.As(err, &refused) && refused.Code == "42501" && strings.Contains(refused.Message, "for schema") {
+		// The first thing that somebody meets who made a role and a database for botcore.
+		err = fmt.Errorf("%w; the role needs the right to make tables there: make it the owner of the database, or GRANT USAGE, CREATE ON SCHEMA to it", err)
+	}
 	return applied, marked(postgres.IsOutage(ctx, err), err)
 }
 
@@ -337,11 +353,11 @@ func refused(ctx context.Context, err error) error {
 		if errors.Is(err, postgres.ErrStandby) {
 			return unreachable{err}
 		}
-		return config.Invalid(err)
+		return byServer{config.Invalid(err)}
 	}
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) && (strings.HasPrefix(pg.Code, "28") || pg.Code == "3D000") || refusedTLS(err) {
-		return config.Invalid(fmt.Errorf("the database refused the connection: %w", err))
+		return byServer{config.Invalid(fmt.Errorf("the database refused the connection: %w", err))}
 	}
 	return marked(ctx.Err() == nil, fmt.Errorf("can't reach the database: %w", err))
 }

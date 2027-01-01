@@ -2930,8 +2930,8 @@ func (x *ListTenantsResponse) GetNextPageToken() string {
 type Tenant struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The value of the label tenant_id in the metrics and of the attribute
-	// botcore.tenant.id in the traces, such as "t_lmqmuyzth33n". It is a keyed hash of
-	// the name, which is the same in all of an installation.
+	// botcore.tenant.id in the traces, such as "t_90210012142c0334". It is random.
+	// The database makes it when it stores the name, and keeps it.
 	Id            string `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	Name          string `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -3107,7 +3107,8 @@ func (x *ListRuntimesResponse) GetNextPageToken() string {
 type Runtime struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The value of the label runtime_id in the metrics and of the attribute
-	// botcore.runtime.id in the traces, such as "r_txkeqhiinajd".
+	// botcore.runtime.id in the traces, such as "r_7ed847a4b7b754c2", made
+	// in the same way.
 	Id            string `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	Name          string `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
 	unknownFields protoimpl.UnknownFields

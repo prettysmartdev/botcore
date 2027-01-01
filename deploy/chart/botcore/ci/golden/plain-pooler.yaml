@@ -408,6 +408,8 @@ spec:
                 secretKeyRef:
                   name: botcore-database
                   key: poolerUrl
+            - name: BOTCORE_INSTALLATION_KEY_FILE
+              value: /etc/botcore/installation-key/key
             - name: BOTCORE_DB_POOL_SIZE
               value: "8"
             - name: BOTCORE_BUS
@@ -477,6 +479,19 @@ spec:
             capabilities:
               drop: [ALL]
           terminationMessagePolicy: FallbackToLogsOnError
+          volumeMounts:
+            - name: installation-key
+              mountPath: /etc/botcore/installation-key
+              readOnly: true
+      volumes:
+        - name: installation-key
+          secret:
+            secretName: botcore-installation-key
+            # For the group of the pod, which botcore runs with.
+            defaultMode: 0440
+            items:
+              - key: key
+                path: key
       topologySpreadConstraints:
         - maxSkew: 1
           topologyKey: kubernetes.io/hostname

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -395,6 +396,9 @@ func (e *Engine) sample(ctx context.Context, s *samples) error {
 	if more != nil {
 		return errors.Join(err, more)
 	}
+	if more := e.identify(ctx, &d); more != nil {
+		return errors.Join(err, more)
+	}
 	out := telemetry.Database{Inbox: telemetry.Backlog(d.Inbox), Outbox: telemetry.Backlog(d.Outbox), Generation: d.Generation, FeedHeld: d.FeedHeld}
 	for _, t := range d.Unfinished {
 		out.Unfinished = append(out.Unfinished, telemetry.TenantTurns{Tenant: t.Tenant, Status: string(t.Status), Turns: t.Turns})
@@ -407,4 +411,39 @@ func (e *Engine) sample(ctx context.Context, s *samples) error {
 	}
 	s.depths.Store(&sample[telemetry.Database]{time.Now(), out})
 	return err
+}
+
+// identify puts the identifiers of tenants and runtimes in the place of their names. Those
+// of runtimes come from tokens and runners, so one can be new here: no thread had it yet.
+func (e *Engine) identify(ctx context.Context, d *store.Depths) error {
+	var tenants, runtimes []string
+	for _, t := range d.Unfinished {
+		tenants = append(tenants, t.Tenant)
+	}
+	for _, t := range d.Ready {
+		tenants = append(tenants, t.Tenant)
+	}
+	for _, l := range d.Runtimes {
+		runtimes = append(runtimes, l.Runtime)
+	}
+	// An empty one stands for all that have no entry of their own.
+	named := func(all []string) []string { return slices.DeleteFunc(all, func(n string) bool { return n == "" }) }
+	t, err := e.o.Names.Load(ctx, model.NameTenant, named(tenants))
+	if err != nil {
+		return err
+	}
+	r, err := e.o.Names.Load(ctx, model.NameRuntime, named(runtimes))
+	if err != nil {
+		return err
+	}
+	for i := range d.Unfinished {
+		d.Unfinished[i].Tenant = t[d.Unfinished[i].Tenant]
+	}
+	for i := range d.Ready {
+		d.Ready[i].Tenant = t[d.Ready[i].Tenant]
+	}
+	for i := range d.Runtimes {
+		d.Runtimes[i].Runtime = r[d.Runtimes[i].Runtime]
+	}
+	return nil
 }

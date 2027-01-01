@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/await"
+	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 )
 
 // heard is the log of a process.
@@ -43,7 +44,7 @@ func (h *heard) wait(t *testing.T, text string) {
 func binaryServing(t *testing.T, env ...string) (*exec.Cmd, *heard) {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "serve", "--listen", "127.0.0.1:0")
-	cmd.Env = append(append(os.Environ(), "BOTCORE_TEST_AS_BINARY=1"), env...)
+	cmd.Env = append(append(os.Environ(), "BOTCORE_TEST_AS_BINARY=1", "BOTCORE_INSTALLATION_KEY="+dbtest.Key.Reveal()), env...)
 	log := &heard{}
 	cmd.Stdout, cmd.Stderr = io.Discard, log
 	if err := cmd.Start(); err != nil {

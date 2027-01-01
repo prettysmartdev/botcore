@@ -435,7 +435,7 @@ autoscaling:
       policies: [{type: Pods, value: 1, periodSeconds: 900}]
 ```
 
-`botcore runtimes` says which `runtime_id` a runtime has. A pod that goes drains like in any other stop, and `behavior` keeps several from going at once.
+`botcore runtimes` says which `runtime_id` a runtime has. Another database has other ones, and a restored one can, so look again after a restore or a move. A pod that goes drains like in any other stop, and `behavior` keeps several from going at once.
 
 `replicas` counts no more then. Turning autoscaling on keeps the hosts that there are. A tool that renders the chart without asking the cluster, such as Argo CD, can't do that: the number drops to one when autoscaling is turned on. Do it while no turn runs.
 
@@ -569,11 +569,13 @@ Only what somebody ran is in this table. A cluster that isn't in it is untested,
 | k3s, one server and three workers in Docker containers on a GitHub runner with KVM | 2026-12-28 | k3s v1.33.13+k3s2, awman 0.15.3, generic-device-plugin | The CI job `agent-hosts` of `make e2e-agent-hosts`: turns from botcore in microVMs in pods of the chart, in both KVM modes, with the files of each turn on its thread's branch. A killed pod, awman and runner, a pod that is told to stop, the time limit on a turn with a microVM that hangs, and what a guest reaches. The agent is a script, and the runtime has no journal | Passed |
 | k3s, one server and three workers in Docker containers, on a virtual machine with KVM | 2026-12-28 | k3s v1.33.13+k3s2, awman 0.15.3, generic-device-plugin at cbb5433 | The suite `make e2e-agent-hosts AGENT_HOSTS=kvm`, all of it: the same as two rows up with the real awman and a microVM for each turn, a script in place of the agent, and a Git server and a registry in the cluster. Besides, a look around from inside a microVM, a microVM that is stopped until its turn's time limit, the device plugin, and awman killed between an agent's end and the push. Then 1,000 turns while pods, containers and nodes went away at random | Passed, once the runner failed a turn that awman had ended without a push. Of the 1,000 turns, 926 were done, and 74 failed because they lost their host or their awman. Each ended once, no agent began twice, no microVM was left, and the file of each turn that was done was on its thread's branch |
 | k3s, one node, on that machine | 2026-12-28 | k3s v1.33.13+k3s2, awman 0.15.3, Helm 3.19.4 | [The page for k3s](agent-hosts/k3s.md) by hand, from the install of k3s to its removal, with a scripted agent in place of Claude Code and a Git server in the cluster in place of GitHub. `awman init` and the two builds of Claude Code's image were run as the page has them | Passed. The turn ran in a microVM, and its file was on the thread's branch. No real agent, no model, no GitHub |
+| None: one machine, a virtual machine with KVM | 2027-01-01 | awman 0.16.0, botcore at b1467a9 | `make chaos-demo MODE=kvm`: botcore, the runner and awman as plain processes, a microVM for each turn, with and without the journal. The sandbox, the runner, awman and botcore killed in the middle of a call | Passed. Not in a pod |
+| k3s, one node, on that machine | 2027-01-01 | k3s v1.33.13+k3s2, awman 0.16.0, Helm 3.19.4, botcore at b1467a9 | `make chaos-demo` in the cluster: botcore with the bus `nats` and one replica and the agent hosts from their charts, a microVM for each turn, leases and the journal in a pod. The microVM, the agent host's pod, awman's container and botcore's pod killed in the middle of a call | Passed. No action twice, every turn with the journal done. One botcore pod, so no bus between pods |
 | GKE Standard | | | | **Untested** |
 | EKS | | | | **Untested** |
 | AKS Standard | | | | **Untested** |
 
-**awman 0.16 isn't in the table yet**, and neither are leases, a journal in a pod and snapshots. The rows are from awman 0.15.3, which has none of them.
+**Snapshots aren't in the table yet.** awman 0.16, leases and a journal in a pod are in the rows of 2027-01-01. The older rows are from awman 0.15.3, which has none of them.
 
 A real agent with a model isn't in it either, nor is a cloud, nor a push to GitHub with a token. A drained and a lost node with microVMs are in the row of the virtual machine alone: in CI those two ran with the stand-in, and run with microVMs at night. arm64 can't work yet: awman's microVM runtime doesn't have it on Linux.
 

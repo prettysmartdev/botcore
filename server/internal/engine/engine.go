@@ -18,7 +18,9 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
+	"github.com/prettysmartdev/botcore/server/internal/data/instkey"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/names"
 	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/bus"
@@ -55,10 +57,21 @@ type Options struct {
 	// Carrier takes the place of the NATS server of the bus "nats". It is for
 	// tests.
 	Carrier bus.Carrier
+	// Key is the key of the installation. The bus "nats" needs it: its keys and the
+	// certificates of its connections are made from it.
+	Key instkey.Key
+	// Verify compares the key with the database's check value once more, after this
+	// instance has written down that it is alive. It returns false while it can't
+	// tell, and an error if the key is another one than the installation's: then the
+	// instance must stop, which is the caller's to do. Nil means no check.
+	Verify func(context.Context) (bool, error)
 	// BusListen is where the bus "nats" takes the connections of other instances,
 	// and BusAdvertise where they reach it, if that is another address. Without
 	// BusListen it is a free port on this machine alone.
 	BusListen, BusAdvertise string
+	// BusEncrypt has the messages of the bus sealed also where only the two instances can
+	// read a connection, as with "nats".
+	BusEncrypt bool
 	// Bus names the bus between instances. Empty is the best one that the
 	// database has.
 	Bus string
@@ -77,6 +90,8 @@ type Options struct {
 	// Metrics and Tracer are off if they are nil.
 	Metrics *telemetry.Metrics
 	Tracer  *telemetry.Tracer
+	// Names has the identifiers of tenants and runtimes. They are made if it is nil.
+	Names *names.IDs
 }
 
 // Engine is one instance's mechanics.
@@ -119,6 +134,9 @@ func New(st store.Store, o Options) (*Engine, error) {
 	}
 	if o.Logger == nil {
 		return nil, errors.New("the engine needs a logger")
+	}
+	if o.Names == nil {
+		o.Names = names.New(st, o.Logger)
 	}
 	st.SetLease(o.LeaseTTL)
 	if o.Metrics != nil || o.Tracer != nil {

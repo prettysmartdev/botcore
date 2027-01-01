@@ -53,6 +53,7 @@ func newServerOn(t *testing.T, db *dbtest.DB, cfg config.Config, o command.AppOp
 	}
 	usual.LeaseTTL, usual.SweepInterval = 5*time.Second, 50*time.Millisecond
 	usual.BusListen = "127.0.0.1:0" // the instances of a test are on this machine
+	usual.InstallationKey = dbtest.Key
 	// What the test has set stays.
 	for i, v := range reflect.ValueOf(&cfg).Elem().Fields() {
 		if v.IsZero() {

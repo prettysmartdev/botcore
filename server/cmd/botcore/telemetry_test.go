@@ -28,6 +28,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/command"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
+	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 )
 
 func TestWhatIsExported(t *testing.T) {
@@ -156,7 +157,7 @@ func TestTelemetry(t *testing.T) {
 	call("Submit", `{"threadId": "`+made.ThreadID+`", "input": [{"role": "user", "text": "secret words"}]}`, new(any))
 	// Whoever may read the metrics learns no name.
 	page = get(t, "http://"+i.Addr()+"/metrics")
-	if !regexp.MustCompile(`(?m)^botcore_turns_submitted_total\{.*tenant_id="t_[a-z2-7]{12}"\} 1$`).MatchString(page) {
+	if !regexp.MustCompile(`(?m)^botcore_turns_submitted_total\{.*tenant_id="t_[0-9a-f]{16}"\} 1$`).MatchString(page) {
 		t.Errorf("/metrics doesn't have the turn:\n%s", page)
 	}
 	if strings.Contains(page, "acme") || strings.Contains(page, "echo") {
@@ -238,7 +239,7 @@ func TestCollectorThatHangsAtAStart(t *testing.T) {
 	for what, collector := range map[string]string{"hangs": "http://" + hangs.Addr().String(), "refuses": refuses.URL} {
 		// The port is taken, by this test.
 		cmd := exec.Command(os.Args[0], "serve", "--listen", hangs.Addr().String())
-		cmd.Env = append(os.Environ(), "BOTCORE_TEST_AS_BINARY=1", "BOTCORE_DATABASE_URL="+db, "OTEL_EXPORTER_OTLP_ENDPOINT="+collector)
+		cmd.Env = append(os.Environ(), "BOTCORE_TEST_AS_BINARY=1", "BOTCORE_DATABASE_URL="+db, "BOTCORE_INSTALLATION_KEY="+dbtest.Key.Reveal(), "OTEL_EXPORTER_OTLP_ENDPOINT="+collector)
 		migrate := exec.Command(os.Args[0], "migrate")
 		migrate.Env = cmd.Env
 		if out, err := migrate.CombinedOutput(); err != nil {
@@ -275,15 +276,19 @@ func migrated(t *testing.T) config.Config {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.InstallationKey = dbtest.Key
 	if err := command.Migrate(t.Context(), cfg, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	return cfg
 }
 
-// "botcore dev" has them too.
+// "botcore dev" has them too, and its log says nothing of how they are made.
 func TestDevMetrics(t *testing.T) {
 	p, d := dev(t, t.TempDir())
+	if log := p.log.String(); !strings.Contains(log, "botcore is serving") || strings.Contains(log, "Meter") {
+		t.Errorf("the log is\n%s", log)
+	}
 	if !regexp.MustCompile(`(?m)^botcore_db_connections_max\{.*\} \d+$`).MatchString(get(t, d.URL+"/metrics")) {
 		t.Error("there are no metrics")
 	}

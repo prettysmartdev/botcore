@@ -57,14 +57,20 @@ func newRigWith(t *testing.T, limits model.TreeLimits) *rig {
 	t.Helper()
 	t.Parallel()
 	db := dbtest.Open(t)
+	return rigOn(t, db, db.Store, turn.Options{Tree: limits})
+}
+
+// rigOn works on the database through st.
+func rigOn(t *testing.T, db *dbtest.DB, st store.Store, o turn.Options) *rig {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	t.Cleanup(cancel)
-	turns, err := turn.New(db.Store, testOptions(turn.Options{Tree: limits}))
+	turns, err := turn.New(st, testOptions(o))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(turns.Close)
-	return &rig{T: t, ctx: ctx, db: db, st: db.Store, turns: turns}
+	return &rig{T: t, ctx: ctx, db: db, st: st, turns: turns}
 }
 
 func (r *rig) ok(err error) {

@@ -1,9 +1,13 @@
--- botcore's tables. They go into whatever schema the connection's search_path
--- selects.
+-- All of botcore's tables. They go into whatever schema the connection's search_path
+-- selects: first the threads with what belongs to each, then what comes in and goes out
+-- beside them, then the names of tenants and runtimes, and last what the instances share.
 --
 -- Turn ids in events, signals, outbox, inbox and threads.parent_turn_id are not
 -- foreign keys: a turn is only ever deleted with its thread, and the cascade from
 -- threads covers that without an index per table.
+--
+-- Functions replace those that are there: whoever drops the tables to begin anew leaves
+-- them behind.
 
 -- Shared definitions a thread can start from.
 CREATE TABLE bots (
@@ -12,7 +16,7 @@ CREATE TABLE bots (
     runtime    text NOT NULL,
     refs       jsonb NOT NULL DEFAULT '{}',
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-    PRIMARY KEY (name, version)
+    CONSTRAINT bots_pkey PRIMARY KEY (name, version) -- botcore knows the error by this name
 );
 
 CREATE TABLE threads (
@@ -59,7 +63,14 @@ CREATE TABLE threads (
     created_at     timestamptz NOT NULL DEFAULT clock_timestamp(),
     FOREIGN KEY (bot_name, bot_version) REFERENCES bots (name, version),
     CONSTRAINT threads_spawn_key UNIQUE (parent_turn_id, spawn_key)
-);
+)
+-- The statistics of this table and of turns have to follow the work, and not the size of
+-- the table. Postgres plans with how many entries the indexes of unfinished turns and of
+-- threads that are ready had when it last counted. By default it counts again after a
+-- tenth of the table has changed. If the last time was a quiet moment, it believes until
+-- then that there are none, and reads all of them where one would do.
+WITH (autovacuum_analyze_scale_factor = 0, autovacuum_analyze_threshold = 2000,
+    autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_threshold = 2000);
 -- The look for ready threads takes a few tenants, and of each the threads that
 -- have been ready longest. So it goes from tenant to tenant in the order of
 -- their hashes, and reads no more than it returns.
@@ -70,8 +81,11 @@ CREATE INDEX threads_engine ON threads (ready_at) WHERE ready_at IS NOT NULL AND
 CREATE INDEX threads_owner ON threads (owner) WHERE owner IS NOT NULL;
 CREATE INDEX threads_parent ON threads (parent_id) WHERE parent_id IS NOT NULL;
 CREATE INDEX threads_root ON threads (root_id);
--- Live reads of a narrow scope find their threads here.
-CREATE INDEX threads_scope ON threads (scope text_pattern_ops);
+-- A list of a scope goes through its threads in this order, and live reads of a narrow
+-- scope find their threads here.
+CREATE INDEX threads_scope ON threads (scope text_pattern_ops, id);
+-- A list of the threads of a runtime.
+CREATE INDEX threads_runtime ON threads (runtime, id);
 
 CREATE TABLE turns (
     id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -84,9 +98,19 @@ CREATE TABLE turns (
     n                bigint NOT NULL,
     key              text, -- against double submits
     input            jsonb NOT NULL,
+    -- What the spans of the turn go under: a traceparent of the W3C, and after a space
+    -- the tracestate if there is one. Null if there is none. The input brings it, and it
+    -- goes along to wherever the input goes.
+    trace_context    text,
     status           text NOT NULL DEFAULT 'queued'
                      CHECK (status IN ('queued', 'running', 'parked', 'done', 'failed', 'cancelled')),
     attempts         integer NOT NULL DEFAULT 0,
+    -- How often a runner that had to stop has handed this turn back since it last parked,
+    -- without that start counting as an attempt. There is a limit to it, or a turn that
+    -- makes its runner stop would go around without end.
+    handbacks        integer NOT NULL DEFAULT 0,
+    -- The turn had run in one of those starts, so it isn't taken for one that never began.
+    ran              boolean NOT NULL DEFAULT false,
     runtime_version  text NOT NULL DEFAULT '',
     can_park         boolean NOT NULL DEFAULT false,
     can_steer        boolean NOT NULL DEFAULT false,
@@ -104,7 +128,8 @@ CREATE TABLE turns (
     ended_at         timestamptz,
     UNIQUE (thread_id, n),
     UNIQUE (thread_id, key)
-);
+) WITH (autovacuum_analyze_scale_factor = 0, autovacuum_analyze_threshold = 2000, -- as of threads
+    autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_threshold = 2000);
 CREATE INDEX turns_open ON turns (thread_id, n) WHERE status IN ('queued', 'running', 'parked');
 -- One turn at a time, whatever the code above does.
 CREATE UNIQUE INDEX turns_one_active ON turns (thread_id) WHERE status IN ('running', 'parked');
@@ -112,6 +137,8 @@ CREATE INDEX turns_tenant ON turns (tenant) WHERE status IN ('queued', 'running'
 -- The threads of a tree that have unfinished work.
 CREATE INDEX turns_live ON turns (root_id, parent_id, thread_id)
     WHERE status IN ('queued', 'running', 'parked') AND parent_id IS NOT NULL;
+-- A list of the threads that are queued, running or parked.
+CREATE INDEX turns_status ON turns (status, tenant, thread_id) WHERE status IN ('queued', 'running', 'parked');
 
 -- Each turn's journal.
 CREATE TABLE steps (
@@ -132,19 +159,21 @@ CREATE TABLE steps (
 
 -- What others want the thread's owner to know.
 CREATE TABLE signals (
-    id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    thread_id  uuid NOT NULL REFERENCES threads (id) ON DELETE CASCADE,
-    turn_id    uuid NOT NULL,
-    kind       text NOT NULL CHECK (kind IN ('cancel', 'answer', 'child_done', 'steer')),
-    key        text NOT NULL DEFAULT '',
-    payload    jsonb,
+    id            bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    thread_id     uuid NOT NULL REFERENCES threads (id) ON DELETE CASCADE,
+    turn_id       uuid NOT NULL,
+    kind          text NOT NULL CHECK (kind IN ('cancel', 'answer', 'child_done', 'steer')),
+    key           text NOT NULL DEFAULT '',
+    payload       jsonb,
+    -- For steer: as in turns. Input that no step took becomes a turn.
+    trace_context text,
     -- For steer: the whole thread was cancelled before anybody took it.
-    cancelled  boolean NOT NULL DEFAULT false,
+    cancelled     boolean NOT NULL DEFAULT false,
     -- For steer that came through the inbox: the id that its submit returned. If
     -- nobody takes the input, the turn it becomes has that id.
-    submit_id  uuid,
-    created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-    used_at    timestamptz
+    submit_id     uuid,
+    created_at    timestamptz NOT NULL DEFAULT clock_timestamp(),
+    used_at       timestamptz
 );
 CREATE INDEX signals_thread ON signals (thread_id);
 CREATE INDEX signals_turn ON signals (turn_id, kind);
@@ -185,8 +214,8 @@ CREATE INDEX events_thread_feed ON events (thread_id, pos, seq);
 -- A reader trusts that whoever stores events took the feed's lock before it got
 -- its transaction id, and says so in this setting. Anyone else is refused, with
 -- the code for a database that is away for a moment: a mistake in this version,
--- or an instance of another one that is still running.
-CREATE FUNCTION botcore_refuse_events() RETURNS trigger
+-- or an instance of an older one that is still running after a migration.
+CREATE OR REPLACE FUNCTION botcore_refuse_events() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
     RAISE EXCEPTION 'events are only stored under the feed''s lock' USING ERRCODE = 'cannot_connect_now',
@@ -248,26 +277,6 @@ CREATE TABLE deletions (
 );
 CREATE INDEX deletions_runtime ON deletions (runtime, id);
 
-CREATE TABLE tokens (
-    -- The part of a token that names it. It is no secret.
-    id         text PRIMARY KEY,
-    kind       text NOT NULL CHECK (kind IN ('service', 'runner', 'admin')),
-    name       text NOT NULL,
-    -- SHA-256 of the whole token, in hex. The token itself is stored nowhere.
-    hash       text NOT NULL,
-    -- The grant of a service token. The scope is a path, as in threads.
-    scope      text NOT NULL DEFAULT '',
-    verbs      text[] NOT NULL DEFAULT '{}',
-    -- What a runner token names.
-    runtimes   text[] NOT NULL DEFAULT '{}',
-    tenants    text[] NOT NULL DEFAULT '{}',
-    -- The runtimes that a turn under a runner token may start children on,
-    -- besides those that the token runs.
-    spawns     text[] NOT NULL DEFAULT '{}',
-    created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-    revoked_at timestamptz
-);
-
 -- What was submitted and is not a turn yet. botcore turns each row into a turn
 -- once it is committed, and deletes it. An app that submits in a transaction of
 -- its own only inserts here. There is no foreign key to threads: its check would
@@ -285,6 +294,7 @@ CREATE TABLE inbox (
     -- a turn, and everything behind it on the thread would wait forever.
     key              text CONSTRAINT inbox_key_fits CHECK (octet_length(key) <= 2600),
     input            jsonb NOT NULL,
+    trace_context    text, -- as in turns
     mode             text NOT NULL CHECK (mode IN ('queue', 'steer')),
     -- A row that an app committed is final: no limit refuses it any more. One of
     -- the API can still be refused, because its caller waits for the decision.
@@ -308,6 +318,145 @@ CREATE INDEX inbox_tenant ON inbox (tenant) WHERE decided_at IS NULL;
 CREATE INDEX inbox_decided ON inbox (thread_id) WHERE decided_at IS NOT NULL;
 CREATE INDEX inbox_old ON inbox (decided_at) WHERE decided_at IS NOT NULL;
 
+-- The names behind the identifiers of tenants and runtimes in the metrics. Each name that
+-- a thread ever had is here, also after the thread was deleted.
+CREATE TABLE known_names (
+    kind text NOT NULL CHECK (kind IN ('tenant', 'runtime')),
+    -- Byte by byte, so that a list has the same order on every database.
+    name text COLLATE "C" NOT NULL,
+    -- The identifier. It is random and made here when the name is stored for the first
+    -- time: 62 bits that say nothing about the name.
+    id   text NOT NULL,
+    PRIMARY KEY (kind, name)
+);
+-- No two names get the same identifier. Whoever would be the second, which is less likely
+-- than one in a million for a million names, can't create that thread, and gets another
+-- identifier with the next try. The index is without the name, which can be as long as
+-- threads_runtime lets it be: there would be no room for the two.
+CREATE UNIQUE INDEX known_names_id ON known_names (id);
+
+-- The runtimes of each tenant: those that a thread of its ever had. A tenant may see
+-- these and no other.
+CREATE TABLE known_runtimes (
+    -- The first 16 bytes of the SHA-256 of the tenant's name. An index has no room for two
+    -- long names, but for this and any runtime that fits into threads_runtime.
+    tenant_key uuid NOT NULL,
+    runtime    text COLLATE "C" NOT NULL,
+    PRIMARY KEY (tenant_key, runtime)
+);
+
+-- Whoever creates a thread stores its names in the same transaction. The database does
+-- it and not botcore, so there is no thread without them, whoever created it. And it is
+-- done again if they were lost or the table comes from an older backup, without any
+-- instance having to notice.
+--
+-- It comes at the very end of the transaction, so a name that is new is locked only
+-- while that one commits. If two transactions bring the same new name at once, the
+-- second one waits for so long. All store the tenant first, then the runtime and then the
+-- two together, and a transaction creates one thread, so no two of them wait for each
+-- other.
+--
+-- It runs as the role that made it, so whoever creates threads needs no right to these
+-- tables. For the same reason nobody else may make a trigger with it. The tables are
+-- those beside threads, also if the schema gets another name. Postgres keeps the plans of
+-- these statements for the connection, which EXECUTE would make anew for each thread.
+-- That took nearly as long as all the rest of creating one.
+CREATE OR REPLACE FUNCTION botcore_know_thread() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    tenant_is uuid := encode(substr(sha256(convert_to(NEW.tenant, 'UTF8')), 1, 16), 'hex')::uuid;
+BEGIN
+    PERFORM set_config('search_path', quote_ident(TG_TABLE_SCHEMA) || ', pg_temp', true); -- until the end of the function
+    IF EXISTS (SELECT FROM known_runtimes WHERE tenant_key = tenant_is AND runtime = NEW.runtime)
+        AND EXISTS (SELECT FROM known_names WHERE kind = 'tenant' AND name = NEW.tenant)
+        AND EXISTS (SELECT FROM known_names WHERE kind = 'runtime' AND name = NEW.runtime) THEN
+        RETURN NULL;
+    END IF;
+    INSERT INTO known_names (kind, name, id)
+        SELECT kind, name, left(kind, 1) || '_' || replace(substr(gen_random_uuid()::text, 20), '-', '')
+        FROM (VALUES (1, 'tenant', NEW.tenant), (2, 'runtime', NEW.runtime)) new (n, kind, name)
+        ORDER BY n
+        ON CONFLICT (kind, name) DO NOTHING;
+    INSERT INTO known_runtimes (tenant_key, runtime) VALUES (tenant_is, NEW.runtime) ON CONFLICT DO NOTHING;
+    RETURN NULL;
+END $$;
+REVOKE EXECUTE ON FUNCTION botcore_know_thread() FROM PUBLIC;
+CREATE CONSTRAINT TRIGGER threads_are_known AFTER INSERT ON threads
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION botcore_know_thread();
+
+-- The runners that are connected to any instance. It is only there to be listed:
+-- nothing is dispatched by it. Each instance writes down its own runners, does so
+-- again every few seconds, and deletes one that leaves. The rows of an instance
+-- that died count for nothing after a while, by seen_at.
+CREATE TABLE runners (
+    -- As in threads.owner: the token's id and the runner's own.
+    owner        text PRIMARY KEY,
+    -- Names one connection, so that nobody deletes or renews the row of another.
+    conn         text NOT NULL,
+    -- The instance that has the connection.
+    instance     text NOT NULL,
+    -- Empty for a runner without a stored token.
+    token_id     text NOT NULL,
+    -- The runner's own id.
+    runner_id    text NOT NULL,
+    -- [{"name":n,"version":v,"replay":b,"steer":b,"park":b}]
+    runtimes     jsonb NOT NULL,
+    -- Null means all.
+    tenants      text[],
+    max_turns    integer NOT NULL,
+    protocol     text NOT NULL,
+    connected_at timestamptz NOT NULL,
+    seen_at      timestamptz NOT NULL
+) WITH (fillfactor = 50); -- each row is written again and again
+
+-- The instances of botcore that are running on this database, so that each can find the
+-- others for the bus between them. No address has to be configured. An instance writes its
+-- row again every few seconds and deletes it when it stops. The row of one that died counts
+-- for nothing after a while, by seen_at.
+--
+-- Nothing else is decided by this table: who runs a thread and what a reader gets depend
+-- on the threads and the log alone.
+CREATE TABLE instances (
+    -- The name that the instance gave itself when it started.
+    id      text PRIMARY KEY,
+    -- Where the other instances reach its bus, as host:port. Empty if it has none.
+    address text NOT NULL,
+    -- The last sign of life, by the database's clock.
+    seen_at timestamptz NOT NULL
+) WITH (fillfactor = 50); -- as runners
+
+-- What the database knows of the key of the installation. The person who installs botcore
+-- makes the key, and every instance gets it from outside. Here is only a check value, so
+-- that instances with different keys can't work on one database. The key can't be worked
+-- out from that. A migration makes this table again if it was lost: schema.go has it too.
+CREATE TABLE installation (
+    one       boolean PRIMARY KEY DEFAULT true CHECK (one),
+    -- Derived from the key for this alone. The first instance that starts stores it, and
+    -- every instance compares its own with it before it works.
+    key_check bytea NOT NULL CHECK (octet_length(key_check) = 32)
+);
+
+-- Who may call botcore.
+CREATE TABLE tokens (
+    -- The part of a token that names it. It is no secret.
+    id         text PRIMARY KEY,
+    kind       text NOT NULL CHECK (kind IN ('service', 'runner', 'admin')),
+    name       text NOT NULL,
+    -- SHA-256 of the whole token, in hex. The token itself is stored nowhere.
+    hash       text NOT NULL,
+    -- The grant of a service token. The scope is a path, as in threads.
+    scope      text NOT NULL DEFAULT '',
+    verbs      text[] NOT NULL DEFAULT '{}',
+    -- What a runner token names.
+    runtimes   text[] NOT NULL DEFAULT '{}',
+    tenants    text[] NOT NULL DEFAULT '{}',
+    -- The runtimes that a turn under a runner token may start children on,
+    -- besides those that the token runs.
+    spawns     text[] NOT NULL DEFAULT '{}',
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    revoked_at timestamptz
+);
+
 -- What tells one history of the database from another. It changes when commits
 -- can have been lost or taken back:
 --   cluster: transaction ids mean something else in another one.
@@ -319,7 +468,7 @@ CREATE INDEX inbox_old ON inbox (decided_at) WHERE decided_at IS NOT NULL;
 --     the above is the same in it. A new name changes nothing.
 -- Null means that this role or server doesn't tell. It runs as the role that made
 -- it, so all roles get the same.
-CREATE FUNCTION botcore_history(log regclass)
+CREATE OR REPLACE FUNCTION botcore_history(log regclass)
 RETURNS TABLE (cluster text, timeline bigint, stats_since timestamptz, events_table oid, database oid)
 LANGUAGE plpgsql STABLE SECURITY DEFINER ROWS 1 SET search_path = pg_catalog AS $$
 BEGIN

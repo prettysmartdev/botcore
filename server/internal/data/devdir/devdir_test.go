@@ -78,7 +78,7 @@ func TestTake(t *testing.T) {
 }
 
 func TestFiles(t *testing.T) {
-	const names = "/dev.lock\n/dev.db\n/dev.db-wal\n/dev.db-shm\n/dev.db-journal\n/dev.env\n/.botcore-*\n"
+	const names = "/dev.lock\n/dev.db\n/dev.db-wal\n/dev.db-shm\n/dev.db-journal\n/dev.env\n/dev.key\n/.botcore-*\n"
 	dir := t.TempDir()
 	if s, err := Last(dir); err != nil || s != (State{}) {
 		t.Errorf("nobody was there, and Last says %+v, %v", s, err)

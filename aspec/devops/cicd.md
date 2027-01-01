@@ -10,7 +10,7 @@ Build:
 
 Test:
 - Lint: `go vet`, TypeScript in strict mode, `buf lint`.
-- From an empty directory to a first reply, on Linux, macOS and Windows: `botcore dev` with the starter in Go, `npx botcore dev` in a new npm project with the packed packages, and a dev database that an earlier version left. See [Local Development](localdev.md).
+- From an empty directory to a first reply, on Linux, macOS and Windows: `botcore dev` with the starter in Go, `npx botcore dev` in a new npm project with the packed packages, and a dev database from before the first release, which is refused and begun anew with `--reset`. See [Local Development](localdev.md).
 - Everything that a release builds, for every system: the binaries, the npm packages, both Helm charts and the three container images, each of which is tried. Nothing is published.
 - `make test-operator`: the operator against the API server of Kubernetes, without nodes. Each step of a token, an upgrade and a pool is cut off before and after every write, and has to end right all the same. The objects of the operator are compared with those of the Helm chart. The versions of the API server and of the tools are pinned in the `Makefile`.
 - `make e2e`: botcore, the operator, runners in Go and TypeScript and a load generator in a cluster that kind makes, installed with the chart in a namespace with the strictest rules for pods. A pull request runs the tests of what upgrades, drained nodes and scaling do to turns that run, and the night runs all of them. More is below.
@@ -135,7 +135,7 @@ awman in a release:
 - `oldest` in `tools/release/awman.mjs` has what to look at before it is raised.
 
 The database in a release:
-- A release with a new schema version adds the database of the version before it to `tools/localrun/testdata`.
+- A release with a new schema version adds the database of the version before it to `tools/localrun/testdata`, and a part that upgrades it to `localrun.mjs`.
 
 What the owner of the repository sets up once:
 - The environment `release`, in the settings of the repository, before the first tag. Every job that publishes uses it. Allow it only for tags that match `v*`, and add required reviewers if somebody should agree to each release. If it isn't there, GitHub makes one without any protection.

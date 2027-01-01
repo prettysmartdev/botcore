@@ -17,6 +17,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
+	"github.com/prettysmartdev/botcore/server/internal/data/instkey"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	tokenform "github.com/prettysmartdev/botcore/server/token"
@@ -73,12 +74,19 @@ func newAccessRig(t *testing.T) *accessRig {
 // newLeasingRig is newAccessRig with a length for the leases.
 func newLeasingRig(t *testing.T, lease string) *accessRig {
 	t.Helper()
+	return newRigOf(t, lease, dbtest.Key)
+}
+
+// newRigOf is newLeasingRig for the installation that has this key.
+func newRigOf(t *testing.T, lease string, key instkey.Key) *accessRig {
+	t.Helper()
 	cfg, _, err := config.Resolve(nil, func(k string) string {
 		return map[string]string{"BOTCORE_TOKEN": testToken, "BOTCORE_SWEEP_INTERVAL": "50ms", "BOTCORE_LEASE_TTL": lease}[k]
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.InstallationKey = key
 	db := dbtest.Open(t)
 	st := db.Store
 	counts := &looks{Store: st}
@@ -1106,6 +1114,7 @@ func TestTenantLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.InstallationKey = dbtest.Key
 	app, err := NewApp(dbtest.Open(t).Store, cfg, AppOptions{Logger: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)
@@ -1426,7 +1435,7 @@ func TestListNamesWithinTheGrant(t *testing.T) {
 	if !slices.Equal(tenants, []string{"acme", "acme corp", "other"}) || !slices.Equal(runtimes, []string{"agent", "writer"}) {
 		t.Fatalf("an administrator gets the tenants %q and the runtimes %q", tenants, runtimes)
 	}
-	some := append(slices.Clone(tenantIDs), runtimeIDs[1], "t_000000000000", "other", "")
+	some := append(slices.Clone(tenantIDs), runtimeIDs[1], "t_0000000000000000", "other", "")
 	theirs := func(id Identity, who string, want []string) {
 		t.Helper()
 		if got, _ := all(c.ListRuntimes, id); !slices.Equal(got, want) {

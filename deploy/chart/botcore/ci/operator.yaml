@@ -1,4 +1,7 @@
 # The least that the chart takes, with the operator.
+installationKey:
+  existingSecret:
+    name: botcore-installation-key
 database:
   existingSecret:
     name: botcore-database

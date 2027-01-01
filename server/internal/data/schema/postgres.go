@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -19,162 +18,91 @@ type PostgresQuerier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// nextTransaction is the line in a migration for Postgres before what goes in
-// another transaction.
-const nextTransaction = "\n-- next transaction\n"
-
 // MigratePostgres brings the tables in the schema that the connection's
 // search_path selects to Version. An empty database gets all of them in one
-// transaction. Any other gets each version in its own, or in several if the
-// migration says so, and the version is written down with the last. So a migration
-// that fails leaves the version that was reached, which is whole, and the next call
-// goes on from there. After them, the key for page tokens is made if it isn't
-// there, then known_names is made right, and then an index that is no longer used
-// goes, each in another transaction. Several instances may call it at once: one
-// migrates and the others wait and find nothing to do. A database that is newer than
-// Version, or has a layout from before the first migration, is a model.SchemaError and
-// is left alone. It returns the versions that it applied, in order, and none if the
-// tables were at Version already.
+// transaction, and any other gets each version in its own. So a migration that fails
+// leaves the version that was reached, which is whole, and the next call goes on from
+// there. At the end, the table of the installation is made if it isn't there, without a
+// key. Several instances may call it at once: one migrates and the others wait and find
+// nothing to do. A database that is newer than Version, or has a layout from before the
+// first migration, is a model.SchemaError and is left alone. It returns the versions that
+// it applied, in order, and none if the tables were at Version already.
 func MigratePostgres(ctx context.Context, conn PostgresBeginner) ([]int, error) {
-	return migrateAllPostgres(ctx, conn, false)
+	return shipped.migratePostgres(ctx, conn, false)
 }
 
 // MigrateNewPostgres is MigratePostgres for a database without tables, or with those of
 // Version. Older ones are a model.SchemaError and are left alone, also if another
 // botcore makes them while this one waits.
 func MigrateNewPostgres(ctx context.Context, conn PostgresBeginner) ([]int, error) {
-	return migrateAllPostgres(ctx, conn, true)
+	return shipped.migratePostgres(ctx, conn, true)
 }
 
-func migrateAllPostgres(ctx context.Context, conn PostgresBeginner, onlyNew bool) ([]int, error) {
+func (s source) migratePostgres(ctx context.Context, conn PostgresBeginner, onlyNew bool) ([]int, error) {
 	var applied []int
-	var at step
-	for !at.done {
-		// Nothing is kept of a transaction that fails.
-		next, now := at, []int(nil)
+	for done := false; !done; {
+		var now []int
 		// Read committed, so that what is read after waiting for the lock is
 		// what the instance before us committed.
 		err := pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) (err error) {
-			next, now, err = migratePostgres(ctx, tx, at, onlyNew)
+			now, done, err = s.stepPostgres(ctx, tx, onlyNew)
 			return err
 		})
 		if err != nil {
 			return applied, fmt.Errorf("migrate the database schema: %w", err)
 		}
-		at, applied = next, append(applied, now...)
-		if !at.done && at.version == runtimesVersion && at.parts == 1 {
-			if err := storeRuntimesPostgres(ctx, conn); err != nil {
-				return applied, fmt.Errorf("migrate the database schema: migration %d: %w", at.version, err)
-			}
-		}
-	}
-	if at.empty {
-		return applied, nil
-	}
-	if err := storeNamesPostgres(ctx, conn); err != nil {
-		return applied, fmt.Errorf("the database schema is migrated, but some names can't be found by their identifiers yet; the next migration mends that: %w", err)
-	}
-	if !at.left {
-		return applied, nil
-	}
-	// It has nothing locked while it waits, so whoever it waits for can go on. Until
-	// it is done, the index only costs some writing. If this fails, the next call
-	// does it.
-	err := pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{}, func(tx pgx.Tx) error { return dropOld(ctx, tx) })
-	if err != nil {
-		return applied, fmt.Errorf("the database schema is migrated, but an index that nobody uses any more is still there; the next migration removes it: %w", err)
+		applied = append(applied, now...)
 	}
 	return applied, nil
 }
 
-// step is how far MigratePostgres has got.
-type step struct {
-	version, parts int  // of the migration to this version, so many are done
-	done           bool // the tables are at Version
-	empty          bool // there were none before, so there is no name in them
-	left           bool // an index that has to go
-}
-
-// migratePostgres does what goes in one transaction, and returns how far that is and
-// the versions that are reached with it.
-func migratePostgres(ctx context.Context, tx pgx.Tx, at step, onlyNew bool) (_ step, applied []int, _ error) {
+// stepPostgres does what goes in one transaction. It returns the versions that are reached
+// with it, and whether nothing is left to do.
+func (s source) stepPostgres(ctx context.Context, tx pgx.Tx, onlyNew bool) (applied []int, done bool, _ error) {
 	var target *string
 	if err := tx.QueryRow(ctx, `SELECT current_schema()::text`).Scan(&target); err != nil {
-		return at, nil, err
+		return nil, false, err
 	}
 	if target == nil {
-		return at, nil, errors.New("the connection's search_path names no existing schema to create tables in")
+		return nil, false, errors.New("the connection's search_path names no existing schema to create tables in")
 	}
 	// One lock per Postgres schema, so separate installations in one
 	// database don't wait for each other.
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1, oid::int) FROM pg_catalog.pg_namespace WHERE nspname = $2`,
 		MigrationLock, *target); err != nil {
-		return at, nil, err
+		return nil, false, err
 	}
 	found, err := installedPostgres(ctx, tx)
 	if err != nil {
-		return at, nil, err
+		return nil, false, err
 	}
-	todo, err := migrations("postgres", found, onlyNew)
+	todo, err := s.migrations("postgres", found, onlyNew)
 	if err != nil {
-		return at, nil, err
+		return nil, false, err
 	}
-	if found == 0 { // nobody else sees the tables yet
+	if len(todo) == 0 {
+		_, err := tx.Exec(ctx, addInstallationPostgres)
+		return nil, true, err
+	}
+	if found == 0 {
 		if _, err := tx.Exec(ctx, `CREATE TABLE botcore_schema (
 			version    integer PRIMARY KEY,
 			applied_at timestamptz NOT NULL DEFAULT clock_timestamp())`); err != nil {
-			return at, nil, err
+			return nil, false, err
 		}
-		for _, m := range todo {
-			if err := apply(ctx, tx, m, m.sql, true); err != nil {
-				return at, nil, err
-			}
-			applied = append(applied, m.version)
-		}
-		if _, err := tx.Exec(ctx, addPageKeyPostgres); err != nil {
-			return at, nil, err
-		}
-		return step{done: true, empty: true}, applied, dropOld(ctx, tx)
+	} else {
+		todo = todo[:1] // the others have a transaction each, and so has the last look
 	}
-	if len(todo) > 0 {
-		m := todo[0]
-		if m.version != at.version {
-			at = step{version: m.version} // another instance may have done the one before
+	for _, m := range todo {
+		if _, err := tx.Exec(ctx, m.sql); err != nil {
+			return nil, false, fmt.Errorf("migration %d: %w", m.version, err)
 		}
-		parts := strings.Split(m.sql, nextTransaction)
-		last := at.parts == len(parts)-1
-		if err := apply(ctx, tx, m, parts[at.parts], last); err != nil {
-			return at, nil, err
+		if _, err := tx.Exec(ctx, `INSERT INTO botcore_schema (version) VALUES ($1)`, m.version); err != nil {
+			return nil, false, err
 		}
-		if last {
-			applied = []int{m.version}
-		}
-		at.parts++
-		return at, applied, nil
+		applied = append(applied, m.version)
 	}
-	// The tables are at Version, and what the migrations had locked is free again.
-	if _, err := tx.Exec(ctx, addPageKeyPostgres); err != nil {
-		return at, nil, err
-	}
-	at.done = true
-	return at, applied, tx.QueryRow(ctx, `SELECT to_regclass('threads_scope_old') IS NOT NULL`).Scan(&at.left)
-}
-
-// apply runs a migration or a part of it, and writes the version down with the last.
-func apply(ctx context.Context, tx pgx.Tx, m migration, sql string, last bool) error {
-	if _, err := tx.Exec(ctx, sql); err != nil {
-		return fmt.Errorf("migration %d: %w", m.version, err)
-	}
-	if !last {
-		return nil
-	}
-	_, err := tx.Exec(ctx, `INSERT INTO botcore_schema (version) VALUES ($1)`, m.version)
-	return err
-}
-
-func dropOld(ctx context.Context, tx pgx.Tx) error {
-	_, err := tx.Exec(ctx, `DROP INDEX IF EXISTS threads_scope_old`)
-	return err
+	return applied, found == 0, nil
 }
 
 // CheckPostgres returns a model.SchemaError if the database is not at Version.

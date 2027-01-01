@@ -2,88 +2,37 @@ package ops
 
 import (
 	"context"
-	"sync/atomic"
+	"slices"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
-	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
-// nameThread gives the names of a new thread their identifiers, if the database can't.
-func nameThread(ctx context.Context, t Tx, th model.Thread) error {
-	if name := t.Dialect().NameThread; name != nil {
-		return name(ctx, t, th)
-	}
-	return nil
-}
-
-// Names lists the names of tenants and runtimes with their identifiers. It needs its
-// PageKey.
-type Names struct {
-	// PageKey reads the installation's key, as store.Store's PageKey.
-	PageKey func(context.Context) ([]byte, error)
-	// ids makes the identifiers. Nil until the first one is needed.
-	ids atomic.Pointer[model.NameIDs]
-}
-
-// Known is what store.Store's KnownNames returns. query asks for the names, and is
-// each store's own, because each needs another one to use its indexes.
-func (n *Names) Known(ctx context.Context, r Reader, inTx InTx, f store.NameFilter, query string, args []any) ([]model.KnownName, error) {
-	ids := n.ids.Load()
-	if ids == nil {
-		key, err := n.PageKey(ctx)
-		if err != nil {
-			return nil, err
-		}
-		n.ids.CompareAndSwap(nil, model.NewNameIDs(key))
-		ids = n.ids.Load()
-	}
-	if len(f.IDs) > 0 {
-		if err := n.storeIDs(ctx, r, inTx, f.Kind); err != nil {
-			return nil, err
-		}
-	}
-	var out []model.KnownName
-	var name string
-	err := r.Each(ctx, []any{&name}, func() { out = append(out, model.KnownName{ID: ids.Of(f.Kind, name), Name: name}) }, query, args...)
+// Known is what store.Store's KnownNames returns. query asks for the names and their
+// identifiers, and is each store's own, because each needs another one to use its indexes.
+func Known(ctx context.Context, r Reader, query string, args []any) (out []model.KnownName, err error) {
+	var n model.KnownName
+	err = r.Each(ctx, []any{&n.Name, &n.ID}, func() { out = append(out, n) }, query, args...)
 	return out, r.Dialect().Err(ctx, err)
 }
 
-var (
-	missingIDs = SQL(`SELECT name FROM known_names WHERE kind = $1 AND id IS NULL ORDER BY name LIMIT $2`)
-	// Two that do this at once lock the names in the same order.
-	lockMissingIDs = SQL(`SELECT name FROM known_names WHERE kind = $1 AND id IS NULL ORDER BY name LIMIT $2 {lock known_names}`)
-	storeID        = SQL(`UPDATE known_names SET id = $3 WHERE kind = $1 AND name = $2`)
-)
-
-// missingAtOnce is how many names one transaction gives their identifiers.
-const missingAtOnce = 1000
-
-// storeIDs gives those names their identifiers that have none yet, before somebody looks
-// for some. They are stored with a new thread, so there are only such names if the key of
-// the installation was lost meanwhile, or on SQLite, if an instance of an older version
-// created the thread. A migration does the same for all names.
-func (n *Names) storeIDs(ctx context.Context, r Reader, inTx InTx, kind model.NameKind) error {
-	for {
-		missing := false
-		if err := each(ctx, r, []any{new(string)}, func() { missing = true }, missingIDs, string(kind), 1); err != nil || !missing {
-			return r.Dialect().Err(ctx, err)
+// NameIDs is store.Store's NameIDs. find reads the names and identifiers of the kind $1 for
+// the names $2, and add stores those that are missing, in the order of their names.
+func NameIDs(ctx context.Context, r Reader, inTx InTx, kind model.NameKind, names []string, adds bool, find, add string) (map[string]string, error) {
+	out := make(map[string]string, len(names))
+	read := func() error {
+		found, err := Known(ctx, r, find, []any{string(kind), names})
+		for _, n := range found {
+			out[n.Name] = n.ID
 		}
-		key, err := n.PageKey(ctx) // the one that the database has now, as in a migration
-		if err != nil {
-			return err
-		}
-		ids := model.NewNameIDs(key)
-		if err := inTx(ctx, func(t Tx) error {
-			var name string
-			var stmts []Stmt
-			if err := each(ctx, t, []any{&name}, func() {
-				stmts = append(stmts, Stmt{Query: t.Dialect().Text(storeID), Args: []any{string(kind), Key(name), ids.Of(kind, name)}})
-			}, lockMissingIDs, string(kind), missingAtOnce); err != nil || len(stmts) == 0 {
-				return err
-			}
-			return t.All(ctx, stmts...)
-		}); err != nil {
-			return err
-		}
+		return err
 	}
+	if err := read(); err != nil || !adds || len(out) == len(names) {
+		return out, err
+	}
+	missing := slices.DeleteFunc(slices.Clone(names), func(n string) bool { _, ok := out[n]; return ok })
+	slices.Sort(missing) // two that do this at once wait for each other in one direction only
+	if err := inTx(ctx, func(t Tx) error { _, err := t.Do(ctx, add, string(kind), missing); return err }); err != nil {
+		return nil, r.Dialect().Err(ctx, err)
+	}
+	return out, read() // another one's, where somebody was faster
 }

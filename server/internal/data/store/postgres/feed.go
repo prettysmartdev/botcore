@@ -55,6 +55,13 @@ func newBegins(idle, lock time.Duration) begins {
 	return begins{plain: plain, appending: plain + ";\n	" + lockAppend}
 }
 
+// theFeed is the one row of the table feed, as f. Postgres has no statistics of a
+// table with a single row, because autovacuum doesn't look at one, and takes it for
+// hundreds of rows. Without the limit it expects that many times the work from a query
+// that joins it, and compiles the query first, which takes a thousand times as long as to
+// run it.
+const theFeed = `(SELECT * FROM feed LIMIT 1) f`
+
 // horizonQuery finds the transaction id up to which the feed can be read. A
 // writer is a transaction that has the append lock. This statement
 //
@@ -101,7 +108,7 @@ var horizonQuery = fmt.Sprintf(`WITH a AS MATERIALIZED (
 			WHERE NOT EXISTS (SELECT FROM b WHERE b.locktype = 'transactionid' AND b.id = x::text::bigint & 4294967295)
 				AND pg_xact_status(x) = 'in progress')
 		END)
-	FROM a, feed f`, schema.AppendLock)
+	FROM a, `+theFeed, schema.AppendLock)
 
 // recorded and current are the history that the generation belongs to, in a row f
 // of feed, and the one that the database has now, in h from botcore_history. The
@@ -123,7 +130,7 @@ func feedPage(from string) string {
 				pg_snapshot_xmax(pg_current_snapshot())::text::bigint + f.pos_offset AS newest, f.deletes,
 				f.moved OR f.cluster IS DISTINCT FROM h.cluster AS moved, pg_is_in_recovery() AS replays,
 				` + recorded + ` IS DISTINCT FROM ` + current + ` AS other
-			FROM feed f, botcore_history('events') h
+			FROM ` + theFeed + `, botcore_history('events') h
 		)
 		SELECT h.generation, h.horizon, h.newest, h.moved, h.replays, h.other, h.deletes, coalesce((SELECT max(pos) FROM events), 0) AS last,
 			coalesce(e.pos, 0), coalesce(e.thread_id::text, ''), coalesce(e.seq, 0), coalesce(e.turn_id::text, ''),
@@ -206,6 +213,9 @@ const noThread = "00000000-0000-0000-0000-000000000000"
 
 // errAgain says that the generation was raised while a page was being read.
 var errAgain = errors.New("the generation was raised meanwhile")
+
+// errFull ends the read of a page that has enough data.
+var errFull = errors.New("the page is full")
 
 // horizon is how far the feed can be read, in the generation it was found in.
 type horizon struct{ generation, id int64 }
@@ -296,7 +306,9 @@ func page(ctx context.Context, pool *pgxpool.Pool, h horizon, query string, afte
 		thread = noThread
 	}
 	query = strings.ReplaceAll(query, ":limit", strconv.Itoa(max(limit, 0)))
-	rows, err := pool.Query(ctx, query, append([]any{after.N, thread, after.Seq, h.id}, args...)...)
+	reading, stop := context.WithCancel(ctx)
+	defer stop()
+	rows, err := pool.Query(reading, query, append([]any{after.N, thread, after.Seq, h.id}, args...)...)
 	if err != nil {
 		return store.Page{}, dbErr(ctx, err)
 	}
@@ -306,8 +318,8 @@ func page(ctx context.Context, pool *pgxpool.Pool, h horizon, query string, afte
 	var data []byte
 	var scope string
 	var moved, replays, other, covered bool
-	read := 0
-	if _, err := pgx.ForEachRow(rows, []any{&p.Generation, &p.End.N, &newest, &moved, &replays, &other, &p.Deletes, &last, &e.At.N, &e.At.Thread, &e.At.Seq, &e.TurnID,
+	read, size := 0, 0
+	_, err = pgx.ForEachRow(rows, []any{&p.Generation, &p.End.N, &newest, &moved, &replays, &other, &p.Deletes, &last, &e.At.N, &e.At.Thread, &e.At.Seq, &e.TurnID,
 		&e.StepKey, &e.Type, &e.ID, &data, &e.Time, &scope, &e.Root, &covered}, func() error {
 		if e.At.Seq == 0 {
 			return nil // the page is empty
@@ -318,8 +330,14 @@ func page(ctx context.Context, pool *pgxpool.Pool, h horizon, query string, afte
 			e.ThreadID, e.Seq, e.Data, e.Scope = e.At.Thread, e.At.Seq, slices.Clone(data), model.ParseScope(scope)
 			p.Events = append(p.Events, e)
 		}
+		if size += len(data); size >= store.PageBytes {
+			stop() // or pgx takes in the rest of the rows. It costs the connection.
+			return errFull
+		}
 		return nil
-	}); err != nil {
+	})
+	full := errors.Is(err, errFull)
+	if err != nil && !full {
 		return store.Page{}, dbErr(ctx, err)
 	}
 	switch {
@@ -335,7 +353,7 @@ func page(ctx context.Context, pool *pgxpool.Pool, h horizon, query string, afte
 		return store.Page{}, changed(ctx, pool, p.Generation, true)
 	}
 	p.Stored = model.Position{N: max(last+1, p.End.N)}
-	p.More = limit > 0 && read >= limit
+	p.More = full || limit > 0 && read >= limit
 	if !p.More {
 		p.To = p.End
 	}
@@ -465,10 +483,10 @@ func (s *Store) TextSteps(ctx context.Context, keys []store.TextKey) ([]store.Te
 		// A statement after the one that found the horizon, so it sees what every
 		// writer below the horizon stored. The row of feed is there without any key.
 		rows, err := s.pool.Query(ctx, `SELECT f.generation, f.pos_offset, f.deletes, k.at, coalesce(k.scope, ''), coalesce(k.root, ''), coalesce(k.attempts, 0)
-			FROM feed f LEFT JOIN (
+			FROM `+theFeed+` LEFT JOIN (
 				SELECT k.at, t.scope, t.root_id::text AS root, coalesce((
 					SELECT s.attempts FROM steps s JOIN turns u ON u.id = s.turn_id
-					WHERE u.id = k.turn::uuid AND u.thread_id = t.id AND u.status = 'running'
+					WHERE u.id = k.turn::uuid AND u.thread_id = t.id AND coalesce(u.status, '') = 'running'
 					  AND s.key = k.step AND s.state = 'begun' AND s.epoch = t.epoch), 0) AS attempts
 				FROM unnest($1::bigint[], $2::text[], $3::bigint[], $4::text[], $5::text[], $6::text[]) AS k (at, thread, epoch, owner, turn, step)
 				JOIN threads t ON t.id = k.thread::uuid AND t.epoch = k.epoch AND t.owner = k.owner

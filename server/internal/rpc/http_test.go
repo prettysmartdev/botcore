@@ -150,6 +150,7 @@ func TestWhichTokenToSend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.InstallationKey = dbtest.Key
 	cfg.DatabaseURL = db.URL
 	log := slog.New(slog.DiscardHandler)
 	app, err := command.NewApp(db.Store, cfg, command.AppOptions{Logger: log, TokenTTL: 100 * time.Millisecond})

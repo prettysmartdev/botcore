@@ -30,11 +30,12 @@ func (s *Store) FencedTree(ctx context.Context, l model.Lease, fn func(store.Fen
 }
 
 // family selects the thread $1, its parent and its children with unfinished turns,
-// each once.
+// each once. Most threads have no children, and then it doesn't look at turns: with
+// statistics from a quiet moment, Postgres would read all unfinished ones.
 const family = `SELECT id FROM threads WHERE id = $1
 	UNION SELECT parent_id FROM threads WHERE id = $1 AND parent_id IS NOT NULL
 	UNION SELECT u.thread_id FROM threads p JOIN turns u ON u.root_id = p.root_id AND u.parent_id = p.id
-		WHERE p.id = $1 AND ` + openTurn
+		WHERE p.id = $1 AND (SELECT EXISTS (SELECT FROM threads WHERE parent_id = $1)) AND ` + openTurn
 
 // fenced is Fenced, and with a list of threads to lock it is FencedTree.
 func (s *Store) fenced(ctx context.Context, l model.Lease, tree string, fn func(store.Fenced) error) error {

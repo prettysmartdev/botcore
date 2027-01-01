@@ -421,6 +421,9 @@ metadata:
 spec:
   image: "ghcr.io/prettysmartdev/botcore:0.0.0-dev"
   imagePullPolicy: IfNotPresent
+  installationKeySecret:
+    key: key
+    name: botcore-installation-key
   database:
     urlSecret:
       name: botcore-database

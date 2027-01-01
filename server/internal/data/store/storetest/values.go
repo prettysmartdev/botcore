@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -16,7 +17,8 @@ func testValues(t *suite) {
 			return f.PutStep(t.ctx, model.Step{TurnID: turn, Key: "v", State: model.StepDone, Value: json.RawMessage(value)})
 		})
 	}
-	for _, good := range []string{`{"bb": [1, -2.50, 1e3], "a": "\ud83d\ude00 \u00e9 \\u0000"}`, `{"a": 1, "a": 2}`, `null`} {
+	floats := "[" + strings.Repeat("1e-10, -2.5e+20, ", 1000) + "5e-324]"
+	for _, good := range []string{floats, `{"bb": [1, -2.50, 1e3], "a": "\ud83d\ude00 \u00e9 \\u0000"}`, `{"a": 1, "a": 2}`, `null`} {
 		t.ok(step(good))
 		t.fenced(l, func(f store.Fenced) {
 			s, err := f.Step(t.ctx, turn, "v")
@@ -27,7 +29,7 @@ func testValues(t *suite) {
 	for _, extreme := range []string{`1e131071`, `1e-16383`, `0e400000`} {
 		t.ok(step(extreme))
 	}
-	for _, bad := range []string{`{`, `"\u0000"`, `"\ud83d"`, "\"\xff\"", `1e131072`, `{"n": [1e400000]}`, `1e-16384`, `0e-400000`} {
+	for _, bad := range []string{`{`, `"\u0000"`, `"\ud83d"`, "\"\xff\"", `1e131072`, `{"n": [1e400000]}`, `1e-16384`, `0e-400000`, `[1e131071, 1e131071]`} {
 		t.is(step(bad), model.ErrInvalid)
 		data := json.RawMessage(bad)
 		for _, write := range []func(store.Fenced) error{

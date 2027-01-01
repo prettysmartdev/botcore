@@ -2,13 +2,14 @@
 // Linux, macOS and Windows. The binary and the packages are built from this copy and take the place
 // of a release's.
 //
-//   go       botcore dev and the starter of botcore init, in a Go project
+//   go       botcore dev and the starter of botcore new, in a Go project
 //   npm      the same in a new npm project, with npx and the packed packages, and the test helper
-//   upgrade  botcore dev on the database that an earlier version left: testdata/schema-100.db.gz
-//            has a thread for the runtime "echo", with one turn that is done and one that waits.
-//            A release that has a new schema adds the file of the one before it.
+//   old      botcore dev on a database from before the first release, testdata/schema-100.db.gz:
+//            it changes nothing in it and names --reset, which begins anew. There is no upgrade
+//            to try yet. A release that has a new schema adds the file of the one before it, and
+//            a part that upgrades that.
 //
-// Usage: node localrun.mjs [--binary PATH] [go] [npm] [upgrade]
+// Usage: node localrun.mjs [--binary PATH] [go] [npm] [old]
 
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
@@ -27,11 +28,11 @@ import { pack } from "../release/pack.mjs";
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const windows = process.platform === "win32";
 const exe = windows ? ".exe" : "";
-const old = { schema: 100, file: "schema-100.db.gz", thread: "e13b4978-9425-4801-92c1-cd07cb6c9a98" };
+const old = { schema: 100, file: "schema-100.db.gz" };
 
 const { values, positionals } = parseArgs({ options: { binary: { type: "string" } }, allowPositionals: true });
-const parts = positionals.length > 0 ? positionals : ["go", "npm", "upgrade"];
-for (const part of parts) assert.ok(["go", "npm", "upgrade"].includes(part), `there is no part ${part}`);
+const parts = positionals.length > 0 ? positionals : ["go", "npm", "old"];
+for (const part of parts) assert.ok(["go", "npm", "old"].includes(part), `there is no part ${part}`);
 
 const work = realpathSync.native(mkdtempSync(join(tmpdir(), "botcore-localrun-")));
 const programs = new Set();
@@ -144,7 +145,7 @@ function goStarter(binary) {
   if (starter) return starter;
   const project = join(work, "go-app");
   mkdirSync(project);
-  run(project, binary, ["init", "--lang", "go"]);
+  run(project, binary, ["new", "--lang", "go"]);
   const module = "github.com/prettysmartdev/botcore";
   const here = ["proto", "sdk"].flatMap((name) => ["-replace", `${module}/${name}=${join(root, name)}`]);
   run(project, "go", ["mod", "edit", ...here], { GOWORK: "off" });
@@ -186,7 +187,7 @@ async function inNPM() {
   run(project, "npm", ["install", sdk]);
   run(project, "npm", ["install", "--save-dev", cli], env);
   // From here on there is no release to fetch from: the install has done it.
-  run(project, "npx", ["botcore", "init", "--lang", "ts"]);
+  run(project, "npx", ["botcore", "new", "--lang", "ts"]);
   const { program: botcore } = await dev(project, "npx", ["botcore", "dev"]);
   const runner = new Program(project, "npm", ["run", "starter:runner"]);
   assert.match(run(project, "npm", ["run", "starter:client", "--", "Hello there"]), /You said: Hello there/);
@@ -219,50 +220,37 @@ setInterval(() => {}, 1000);
   await until("botcore to stop", killed, () => fetch(url).then(() => undefined, () => true), true);
 }
 
-async function upgrade(binary) {
-  const { program } = goStarter(binary);
+async function onOld(binary) {
   const project = join(work, "old-app");
+  const database = join(project, ".botcore", "dev.db");
   mkdirSync(join(project, ".botcore"), { recursive: true });
   writeFileSync(join(project, ".botcore", "dev.lock"), ""); // by which botcore dev knows its own directory
-  writeFileSync(join(project, ".botcore", "dev.db"), gunzipSync(readFileSync(new URL(`testdata/${old.file}`, import.meta.url))));
-  const schema = JSON.parse(run(project, binary, ["version", "--json"])).schema_version;
-  assert.ok(schema > old.schema, `testdata/${old.file} is not older than this botcore, whose schema is ${schema}`);
+  const before = gunzipSync(readFileSync(new URL(`testdata/${old.file}`, import.meta.url)));
+  writeFileSync(database, before);
   const check = () => {
     const { stdout } = spawnSync(binary, ["doctor", "--json"], { cwd: project, env: clean, encoding: "utf8", timeout: 60_000 });
     return JSON.parse(stdout).checks.find((c) => c.name === "schema");
   };
+  const says = new RegExp(`layout ${old.schema} of a botcore from before the first release`);
   const refused = check();
   assert.equal(refused.status, "failed", refused.message);
-  assert.match(refused.message, new RegExp(`\\b${old.schema}\\b.*\\b${schema}\\b`));
-  const { program: botcore, values: env } = await dev(project, binary, ["dev"]);
-  assert.deepEqual([check().status, check().message.includes(` ${schema},`)], ["ok", true]);
-  const call = async (method, body) => {
-    const answer = await fetch(`${env.BOTCORE_URL}/botcore.v1.ClientService/${method}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "Botcore-Protocol-Version": "2", Authorization: `Bearer ${env.BOTCORE_TOKEN}` },
-      body: JSON.stringify(body),
-    });
-    const got = await answer.json();
-    assert.equal(answer.status, 200, JSON.stringify(got));
-    return got;
-  };
-  // The lists need what version 101 adds.
-  assert.deepEqual((await call("ListThreads", {})).threads.map((t) => t.id), [old.thread]);
-  await call("ListRunners", {});
-  const said = async () => {
-    const body = await call("ListEvents", { threadId: old.thread });
-    const texts = body.events.filter((e) => e.type === "step.text").map((e) => JSON.parse(Buffer.from(e.data, "base64")).text);
-    return { text: texts.join(""), ends: body.events.filter((e) => e.type === "turn.ended").length };
-  };
-  const before = await said();
-  assert.deepEqual([before.text, before.ends], ["You said: before the upgrade", 1]);
-  const runner = new Program(project, program, ["runner"]);
-  const after = await until("the turn that waited", runner, async () => {
-    const now = await said();
-    return now.ends === 2 ? now : undefined;
+  assert.match(refused.message, says);
+  const first = new Program(project, binary, ["dev"]);
+  assert.equal(await until("the end", first, () => first.ended, true), 1, first.output);
+  programs.delete(first);
+  assert.match(first.output, says);
+  assert.match(first.output, /start with --reset/);
+  assert.ok(readFileSync(database).equals(before), "the old database was changed");
+
+  const { program: botcore, values: env } = await dev(project, binary, ["dev", "--reset"]);
+  assert.equal(check().status, "ok");
+  const answer = await fetch(`${env.BOTCORE_URL}/botcore.v1.ClientService/ListThreads`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Botcore-Protocol-Version": "2", Authorization: `Bearer ${env.BOTCORE_TOKEN}` },
+    body: "{}",
   });
-  assert.match(after.text, /before the upgrade.*You said: after the upgrade/);
-  await stopped(runner);
+  assert.equal(answer.status, 200);
+  assert.deepEqual((await answer.json()).threads ?? [], []);
   await stopped(botcore);
 }
 
@@ -271,7 +259,7 @@ try {
   const binary = build();
   if (parts.includes("go")) await inGo(binary);
   if (parts.includes("npm")) await inNPM();
-  if (parts.includes("upgrade")) await upgrade(binary);
+  if (parts.includes("old")) await onOld(binary);
   console.log(`localrun: ${parts.join(", ")} work`);
 } catch (err) {
   console.error(err);

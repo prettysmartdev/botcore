@@ -602,6 +602,39 @@ func TestPauseTimeout(t *testing.T) {
 	})
 }
 
+// A person at a terminal sees that the runner has found botcore, and why it doesn't stop at
+// once if botcore is gone.
+func TestWhatIsSaidAtTheStartAndTheEnd(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		var down atomic.Bool
+		b := &box{}
+		s := wiretest.InMemory(wiretest.Hooks{SaveRefs: func(wire.Lease, wire.Save) error {
+			if down.Load() {
+				return core.ErrUnavailable
+			}
+			return nil
+		}})
+		var connected, waiting atomic.Bool
+		stop := start(t, s, b, warm, func(c *runtime.Config) {
+			c.Logger = slog.New(slog.NewMultiHandler(
+				tell{"connected to botcore", func() { connected.Store(true) }},
+				tell{"still stopping: waiting until the turns have stopped and botcore has the threads back", func() { waiting.Store(true) }}))
+		})
+		wiretest.Wait(t, "the runner to say that it is connected", connected.Load)
+		s.Assign(on("th", 1, "t1", longTTL))
+		wiretest.Wait(t, "the thread to be idle", func() bool { return len(s.Ends()) == 1 })
+		down.Store(true)
+		begun := time.Now()
+		stopped := make(chan struct{})
+		go func() { stop(); close(stopped) }()
+		wiretest.Wait(t, "the runner to say what it waits for", waiting.Load)
+		if d := time.Since(begun); d > 5*time.Second {
+			t.Errorf("it said so after %v", d)
+		}
+		<-stopped
+	})
+}
+
 // A Pause that ignores its context can't hold the thread forever.
 func TestPauseThatHangs(t *testing.T) {
 	bubble(t, func(t *testing.T) {

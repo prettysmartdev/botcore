@@ -160,6 +160,14 @@ func (d *Dev) prepare(ctx context.Context) error {
 			return &Error{Code: CodeUnavailable, Message: fmt.Sprintf("can't remove the database: %v", err), Fix: "close every program that has the file open"}
 		}
 	}
+	// The key of this project's botcore, which it makes at the first start. It is in
+	// no variable, so the runners that are started from here don't get it.
+	key, err := d.dir.Key()
+	if err != nil {
+		return &Error{Code: CodeInvalid, Message: fmt.Sprintf("can't use the installation key of botcore dev: %v", err),
+			Fix: "start with --reset, which deletes " + d.dir.KeyFile() + " with the database and all its threads"}
+	}
+	d.cfg.InstallationKey = key
 	d.cfg.DatabaseURL = "sqlite:" + d.dir.Database()
 	if d.o.Postgres != "" {
 		d.cfg.DatabaseURL = d.o.Postgres

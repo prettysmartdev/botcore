@@ -8,6 +8,7 @@ package schema
 
 import (
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"path"
@@ -38,42 +39,48 @@ func checkVersion(found int, err error) error {
 //go:embed migrations
 var files embed.FS
 
+// source is where the migrations are, and the version that they end with. Tests have
+// others, with versions after this build's.
+type source struct {
+	files fs.FS
+	last  int
+}
+
+// shipped are the migrations of this build.
+var shipped = source{files, Version}
+
 // A migration brings a database to a version.
 type migration struct {
 	version int
 	sql     string
 }
 
-// PageKeyQuery reads the key that seals page tokens, on every database.
-const PageKeyQuery = `SELECT page_key FROM installation`
-
-// Every migration to Version also makes that key if it isn't there. Builds from
-// before the first release had a version 101 without it, and rows can get lost when
-// others are restored. As long as this isn't done, no instance can seal a token, so
-// no token is lost by it.
+// Every call that migrates also makes the table of the installation if it isn't there, as
+// the first migration does: it can get lost when others are restored. Its row is the check
+// value of the installation's key, which the first instance that starts stores. A
+// migration has no key and stores none.
 const (
-	addPageKeyPostgres = `CREATE TABLE IF NOT EXISTS installation (
-			one      boolean PRIMARY KEY DEFAULT true CHECK (one),
-			page_key bytea NOT NULL CHECK (octet_length(page_key) = 32));
-		INSERT INTO installation (page_key) VALUES (sha256(uuid_send(gen_random_uuid()) || uuid_send(gen_random_uuid()))) ON CONFLICT DO NOTHING`
-	addPageKeySQLite = `CREATE TABLE IF NOT EXISTS installation (
-			one      INTEGER PRIMARY KEY DEFAULT 1 CHECK (one = 1),
-			page_key BLOB NOT NULL CHECK (length(page_key) = 32)) STRICT;
-		INSERT INTO installation (one, page_key) VALUES (1, randomblob(32)) ON CONFLICT DO NOTHING`
+	addInstallationPostgres = `CREATE TABLE IF NOT EXISTS installation (
+			one       boolean PRIMARY KEY DEFAULT true CHECK (one),
+			key_check bytea NOT NULL CHECK (octet_length(key_check) = 32))`
+	addInstallationSQLite = `CREATE TABLE IF NOT EXISTS installation (
+			one       INTEGER PRIMARY KEY DEFAULT 1 CHECK (one = 1),
+			key_check BLOB NOT NULL CHECK (length(key_check) = 32)) STRICT`
 )
 
 // migrations returns what a database at version found still needs, in
-// order. A database newer than Version, or with a layout from before the first
+// order. A database newer than the last one, or with a layout from before the first
 // migration, is an error. With onlyNew, so is an older one that has tables.
 //
-// The files of a database are numbered from first up to Version with none
+// The files of a database are numbered from first up to the last with none
 // missing.
-func migrations(database string, found int, onlyNew bool) ([]migration, error) {
-	if wrong := (&model.SchemaError{Found: found}); found > Version || wrong.Is(model.ErrOldLayout) || onlyNew && 0 < found && found < Version {
+func (s source) migrations(database string, found int, onlyNew bool) ([]migration, error) {
+	wrong := &model.SchemaError{Found: found}
+	if found > s.last || errors.Is(wrong, model.ErrOldLayout) || onlyNew && 0 < found && found < s.last {
 		return nil, wrong
 	}
 	dir := path.Join("migrations", database)
-	entries, err := fs.ReadDir(files, dir)
+	entries, err := fs.ReadDir(s.files, dir)
 	if err != nil {
 		return nil, err
 	}
@@ -84,7 +91,7 @@ func migrations(database string, found int, onlyNew bool) ([]migration, error) {
 		if v, err := strconv.Atoi(number); err != nil || v != next {
 			return nil, fmt.Errorf("migration %d for %s is missing: found %s in its place", next, database, e.Name())
 		}
-		sql, err := fs.ReadFile(files, path.Join(dir, e.Name()))
+		sql, err := fs.ReadFile(s.files, path.Join(dir, e.Name()))
 		if err != nil {
 			return nil, err
 		}
@@ -93,7 +100,7 @@ func migrations(database string, found int, onlyNew bool) ([]migration, error) {
 		}
 		next++
 	}
-	if next != Version+1 {
+	if next != s.last+1 {
 		return nil, fmt.Errorf("migration %d for %s is missing", next, database)
 	}
 	return out, nil

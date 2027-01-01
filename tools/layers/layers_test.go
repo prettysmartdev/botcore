@@ -17,6 +17,11 @@ func TestCheck(t *testing.T) {
 		{"outside botcore", "server/driver", "!github.com/jackc/pgx/v5", true, true},
 		{"similar prefix is outside botcore", "server/driver", "!github.com/prettysmartdev/botcorex", true, true},
 
+		{"no curve of NIST's old ones", "server/internal/data/instkey", "!crypto/ed25519", false, true},
+		{"no MD5", "sdk/runtime", "!crypto/md5", false, true},
+		{"nothing beside the standard library", "server/internal/engine/bus", "!golang.org/x/crypto/chacha20poly1305", false, true},
+		{"what NIST recommends", "server/internal/data/instkey", "!crypto/mldsa", true, true},
+
 		{"driver imports nothing", "server/driver", "server/internal/data/model", false, false},
 		{"token imports nothing", "server/token", "server/internal/data/model", false, false},
 		{"command uses token", "server/internal/command", "server/token", true, true},
@@ -79,7 +84,7 @@ func TestCheck(t *testing.T) {
 		{"main not postgres", "server/cmd/botcore", "server/internal/data/store/postgres", false, false},
 		{"main not engine", "server/cmd/botcore", "server/internal/engine", false, false},
 		{"main not model", "server/cmd/botcore", "server/internal/data/model", false, false},
-		{"main not proto", "server/cmd/botcore", "proto/gen/botcore/v1", false, false},
+		{"main not proto", "server/cmd/botcore", "proto/gen/botcore/v1", false, true},
 
 		{"library uses instance", "server", "server/internal/instance", true, true},
 		{"library not rpc", "server", "server/internal/rpc", false, false},
@@ -87,6 +92,24 @@ func TestCheck(t *testing.T) {
 		{"library uses proto in tests", "server", "proto/gen/botcore/v1", false, true},
 		{"library not database", "server", "server/internal/data/database", false, false},
 		{"library not sdk", "server", "sdk/client", false, false},
+
+		{"keys import nothing", "server/internal/data/instkey", "server/internal/data/model", false, false},
+		{"settings use the installation key", "server/internal/data/config", "server/internal/data/instkey", true, true},
+		{"engine uses the installation key", "server/internal/engine/bus", "server/internal/data/instkey", true, true},
+		{"command uses the installation key", "server/internal/command", "server/internal/data/instkey", true, true},
+		{"cli uses the installation key", "server/internal/cli", "server/internal/data/instkey", true, true},
+		{"rpc not the installation key", "server/internal/rpc", "server/internal/data/instkey", false, true},
+		{"main not the installation key", "server/cmd/botcore", "server/internal/data/instkey", false, true},
+		{"library uses the public key", "server", "server/installation", true, true},
+		{"library uses the installation key", "server", "server/internal/data/instkey", true, true},
+		{"public key uses the installation key", "server/installation", "server/internal/data/instkey", true, true},
+		{"public key not model", "server/installation", "server/internal/data/model", false, false},
+		{"public key not config", "server/installation", "server/internal/data/config", false, false},
+		{"public key not the library", "server/installation", "server", false, false},
+		{"test helper uses the public key", "server/botcoretest", "server/installation", true, true},
+		{"test helper not the key below it", "server/botcoretest", "server/internal/data/instkey", false, false},
+		{"example uses the public key", "example/cmd/embedded", "server/installation", true, true},
+		{"sdk not the public key", "sdk/client", "server/installation", false, false},
 
 		{"test helper uses the library", "server/botcoretest", "server", true, true},
 		{"test helper not instance", "server/botcoretest", "server/internal/instance", false, false},
@@ -171,6 +194,11 @@ func TestCheck(t *testing.T) {
 		{"acp not openresponses", "sdk/acp", "sdk/openresponses", false, false},
 		{"runtime not acp", "sdk/runtime", "sdk/acp", false, false},
 
+		{"operator uses token", "operator/internal/controller", "server/token", true, true},
+		{"operator uses the installation key", "operator/internal/controller", "server/installation", true, true},
+		{"operator not the keys below it", "operator/internal/controller", "server/internal/data/instkey", false, false},
+		{"operator not server", "operator/internal/controller", "server", false, false},
+
 		{"example uses sdk", "example/runner", "sdk/runtime", true, true},
 		{"example embeds the server", "example/cmd/embedded", "server", true, true},
 		{"example uses driver", "example", "server/driver", true, true},
@@ -201,7 +229,7 @@ func TestCheck(t *testing.T) {
 				}
 				// A message is only useful if it names both ends.
 				for _, m := range got {
-					if !strings.Contains(m, tt.from) || !strings.Contains(m, tt.imp) {
+					if !strings.Contains(m, tt.from) || !strings.Contains(m, strings.TrimPrefix(tt.imp, "!")) {
 						t.Errorf("message doesn't name the package and the import: %s", m)
 					}
 				}

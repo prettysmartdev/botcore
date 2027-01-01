@@ -136,6 +136,9 @@ func (q *Builtin) Run(ctx context.Context, n int, next driver.Next) error {
 
 func (q *Builtin) sweep(ctx context.Context, n int, next driver.Next) {
 	places := pace.NewPlaces(n)
+	at := &inHand{threads: map[string]bool{}, nudge: q.nudge}
+	var all sync.WaitGroup
+	defer all.Wait()
 	pace.Poller{Every: q.opts.Sweep, Nudge: q.nudge, Log: q.opts.Logger, Doing: "looking for ready threads"}.Run(ctx, func(ctx context.Context) (bool, error) {
 		more := 0
 		if q.opts.Paused != nil {
@@ -166,19 +169,64 @@ func (q *Builtin) sweep(ctx context.Context, n int, next driver.Next) {
 		}
 		var wg sync.WaitGroup
 		for _, w := range wakes {
+			if !at.begin(w.Thread) {
+				continue
+			}
 			if places.Take(ctx) != nil {
+				at.end(w.Thread)
 				break
 			}
 			wg.Go(func() {
 				defer places.Give()
+				defer at.end(w.Thread)
 				if err := next(ctx, w); err != nil && ctx.Err() == nil {
 					q.opts.Logger.Error("queue: looking at a thread", "thread", w.Thread, "err", err)
 				}
 			})
 		}
-		wg.Wait()
+		// A thread can take long, such as one whose parent another transaction has
+		// locked. The others don't wait for it for more than one interval.
+		over := make(chan struct{})
+		all.Go(func() { wg.Wait(); close(over) })
+		limit := time.NewTimer(q.opts.Sweep)
+		defer limit.Stop()
+		select {
+		case <-over:
+		case <-limit.C:
+		}
 		return again, err
 	})
+}
+
+// inHand are the threads that are being looked at. None is looked at twice at once.
+type inHand struct {
+	nudge pace.Nudge
+
+	mu      sync.Mutex
+	threads map[string]bool // whether it was listed again meanwhile
+}
+
+// begin reports false if the thread is in hand already.
+func (h *inHand) begin(thread string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, ok := h.threads[thread]; ok {
+		h.threads[thread] = true
+		return false
+	}
+	h.threads[thread] = false
+	return true
+}
+
+// end has the queue look again if the thread was listed meanwhile: what made it ready
+// then may have come too late for whoever had it in hand.
+func (h *inHand) end(thread string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.threads[thread] {
+		h.nudge.Poke()
+	}
+	delete(h.threads, thread)
 }
 
 // failed ends the span of a look.

@@ -19,6 +19,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/operator/api/v1alpha1"
 	"github.com/prettysmartdev/botcore/operator/internal/render"
+	"github.com/prettysmartdev/botcore/server/installation"
 )
 
 // fingerprintKey is the key of the Secret that render.Fingerprint makes.
@@ -33,6 +34,12 @@ type identity struct {
 	database [3]string
 	// ca changes with the certificate that the database is known by.
 	ca string
+	// key changes with the installation key. Only the reconciler of a Botcore sets it,
+	// because the Jobs for tokens work without that key.
+	key string
+	// sum makes a checksum with the key of the Secret that render.Fingerprint makes. It is
+	// nil if there is none yet.
+	sum func(parts ...string) string
 	// missing says what isn't there. Then the rest is only good for differs.
 	missing string
 }
@@ -41,10 +48,7 @@ type identity struct {
 // pod reads only at its start.
 func (i identity) annotation() string {
 	database := strings.Join(i.database[:], "-")
-	if i.ca == "" {
-		return database
-	}
-	return database + "." + i.ca
+	return database + "." + i.ca + "." + i.key
 }
 
 // differs reports whether the pods of a Deployment were made for another database, as far
@@ -109,7 +113,7 @@ func (r *Base) identify(ctx context.Context, b *v1alpha1.Botcore, makeKey bool) 
 		}
 		return hex.EncodeToString(h.Sum(nil)[:16])
 	}
-	out := identity{missing: missing}
+	out := identity{missing: missing, sum: sum}
 	if read[0] != nil {
 		out.database[0] = sum(read[0]...)
 	}
@@ -121,6 +125,36 @@ func (r *Base) identify(ctx context.Context, b *v1alpha1.Botcore, makeKey bool) 
 		out.ca = sum(read[2]...)
 	}
 	return out, nil
+}
+
+// keyTrouble says why the installation key can't be used, without any part of what is in
+// the Secret.
+type keyTrouble struct{ reason, message string }
+
+// installationKey reads the installation key of b. If it can't be used, there is a
+// keyTrouble. The key is for the moment only: nobody keeps it, and it goes into no status,
+// no Event, no annotation and no log.
+func (r *Base) installationKey(ctx context.Context, b *v1alpha1.Botcore) (installation.Key, *keyTrouble, error) {
+	ref := b.Spec.InstallationKeySecret
+	name := cmp.Or(ref.Key, "key")
+	secret := &corev1.Secret{}
+	if err := r.Live.Get(ctx, client.ObjectKey{Namespace: b.Namespace, Name: ref.Name}, secret); apierrors.IsNotFound(err) {
+		return installation.Key{}, &keyTrouble{"SecretMissing", fmt.Sprintf(
+			"there is no Secret %s, which has the installation key. \"botcore init\" makes one, and the operator never does", ref.Name)}, nil
+	} else if err != nil {
+		return installation.Key{}, nil, err
+	}
+	text := secret.Data[name]
+	if len(text) == 0 {
+		return installation.Key{}, &keyTrouble{"SecretMissing", fmt.Sprintf(
+			"the Secret %s has nothing under the key %s, where the installation key should be", ref.Name, name)}, nil
+	}
+	key, err := installation.ParseKey(string(text))
+	if err != nil { // it has no part of the text
+		return installation.Key{}, &keyTrouble{"InstallationKeyInvalid", fmt.Sprintf(
+			"what the Secret %s has under the key %s can't be used: %v", ref.Name, name, err)}, nil
+	}
+	return key, nil, nil
 }
 
 // fingerprint returns the key of the checksums, or nil if there is none and it isn't to

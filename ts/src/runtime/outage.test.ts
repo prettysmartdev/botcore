@@ -225,3 +225,24 @@ test("a turn that was accepted after a long time keeps its lease", async (t) => 
   assert.equal(s.saves.length, 0);
   await stop();
 });
+
+// A person at a terminal sees that the runner has found botcore, and why it doesn't stop at once if
+// botcore is gone.
+test("what is said at the start and at the end", async (t) => {
+  const { pass } = clock(t);
+  const said: string[] = [];
+  const info = (message: string) => void said.push(message);
+  const box = new Box();
+  const saveRefs = (): never => {
+    throw unreachable;
+  };
+  const { s, stop } = await start(box, { saveRefs }, { ...warm, logger: { ...logs().logger, info } });
+  await pass("the connection", () => said.includes("connected to botcore"));
+  s.assign(on("th", 1, "t1", longTTL));
+  await pass("the end of the turn", () => s.ends.length === 1);
+  const over = new Gate();
+  void stop().finally(() => over.open());
+  const took = await pass("a word about it", () => said.some((m) => m.startsWith("still stopping")));
+  assert.ok(took < 5_000 && !over.opened, `it came after ${took} ms`);
+  await pass("the runner to stop", () => over.opened);
+});

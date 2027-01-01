@@ -1,4 +1,4 @@
-// The files that `botcore init` writes for TypeScript have no type errors, and work with a
+// The files that `botcore new` writes for TypeScript have no type errors, and work with a
 // `botcore dev` in the same directory. The package is the one of this repository, not a
 // released one.
 
@@ -39,7 +39,7 @@ function start(file: string, args: string[]): ChildProcess {
 }
 
 test("the starter", { skip, timeout: 120_000 }, async () => {
-  await run(bin, ["init", "--lang", "ts"], { cwd: project, env });
+  await run(bin, ["new", "--lang", "ts"], { cwd: project, env });
   mkdirSync(join(project, "node_modules/@botcore"), { recursive: true });
   mkdirSync(join(project, "node_modules/@types"), { recursive: true });
   const link = (name: string, to: string) => symlinkSync(inRepository(to), join(project, "node_modules", name), "junction");

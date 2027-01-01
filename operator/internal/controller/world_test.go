@@ -3,6 +3,8 @@ package controller
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,6 +41,7 @@ import (
 	"github.com/prettysmartdev/botcore/operator/internal/instances"
 	"github.com/prettysmartdev/botcore/operator/internal/render"
 	"github.com/prettysmartdev/botcore/operator/internal/scaling"
+	"github.com/prettysmartdev/botcore/server/installation"
 	"github.com/prettysmartdev/botcore/server/token"
 )
 
@@ -52,6 +55,8 @@ type database struct {
 	// failures is how many migrations fail before one works.
 	failures int
 	tokens   map[string]*stored
+	// key is the installation key whose check value it has. The first instance stores it.
+	key string
 }
 
 type stored struct {
@@ -87,14 +92,17 @@ type world struct {
 	outdated  bool                 // instances say that the tables are newer
 	runtimes  map[string]scaling.Load
 	loadErr   error
-	names     map[string]string // what the metrics call a runtime. nil: this botcore doesn't say it
-	silent    []string          // installations whose instances never answer
-	unready   bool              // new pods don't get ready
-	byHand    bool              // somebody has a token revoked that pods still use
-	restored  bool              // the database has forgotten tokens, which is not the operator's fault
-	events    *recorder
-	logs      logs
-	logger    logr.Logger
+	// installation is the key that the instances have, and that the Secret has at first.
+	installation installation.Key
+	names        map[string]string       // what the database calls a runtime, where it isn't r_ and the name. nil: this botcore doesn't say it
+	silent       []string                // installations whose instances never answer
+	unready      bool                    // new pods don't get ready
+	trouble      *corev1.ContainerStatus // what such a pod says about its container
+	byHand       bool                    // somebody has a token revoked that pods still use
+	restored     bool                    // the database has forgotten tokens, which is not the operator's fault
+	events       *recorder
+	logs         logs
+	logger       logr.Logger
 
 	// crash is the number of the write at which the operator dies, from 1 on. 0 is never.
 	crash    int
@@ -109,7 +117,8 @@ type world struct {
 
 	tokens sync.Mutex // for those of the databases, which a manager reads from several goroutines
 
-	made []string // every token that the operator has written into a Secret
+	made []string           // every token that the operator has written into a Secret
+	keys []installation.Key // every installation key that was in the Secret
 }
 
 // logs is what the operator has logged. A manager logs from several goroutines.
@@ -136,8 +145,8 @@ func newWorld(t testing.TB) *world {
 	c := clustertest.Get(t)
 	w := &world{t: t, c: c, ns: c.Namespace(t), clock: testclock.NewFakePassiveClock(time.Now()), events: &recorder{},
 		databases: map[string]*database{"db": {generation: 1 << 60, tokens: map[string]*stored{}}},
-		needs:     map[string]int64{"botcore:1": 100, "botcore:1.1": 100, "botcore:2": 101, "botcore:3": 102},
-		hold:      map[string]string{}, urls: map[string]*database{}, names: map[string]string{}, runtimes: map[string]scaling.Load{}}
+		needs:     map[string]int64{"botcore:1": 200, "botcore:1.1": 200, "botcore:2": 201, "botcore:3": 202},
+		hold:      map[string]string{}, urls: map[string]*database{}, installation: installation.NewKey(), names: map[string]string{}, runtimes: map[string]scaling.Load{}}
 	w.logger = funcr.New(w.logs.add, funcr.Options{Verbosity: 5})
 	// What the cluster refuses under the strictest rules, the operator must not make.
 	ns := &corev1.Namespace{}
@@ -145,8 +154,19 @@ func newWorld(t testing.TB) *world {
 	ns.Labels["pod-security.kubernetes.io/enforce"] = "restricted"
 	w.must(c.Client.Update(w.ctx(), ns))
 	w.secret("db", "postgres://one")
+	w.giveKey(w.installation)
 	return w
 }
+
+// giveKey puts an installation key into the Secret that the Botcores name.
+func (w *world) giveKey(k installation.Key) {
+	w.t.Helper()
+	w.keys = append(w.keys, k)
+	w.secretWith("installation-key", map[string]string{"key": k.Reveal() + "\n"}) // as from a file
+}
+
+// id is what the metrics call a runtime, which the database has.
+func (w *world) id(runtime string) string { return cmp.Or(w.names[runtime], "r_"+runtime) }
 
 func (w *world) ctx() context.Context { return log.IntoContext(w.t.Context(), w.logger) }
 
@@ -293,7 +313,7 @@ func (w *world) Read(ctx context.Context, url string) (instances.Reading, error)
 func (w *world) runtimeIDs(args []string) (ids []string) {
 	for i, a := range args {
 		if a == "--runtime" {
-			ids = append(ids, cmp.Or(w.names[args[i+1]], "r_"+args[i+1]))
+			ids = append(ids, w.id(args[i+1]))
 		}
 	}
 	return ids
@@ -457,6 +477,36 @@ const urlAnnotation = "test/url"
 // tokenAnnotation has the SHA-256 of the token that a pod of the test has read.
 const tokenAnnotation = "test/token"
 
+// theKey is the installation key that a pod gets, which has to be a file that it can only
+// read.
+func (w *world) theKey(p *corev1.Pod) string {
+	w.t.Helper()
+	c := p.Spec.Containers[0]
+	file := ""
+	for _, e := range c.Env {
+		if e.Name == "BOTCORE_INSTALLATION_KEY_FILE" {
+			file = e.Value
+		}
+		if raw, _ := json.Marshal(e); e.Name == "BOTCORE_INSTALLATION_KEY" || strings.Contains(string(raw), `"installation-key"`) {
+			w.t.Errorf("a variable has the installation key: %s", raw)
+		}
+	}
+	for _, v := range p.Spec.Volumes {
+		if v.Secret == nil || v.Secret.SecretName != "installation-key" {
+			continue
+		}
+		for _, m := range c.VolumeMounts {
+			if m.Name == v.Name && m.ReadOnly && len(v.Secret.Items) == 1 && file == m.MountPath+"/"+v.Secret.Items[0].Path && ptr.Deref(v.Secret.DefaultMode, 0o644) == 0o440 {
+				s := &corev1.Secret{}
+				w.get(v.Secret.SecretName, s)
+				return strings.TrimSpace(string(s.Data[v.Secret.Items[0].Key]))
+			}
+		}
+		w.t.Errorf("the installation key is mounted as %+v at %+v, and botcore reads %q", v, c.VolumeMounts, file)
+	}
+	return ""
+}
+
 func (w *world) pod(name string, t corev1.PodTemplateSpec, more map[string]string) *corev1.Pod {
 	w.t.Helper()
 	p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: w.ns, GenerateName: name + "-", Labels: map[string]string{}, Annotations: t.Annotations}, Spec: *t.Spec.DeepCopy()}
@@ -501,6 +551,12 @@ func (w *world) kill(p *corev1.Pod) {
 	w.must(client.IgnoreNotFound(w.c.Client.Delete(w.ctx(), p, client.GracePeriodSeconds(0))))
 }
 
+func ready(p corev1.Pod) bool {
+	return slices.ContainsFunc(p.Status.Conditions, func(c corev1.PodCondition) bool {
+		return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
+	})
+}
+
 func (w *world) deployments() {
 	w.t.Helper()
 	l := &appsv1.DeploymentList{}
@@ -535,7 +591,7 @@ func (w *world) deployments() {
 			switch {
 			case len(now) < want && len(old)+len(now) <= want:
 				w.instance(&d, hash)
-			case len(old) > 0 && w.unready: // it is no better than the old one
+			case len(old) > 0 && (w.unready || len(now) > 0 && !slices.ContainsFunc(now, ready)): // it is no better than the old one
 			case len(old) > 0:
 				stop(old[0])
 			case len(now) > want:
@@ -552,9 +608,7 @@ func (w *world) deployments() {
 			if p.Labels["pod-template-hash"] == hash {
 				s.UpdatedReplicas++
 			}
-			if slices.ContainsFunc(p.Status.Conditions, func(c corev1.PodCondition) bool {
-				return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
-			}) {
+			if ready(p) {
 				s.ReadyReplicas++
 				s.AvailableReplicas++
 			}
@@ -571,8 +625,15 @@ func (w *world) deployments() {
 func (w *world) instance(d *appsv1.Deployment, hash string) {
 	w.t.Helper()
 	p := w.pod(d.Name, d.Spec.Template, map[string]string{"pod-template-hash": hash})
+	fits := true
 	if p.Labels["app.kubernetes.io/component"] == "server" {
 		c := p.Spec.Containers[0]
+		key, db := w.theKey(p), w.database(*p)
+		if _, err := installation.ParseKey(key); err != nil {
+			w.t.Errorf("an instance starts without an installation key: %v", err)
+		}
+		db.key = cmp.Or(db.key, key)
+		fits = db.key == key // else it ends before it serves
 		if db := w.database(*p); db.has != w.needs[c.Image] {
 			w.t.Errorf("an instance of %s starts on tables of version %d", c.Image, db.has)
 		}
@@ -583,8 +644,11 @@ func (w *world) instance(d *appsv1.Deployment, hash string) {
 	}
 	p.Status = corev1.PodStatus{Phase: corev1.PodRunning, PodIP: ip, PodIPs: []corev1.PodIP{{IP: ip}},
 		ContainerStatuses: []corev1.ContainerStatus{{Name: p.Spec.Containers[0].Name, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.Now()}}}}}
-	if !w.unready {
+	if !w.unready && fits {
 		p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue, LastTransitionTime: metav1.Now()}}
+	}
+	if w.trouble != nil && w.unready {
+		p.Status.ContainerStatuses[0].State, p.Status.ContainerStatuses[0].LastTerminationState = w.trouble.State, w.trouble.LastTerminationState
 	}
 	w.must(w.c.Client.Status().Update(w.ctx(), p))
 }
@@ -688,6 +752,9 @@ func (w *world) command(p corev1.Pod) (int32, string) {
 	w.tokens.Lock()
 	defer w.tokens.Unlock()
 	c := p.Spec.Containers[0]
+	if raw, _ := json.Marshal(p.Spec); strings.Contains(string(raw), "installation-key") || strings.Contains(string(raw), "INSTALLATION_KEY") {
+		w.t.Errorf("a Job gets the installation key: %s", raw)
+	}
 	db, needs := w.database(p), w.needs[c.Image]
 	say := func(code int32, result string, more map[string]any) (int32, string) {
 		m := map[string]any{"result": result}
@@ -711,6 +778,9 @@ func (w *world) command(p corev1.Pod) (int32, string) {
 	}
 	about := map[string]any{"needs": needs, "has": db.has, "generation": fmt.Sprint(db.generation), "version": strings.TrimPrefix(c.Image, "botcore:")}
 	switch {
+	case c.Args[0] == "migrate" && 0 < db.has && db.has < 200:
+		about["message"] = fmt.Sprintf("the database has layout %d", db.has)
+		return say(6, "old_layout", about)
 	case c.Args[0] == "migrate" && db.has > needs:
 		return say(4, "newer", about)
 	case c.Args[0] == "migrate" && c.Args[1] == "--check":
@@ -850,7 +920,8 @@ func (w *world) watch() {
 	}
 }
 
-// noSecrets checks that no token is anywhere but in its Secret.
+// noSecrets checks that no token and no installation key is anywhere but in its Secret, and
+// no checksum of a key that others could make too.
 func (w *world) noSecrets() {
 	w.t.Helper()
 	if len(w.made) == 0 {
@@ -862,6 +933,22 @@ func (w *world) noSecrets() {
 		w.must(w.c.Client.List(w.ctx(), l, in))
 		raw, _ := json.Marshal(l)
 		text = append(text, string(raw))
+	}
+	fingerprints := &corev1.SecretList{}
+	w.must(w.c.Client.List(w.ctx(), fingerprints, in))
+	for _, s := range fingerprints.Items {
+		if s.Name != "installation-key" {
+			raw, _ := json.Marshal(s.Data)
+			text = append(text, string(raw))
+		}
+	}
+	for _, k := range w.keys {
+		sum := sha256.Sum256([]byte(k.Reveal()))
+		for _, s := range text {
+			if strings.Contains(s, strings.Split(k.Reveal(), "_")[2]) || strings.Contains(s, hex.EncodeToString(sum[:8])) || strings.Contains(s, checksum(k.Reveal())) {
+				w.t.Error("the installation key or a checksum of it is in a resource, an Event or a log")
+			}
+		}
 	}
 	for _, m := range w.made {
 		secret := m[strings.LastIndex(m, "_")+1:]
@@ -926,7 +1013,8 @@ func everyCrash(t *testing.T, scenario func(t *testing.T, w *world)) {
 func (w *world) botcore(name string, change func(*v1alpha1.Botcore)) *v1alpha1.Botcore {
 	w.t.Helper()
 	b := &v1alpha1.Botcore{ObjectMeta: metav1.ObjectMeta{Namespace: w.ns, Name: name}, Spec: v1alpha1.BotcoreSpec{Image: "botcore:1",
-		Database: v1alpha1.Database{URLSecret: v1alpha1.KeyRef{Name: "db"}}}}
+		InstallationKeySecret: v1alpha1.KeyRef{Name: "installation-key"},
+		Database:              v1alpha1.Database{URLSecret: v1alpha1.KeyRef{Name: "db"}}}}
 	if change != nil {
 		change(b)
 	}

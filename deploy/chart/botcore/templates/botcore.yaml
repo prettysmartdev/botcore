@@ -17,6 +17,8 @@ spec:
     - name: {{ . }}
     {{- end }}
   {{- end }}
+  installationKeySecret:
+    {{- toYaml $v.installationKey.existingSecret | nindent 4 }}
   database:
     urlSecret:
       name: {{ $v.database.existingSecret.name }}

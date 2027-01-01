@@ -24,6 +24,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/names"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/inbox"
 	"github.com/prettysmartdev/botcore/server/internal/telemetry"
@@ -55,6 +56,7 @@ func newMetricsRig(t *testing.T, db *dbtest.DB, change func(*config.Config, *App
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.InstallationKey = dbtest.Key
 	reader := sdkmetric.NewManualReader()
 	log := slog.New(slog.DiscardHandler)
 	o := AppOptions{Logger: log, MeterProvider: sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)), MetricsInterval: 10 * time.Millisecond}
@@ -152,17 +154,18 @@ func (r *metricsRig) until(name string, ok func(n float64) bool, labels ...strin
 func is(want float64) func(float64) bool { return func(n float64) bool { return n == want } }
 func some(n float64) bool                { return n > 0 }
 
-func (r *metricsRig) tenant() string  { return "tenant_id=" + r.ids().Tenant(markTenant) }
-func (r *metricsRig) runtime() string { return "runtime_id=" + r.ids().Runtime(markRuntime) }
+func (r *metricsRig) tenant() string { return "tenant_id=" + r.ids().Tenant(markTenant) }
 
-func (r *metricsRig) ids() *model.NameIDs {
+// runtime waits until the runtime has an identifier: without a thread, it gets one when the
+// metrics first find it in a token.
+func (r *metricsRig) runtime() string {
 	r.Helper()
-	key, err := r.st.PageKey(context.Background())
-	if err != nil {
-		r.Fatal(err)
-	}
-	return model.NewNameIDs(key)
+	id := ""
+	await.Until(r, "the identifier of the runtime", func() bool { id = r.ids().Runtime(markRuntime); return id != "" })
+	return "runtime_id=" + id
 }
+
+func (r *metricsRig) ids() *names.IDs { return r.c.o.names }
 
 // namesAreThere checks that every identifier in the metrics leads to its name.
 func (r *metricsRig) namesAreThere() {
@@ -742,30 +745,22 @@ func TestManyTenants(t *testing.T) {
 	}
 }
 
-// Whoever can't read the key gets no metrics or spans that name nobody, but an error.
-func TestMetricsNeedTheKey(t *testing.T) {
+// Without the installation key there is no instance, with metrics and traces or without
+// them.
+func TestAnInstanceNeedsTheKey(t *testing.T) {
 	db := dbtest.Open(t)
 	cfg, _, err := config.Resolve(nil, func(string) string { return "" })
 	if err != nil {
 		t.Fatal(err)
 	}
-	o := AppOptions{MeterProvider: sdkmetric.NewMeterProvider(), Logger: slog.New(slog.DiscardHandler)}
-	if _, err := NewApp(keyless{db.Store}, cfg, o); !errors.Is(err, errInstallationKey) {
-		t.Errorf("with metrics: %v", err)
-	}
-	o.MeterProvider, o.TracerProvider = nil, sdktrace.NewTracerProvider()
-	if _, err := NewApp(keyless{db.Store}, cfg, o); !errors.Is(err, errInstallationKey) {
-		t.Errorf("with traces: %v", err)
-	}
-	o.TracerProvider = nil
-	if _, err := NewApp(keyless{db.Store}, cfg, o); err != nil {
-		t.Errorf("without metrics: %v", err)
+	for _, o := range []AppOptions{{MeterProvider: sdkmetric.NewMeterProvider()}, {TracerProvider: sdktrace.NewTracerProvider()}, {}} {
+		o.Logger = slog.New(slog.DiscardHandler)
+		_, err := NewApp(db.Store, cfg, o)
+		if !errors.Is(err, model.ErrConfig) || !strings.Contains(err.Error(), "BOTCORE_INSTALLATION_KEY_FILE") || !strings.Contains(err.Error(), "botcore init") {
+			t.Errorf("without a key: %v", err)
+		}
 	}
 }
-
-type keyless struct{ store.Store }
-
-func (keyless) PageKey(context.Context) ([]byte, error) { return nil, model.ErrUnavailable }
 
 // Every way to be unavailable has a cause of its own.
 func TestCauses(t *testing.T) {

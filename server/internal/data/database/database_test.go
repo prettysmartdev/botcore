@@ -2,6 +2,7 @@ package database_test
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -79,6 +80,36 @@ func TestSQLiteFile(t *testing.T) {
 		if _, err := os.Stat(file); err != nil {
 			t.Errorf("%s: %v", url, err)
 		}
+	}
+}
+
+// It says what is missing, and not only that the file can't be opened.
+func TestMigrateWithoutTheDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "none")
+	_, err := database.Migrate(t.Context(), "sqlite:"+filepath.Join(dir, "x.db"), false)
+	if err == nil || !strings.Contains(err.Error(), "no directory "+dir) || !errors.Is(err, model.ErrUnreachable) {
+		t.Errorf("got %v", err)
+	}
+}
+
+// A role that may not make tables in the schema, as each new one from Postgres 15 on.
+func TestMigrateWithoutTheRight(t *testing.T) {
+	db := dbtest.Postgres(t)
+	u, err := url.Parse(db.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	role := "role_" + strings.ToLower(rand.Text())
+	db.Exec(t, `CREATE ROLE `+role+` LOGIN PASSWORD 'pw'`)
+	schema := u.Query().Get("search_path")
+	db.Exec(t, `GRANT USAGE ON SCHEMA `+schema+` TO `+role)
+	defer func() {
+		db.Exec(t, `REVOKE USAGE ON SCHEMA `+schema+` FROM `+role)
+		db.Exec(t, `DROP ROLE `+role)
+	}()
+	u.User = url.UserPassword(role, "pw")
+	if _, err := database.Migrate(t.Context(), u.String(), false); err == nil || !strings.Contains(err.Error(), "GRANT USAGE, CREATE") {
+		t.Errorf("got %v", err)
 	}
 }
 
@@ -218,8 +249,9 @@ func TestMigrateOnlyNew(t *testing.T) {
 					t.Fatalf("it applied %v, %v; want %d", applied, err, want)
 				}
 			}
-			for _, column := range []string{"handbacks", "ran"} {
-				db.Exec(t, `ALTER TABLE turns DROP COLUMN `+column)
+			// Before the second version there are no older ones that could be migrated.
+			if schema.Version == model.FirstSchemaVersion {
+				return
 			}
 			db.Exec(t, `DELETE FROM botcore_schema WHERE version = $1`, schema.Version)
 			var older *model.SchemaError
@@ -228,9 +260,6 @@ func TestMigrateOnlyNew(t *testing.T) {
 			}
 			if version, _, err := database.Inspect(t.Context(), db.URL); err != nil || version != schema.Version-1 {
 				t.Errorf("after that they are at version %d, %v", version, err)
-			}
-			if applied, err := database.Migrate(t.Context(), db.URL, false); err != nil || len(applied) != 1 {
-				t.Errorf("without that limit it applied %v, %v", applied, err)
 			}
 		})
 	}

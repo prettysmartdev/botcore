@@ -30,6 +30,8 @@ const defaultIdleTimeout = 5 * 60_000;
 const defaultPauseTimeout = 30_000;
 const minReconnect = 100;
 const maxReconnect = 5_000;
+/** How long a stop may take before the runner says what it waits for. */
+const quietStop = 2_000;
 
 /** Says what a runner runs and which botcore it works for. All times are in milliseconds. */
 export interface Config {
@@ -207,7 +209,17 @@ class Runner {
       undoLate();
       this.#stopBy = now() + this.#pauseTimeout;
       const limit = timer(() => this.#grace.end(outOfTime()), this.#pauseTimeout);
+      // Without botcore that can take all of the time, and looks as if it hung.
+      const patience = timer(
+        () =>
+          this.#log.info("still stopping: waiting until the turns have stopped and botcore has the threads back", {
+            threads: this.#held.size,
+            atMostMs: this.#pauseTimeout,
+          }),
+        quietStop,
+      );
       await done;
+      clearTimeout(patience);
       clearTimeout(limit);
       clearTimeout(late);
       // The leases are renewed until the last thread is given up.
@@ -227,6 +239,7 @@ class Runner {
           opened: () => {
             attempt = 0;
             opened = true;
+            this.#log.info("connected to botcore", { runtimes: this.#hello.runtimes.map((r) => r.name) });
           },
           offer: (o) => this.#offered(o),
           cancel: (thread, turn) => this.#held.get(thread)?.cancelTurn(turn),

@@ -16,6 +16,13 @@ import (
 // again.
 const certificateAge = 10 * time.Second
 
+// exchanges are the ways to agree on a key with a caller. All but the last two have
+// ML-KEM in them, which no quantum computer breaks. Those two are for callers that don't
+// know it yet. X25519 and P-256 alone are not among them: NIST has deprecated curves of
+// less than 384 bits, and disallows them after 2027. The order has no meaning to Go, which
+// takes one with ML-KEM if the caller has it.
+var exchanges = []tls.CurveID{tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024, tls.CurveP384, tls.CurveP521}
+
 // TLS reads the certificate and its key. It is nil if there is none. The files are
 // read again while botcore runs, so a renewed certificate needs no restart. If the
 // new files can't be used, the certificate from before stays, and the log says so.
@@ -28,7 +35,7 @@ func (c Config) TLS(log *slog.Logger) (*tls.Config, error) {
 		return nil, Invalid(err)
 	}
 	f.at = time.Now()
-	return &tls.Config{GetCertificate: f.get}, nil
+	return &tls.Config{GetCertificate: f.get, CurvePreferences: exchanges}, nil
 }
 
 // certificate is a pair of files and what was last read from them.

@@ -1,6 +1,9 @@
 # The least that the chart takes, without the operator.
 operator:
   enabled: false
+installationKey:
+  existingSecret:
+    name: botcore-installation-key
 database:
   existingSecret:
     name: botcore-database

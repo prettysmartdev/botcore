@@ -19,7 +19,7 @@ type Text struct {
 	Seen  store.Seen
 }
 
-// What a sealed message holds is the same for every carrier. Numbers are varints,
+// What a message holds is the same for every carrier. Numbers are varints,
 // and a string is its length and its bytes.
 //
 // A wake-up: the sender, the kinds, and the tenants that events were stored for.

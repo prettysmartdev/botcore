@@ -72,10 +72,27 @@ Then create a thread for it, submit a turn and read what it said. An app does th
 call() { curl -s -H "Authorization: Bearer $BOTCORE_TOKEN" -H 'Botcore-Protocol-Version: 2' -H 'Content-Type: application/json' "http://127.0.0.1:8080/botcore.v1.ClientService/$1" -d "$2"; }
 call CreateThread '{"scope":["demo"],"runtime":"echo"}'                          # {"threadId":"…"}
 call Submit '{"threadId":"…","input":[{"role":"user","text":"hello"}]}'
-call ListEvents '{"threadId":"…"}'                                             # data is in base64
+call ListEvents '{"threadId":"…"}'                                             # data is JSON in base64
 ```
 
 If the runner dies in the middle of a turn, another one takes the turn over once the lease has run out, 30 seconds by default, and every step that finished returns its stored result.
+
+## Ask a person
+
+`Ask` puts a question to whoever follows the thread, and returns the answer. With the capability `Park`, the turn holds no runner while it waits. It runs again from the top when the answer is there, and every step that finished returns its stored result. A step that must not happen twice, such as a payment, is `Once`:
+
+```go
+answer, err := t.Ask(ctx, "approve", runtime.Question{Text: "Refund 42?"})
+if err != nil {
+	return err // also when the turn parks: let that error out
+}
+var yes bool
+if err := answer.Decode(&yes); err != nil {
+	return err
+}
+```
+
+An app sees the question as an event, and answers it with the client: see [what the events say](apps.md#what-the-events-say). [`example/agent`](../example/agent/agent.go) has a whole agent with a model call, an approval, a payment and two children.
 
 ## Connect an agent you already have
 

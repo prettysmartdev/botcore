@@ -19,7 +19,9 @@ import (
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/database"
+	"github.com/prettysmartdev/botcore/server/internal/data/instkey"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/names"
 	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine"
@@ -39,6 +41,8 @@ var (
 	ErrUnreachable = model.ErrUnreachable
 	// ErrConfig: a setting or an option is wrong.
 	ErrConfig = model.ErrConfig
+	// ErrRefused: the server of the database refused the connection. It is an ErrConfig too.
+	ErrRefused = model.ErrRefused
 )
 
 // Invalid makes err an ErrConfig. Its text stays the same.
@@ -61,6 +65,7 @@ type App struct {
 	metrics  *telemetry.Metrics
 	unwatch  func() // stops reading db and outdated for the metrics
 	outdated atomic.Bool
+	wrongKey chan error // see WrongKey
 }
 
 // Bus is how this instance stands with the others on its database: whether it
@@ -118,8 +123,16 @@ func NewApp(st store.Store, cfg config.Config, o AppOptions) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	install := &installation{st: st}
-	metrics, tracer, err := observers(context.Background(), install, cfg, o)
+	if err := cfg.NeedKey("an instance of botcore"); err != nil {
+		return nil, err
+	}
+	install, err := newInstallation(cfg.InstallationKey)
+	if err != nil {
+		return nil, err
+	}
+	fatal := make(chan error, 1)
+	named := names.New(st, o.Logger)
+	metrics, tracer, err := observers(named, cfg, o)
 	if err != nil {
 		return nil, err
 	}
@@ -131,26 +144,43 @@ func NewApp(st store.Store, cfg config.Config, o AppOptions) (*App, error) {
 		LeaseTTL: cfg.LeaseTTL, SweepInterval: cfg.SweepInterval, Workers: cfg.Workers,
 		MaxAttempts: cfg.MaxAttempts, Tree: cfg.Tree, AskHoldLimit: cfg.AskHoldLimit,
 		DeletionRedelivery: cfg.DeletionRedelivery, Queue: o.Queue, Outbox: outboxTargets(o.Bridges),
-		OutboxRedelivery: cfg.OutboxRedelivery, Bus: cfg.Bus, Carrier: o.carrier, BusListen: cfg.BusListen, BusAdvertise: cfg.BusAdvertise, PollInterval: cfg.PollInterval,
+		OutboxRedelivery: cfg.OutboxRedelivery, Bus: cfg.Bus, Carrier: o.carrier, Key: cfg.InstallationKey,
+		Verify: func(ctx context.Context) (bool, error) {
+			err := install.verify(ctx, st)
+			if errors.Is(err, ErrWrongKey) {
+				select {
+				case fatal <- err:
+				default:
+				}
+				return false, err
+			}
+			return err == nil, nil
+		},
+		BusListen: cfg.BusListen, BusAdvertise: cfg.BusAdvertise, BusEncrypt: cfg.BusEncrypt, PollInterval: cfg.PollInterval,
 		CatchUps: cfg.CatchUps, TenantCatchUps: cfg.TenantCatchUps, NoRunnerAfter: cfg.NoRunnerAfter, Tuning: tuning, Logger: o.Logger,
-		Metrics: metrics, Tracer: tracer,
+		Metrics: metrics, Tracer: tracer, Names: named,
 	})
 	if err != nil {
 		return nil, err
 	}
 	cmds, err := newCommands(st, eng, Options{MaxQueued: cfg.MaxQueued, MaxTenant: cfg.MaxTenantTurns, PageSize: tuning.EventPage, Logger: o.Logger,
-		tracer: tracer, metrics: metrics, installation: install})
+		tracer: tracer, metrics: metrics, installation: install, names: named})
 	if err != nil {
 		return nil, err
 	}
 	in := &bridges{cmds: cmds, all: o.Bridges, ids: ids, retry: tuning.BridgeRetry, log: o.Logger}
-	app := &App{Commands: cmds, Access: access, eng: eng, bridges: in, log: o.Logger, beside: beside, metrics: metrics}
+	app := &App{Commands: cmds, Access: access, eng: eng, bridges: in, log: o.Logger, beside: beside, metrics: metrics, wrongKey: fatal}
 	if app.unwatch, err = metrics.ObserveSchema(app.outdated.Load); err != nil {
 		return nil, err
 	}
 	made = true
 	return app, nil
 }
+
+// WrongKey gets an ErrWrongKey if this instance finds, after it has started, that its
+// installation key is not the database's any more: the key was replaced while it
+// started. The instance must stop then.
+func (a *App) WrongKey() <-chan error { return a.wrongKey }
 
 // Retire says that a newer botcore has migrated the database. It only shows in the
 // metrics: the caller stops what works here.
@@ -166,9 +196,6 @@ func OpenApp(ctx context.Context, cfg config.Config, o AppOptions) (*App, error)
 	app, err := NewApp(db.Store, cfg, o)
 	if err != nil {
 		_ = db.Close()
-		if errors.Is(err, errInstallationKey) {
-			return nil, err
-		}
 		return nil, config.Invalid(err) // it only checks and connects the parts
 	}
 	unwatch, err := app.metrics.ObservePools(func() []telemetry.Pool {
@@ -186,9 +213,10 @@ func OpenApp(ctx context.Context, cfg config.Config, o AppOptions) (*App, error)
 	schema := app.unwatch
 	app.unwatch = func() { schema(); unwatch() }
 	app.db = db
-	if _, err := app.Commands.install.get(ctx); err != nil {
+	// Before it serves, joins the bus or takes work.
+	if err := app.Commands.install.verify(ctx, db.Store); err != nil {
 		_ = app.Close()
-		return nil, fmt.Errorf("read the key of the installation: %w", err)
+		return nil, err
 	}
 	if cfg.Token != "" && cfg.Token != config.DevToken { // that one is for a trial anyway
 		app.log.Warn("BOTCORE_TOKEN is set: a token that may do everything, and that nobody can revoke; for more than a trial, use \"botcore token create\" and unset it")
@@ -331,6 +359,8 @@ type CLICommand struct {
 	Options []CLIOption
 	// NoDatabase says that it doesn't read the database's URL.
 	NoDatabase bool
+	// Key says that it reads the installation key.
+	Key bool
 	// Group says that this is no command by itself. It is the first word of
 	// those that follow it.
 	Group bool
@@ -362,12 +392,18 @@ func Catalogue() []CLICommand {
 			{"url", "URL", "the botcore to show; by default BOTCORE_URL"},
 			{"token", "TOKEN", "the token to connect with; by default BOTCORE_TOKEN, which is safer, because others on this machine can see a command line"},
 		}},
-		{Name: "init", NoDatabase: true, Help: "write a small runner and a client into a project, to start with", Options: []CLIOption{
+		{Name: "new", NoDatabase: true, Help: "write a small runner and a client into a project, to start with", Options: []CLIOption{
 			{"lang", "LANG", "go or ts; by default the language of the project's go.mod or package.json"},
 			{"dir", "DIR", "the project's directory; by default this one"},
 			{"force", "", "overwrite the files of an earlier starter"},
 		}},
-		{Name: "doctor", Help: "check the database, the clock, the port and whether a runner and a client can connect, and say what to change", Options: []CLIOption{
+		{Name: "init", NoDatabase: true, Help: "set up an installation: make its key, and help to store it as a Kubernetes Secret or a file; it asks questions, so it needs a terminal"},
+		{Name: "key", Group: true, Help: "the installation key, which every instance of an installation needs"},
+		{Name: "key create", Takes: "[--output FILE]", NoDatabase: true,
+			Help: "make an installation key and print it, once; with --output, write it to a new file that only its owner can read instead, and never over a file; for scripts, where \"botcore init\" can't ask"},
+		{Name: "key replace", Key: true,
+			Help: "make the key in " + instkey.EnvFile + " or " + instkey.Env + " the installation's, in place of one that was lost; it refuses while an instance runs"},
+		{Name: "doctor", Key: true, Help: "check the database, the clock, the port and whether a runner and a client can connect, and say what to change", Options: []CLIOption{
 			{"url", "URL", "the botcore to check, with the token in BOTCORE_TOKEN; by default BOTCORE_URL, or else the one of botcore dev"},
 			{"dir", "DIR", "the directory of botcore dev; by default " + config.DevDir + " in this directory"},
 			{"json", "", "print the result as JSON"},
@@ -387,7 +423,7 @@ func Catalogue() []CLICommand {
 			"runner --runtime NAME... --tenant NAME... [--spawn NAME...] | admin  [--name TEXT] [--json]",
 			Help: "create a token and print it, once; --runtime, --tenant and --spawn can be repeated, and --spawn names other runtimes that the runner's turns may start children on"},
 		{Name: "token add", Takes: "service|runner|admin --id ID --sha256 HEX [the flags of token create for its kind] [--wait DURATION] [--json] [--output FILE]",
-			Help: "store a token that was made elsewhere, by its id and the SHA-256 of the whole token; a repeat changes nothing, exit code 3 says that the id has another token, and 4 that it was revoked; --wait is that of migrate"},
+			Help: "store a token that was made elsewhere, by its id and the SHA-256 of the whole token; a repeat changes nothing, exit code 3 says that the id has another token, and 4 that it was revoked; --wait is that of migrate; --json also has the identifiers of a runner's runtimes"},
 		{Name: "token list", Takes: "[--json]", Help: "list the tokens, also the revoked ones"},
 		{Name: "token revoke", Takes: "ID [--if-exists] [--wait DURATION] [--json] [--output FILE]",
 			Help: "end a token; every instance refuses it within 5 seconds; with --if-exists it is no failure if there is none, and --wait is that of migrate"},
@@ -404,6 +440,8 @@ type SettingHelp struct {
 	Secret                   bool
 	// Database says that it names the database, which every command needs.
 	Database bool
+	// Key says that it is the installation key or its file.
+	Key bool
 }
 
 // Settings lists every setting for the CLI's help.
@@ -411,7 +449,7 @@ func Settings() []SettingHelp {
 	var out []SettingHelp
 	for _, s := range config.Settings() {
 		out = append(out, SettingHelp{Flag: s.Name, Env: s.Env, Default: s.Default, Help: s.Help, Secret: s.Secret,
-			Database: s.Env == config.DatabaseEnv})
+			Database: s.Env == config.DatabaseEnv, Key: s.Env == instkey.Env || s.Env == instkey.EnvFile})
 	}
 	return out
 }

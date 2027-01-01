@@ -7,13 +7,15 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/prettysmartdev/botcore/server/internal/data/instkey"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
 func keysOf(t *testing.T, b byte) *Keys {
 	t.Helper()
-	k, err := NewKeys(bytes.Repeat([]byte{b}, 32))
+	one := func(use byte, n int) []byte { return bytes.Repeat([]byte{b, use}, n/2) }
+	k, err := NewKeys(instkey.Bus{Seal: one(1, 32), Labels: one(2, 32)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,8 +55,11 @@ func TestSeal(t *testing.T) {
 			t.Fatalf("the first %d bytes open: %v", n, err)
 		}
 	}
-	if _, err := NewKeys([]byte("short")); err == nil {
-		t.Error("a short key of the installation is taken")
+	if _, err := NewKeys(instkey.Bus{Seal: []byte("short")}); err == nil {
+		t.Error("keys that the key of the installation didn't make are taken")
+	}
+	if _, err := NewKeys(instkey.New().Bus()); err != nil {
+		t.Error(err)
 	}
 }
 
@@ -62,12 +67,6 @@ func TestSeal(t *testing.T) {
 // each other, and say nothing of the key that they come from.
 func TestKeys(t *testing.T) {
 	a, b, other := keysOf(t, 1), keysOf(t, 1), keysOf(t, 2)
-	if a.Join != b.Join || a.Join == other.Join || a.Join.Name == "" || len(a.Join.Secret) < 32 {
-		t.Errorf("how instances join: %+v, %+v, %+v", a.Join, b.Join, other.Join)
-	}
-	if strings.ContainsAny(a.Join.Name+a.Join.Secret, " .*>\t\n") {
-		t.Errorf("NATS can't take the name %q or the secret", a.Join.Name)
-	}
 	acme := a.Label(OfTenant, "acme")
 	if acme != b.Label(OfTenant, "acme") || acme == other.Label(OfTenant, "acme") || acme == a.Label(OfRoot, "acme") || acme == a.Label(OfTenant, "acme2") {
 		t.Error("the labels are not one for each name, kind and installation")

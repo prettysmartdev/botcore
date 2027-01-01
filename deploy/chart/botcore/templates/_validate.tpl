@@ -7,6 +7,9 @@ says what is wrong and what to change.
 {{- if not $v.database.existingSecret.name -}}
 {{- fail "database.existingSecret.name is missing: make a Secret with the URL of a Postgres database, and name it here" -}}
 {{- end -}}
+{{- if not $v.installationKey.existingSecret.name -}}
+{{- fail (printf "installationKey.existingSecret.name is missing: make the key of this installation and a Secret with it, and name that here. \"botcore init\" makes both. In a script, run \"botcore key create --output FILE\" and then \"kubectl -n %s create secret generic botcore-installation-key --from-file=key=FILE\"" .Release.Namespace) -}}
+{{- end -}}
 {{- if and $v.autoscaling.enabled (gt (int $v.autoscaling.minReplicas) (int $v.autoscaling.maxReplicas)) -}}
 {{- fail (printf "autoscaling.minReplicas (%d) is greater than autoscaling.maxReplicas (%d)" (int $v.autoscaling.minReplicas) (int $v.autoscaling.maxReplicas)) -}}
 {{- end -}}

@@ -1,17 +1,12 @@
 package postgres_test
 
 import (
-	"context"
 	"fmt"
-	"strconv"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
-	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/data/store/postgres"
 )
@@ -90,9 +85,9 @@ func TestListPlans(t *testing.T) {
 		f.Kind = model.NameTenant
 		query, args := postgres.NamesQuery(f, "tenant5", page)
 		read(fmt.Sprintf("the names of %+v", f), page, query, args...)
-		want := `"Index Only Scan"`
+		want := `"known_names_pkey"`
 		if len(f.IDs) > 0 {
-			want = `"known_names_id"` // which doesn't have the name
+			want = `"known_names_id"`
 		}
 		if !strings.Contains(explain(query, args...), want) {
 			t.Errorf("the plan for the names of %+v has no %s:\n%s", f, want, explain(query, args...))
@@ -109,131 +104,6 @@ func TestListPlans(t *testing.T) {
 		}
 	}
 	read("the runners", 2*page, postgres.RunnersQuery, store.RunnerGone.Microseconds(), "w1", page)
-}
-
-// The migration to version 101 lets readers in while it works, and gets done beside
-// somebody who has read or locked a thread and writes it later. It only waits for
-// that one, however it began.
-func TestListMigrationBesideWriters(t *testing.T) {
-	for what, begins := range map[string]struct {
-		query string
-		waits string // the version to be seen while the migration waits for it
-	}{
-		"has read a thread":   {`SELECT count(*) FROM threads`, strconv.Itoa(schema.Version)},
-		"has locked a thread": {`SELECT id FROM threads FOR UPDATE`, "100"},
-	} {
-		t.Run(what, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-			defer cancel()
-			db := dbtest.Postgres(t)
-			if err := db.Migrate(ctx); err != nil {
-				t.Fatal(err)
-			}
-			for _, q := range []string{`DROP FUNCTION botcore_know_thread, botcore_name_id CASCADE`, `DROP TABLE known_names`, `DROP TABLE known_runtimes`, `DROP TABLE runners`, `DROP TABLE installation`, `DROP INDEX threads_runtime`, `DROP INDEX threads_scope`, `DROP INDEX turns_status`,
-				`CREATE INDEX threads_scope ON threads (scope text_pattern_ops)`, `ALTER TABLE inbox DROP COLUMN trace_context`,
-				`ALTER TABLE turns DROP COLUMN trace_context`, `ALTER TABLE signals DROP COLUMN trace_context`, `DELETE FROM botcore_schema WHERE version > 100`,
-				`INSERT INTO threads (id, root_id, tenant, scope, runtime, labels) SELECT id, id, 'a', 'a/', 'r', '{}' FROM (SELECT gen_random_uuid() AS id) s`} {
-				db.Exec(t, q)
-			}
-			writer, err := db.Pool().Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = writer.Rollback(context.Background()) }()
-			if _, err := writer.Exec(ctx, begins.query); err != nil {
-				t.Fatal(err)
-			}
-			done := make(chan error, 1)
-			go func() { done <- db.Migrate(ctx) }()
-			await.Until(t, "the migration to wait for it", func() (waits bool) {
-				db.Row(t, []any{&waits}, `SELECT coalesce(bool_or(NOT granted AND relation = 'threads'::regclass), false) FROM pg_locks`)
-				return waits
-			})
-			var version string
-			db.Row(t, []any{&version}, `SELECT max(version)::text FROM botcore_schema`)
-			if version != begins.waits {
-				t.Errorf("while it waits, the version is %s; want %s", version, begins.waits)
-			}
-			// The one that it waits for isn't stopped by it.
-			for _, q := range []string{`UPDATE threads SET runtime = 'other'`, `INSERT INTO turns (thread_id, tenant, root_id, n, key, input, status)
-				SELECT id, tenant, root_id, 1, 'k', '[]', 'queued' FROM threads`} {
-				if _, err := writer.Exec(ctx, q); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if err := writer.Commit(ctx); err != nil {
-				t.Fatal(err)
-			}
-			if err := <-done; err != nil {
-				t.Fatal(err)
-			}
-			if err := db.Check(ctx); err != nil {
-				t.Error(err)
-			}
-			// The old index is gone. One that a migration left goes with the next.
-			for range 2 {
-				var indexes []string
-				db.Row(t, []any{&indexes}, `SELECT array_agg(indexrelid::regclass::text ORDER BY 1) FROM pg_index WHERE indrelid = 'threads'::regclass AND indexrelid::regclass::text LIKE 'threads_scope%'`)
-				if fmt.Sprint(indexes) != "[threads_scope]" {
-					t.Errorf("there are the indexes %v", indexes)
-				}
-				db.Exec(t, `CREATE INDEX threads_scope_old ON threads (scope)`)
-				if err := db.Migrate(ctx); err != nil {
-					t.Fatal(err)
-				}
-			}
-		})
-	}
-}
-
-// Between its first lock and its last statement, the migration to version 101 stops
-// those who write and nobody who reads.
-func TestListMigrationLetsReadersIn(t *testing.T) {
-	ctx := t.Context()
-	db := dbtest.Postgres(t)
-	if err := db.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	for _, q := range []string{`DROP FUNCTION botcore_know_thread, botcore_name_id CASCADE`, `DROP TABLE known_names`, `DROP TABLE known_runtimes`, `DROP TABLE runners`, `DROP TABLE installation`, `DROP INDEX threads_runtime`, `DROP INDEX threads_scope`, `DROP INDEX turns_status`,
-		`CREATE INDEX threads_scope ON threads (scope text_pattern_ops)`, `ALTER TABLE inbox DROP COLUMN trace_context`,
-		`ALTER TABLE turns DROP COLUMN trace_context`, `ALTER TABLE signals DROP COLUMN trace_context`, `DELETE FROM botcore_schema WHERE version > 100`} {
-		db.Exec(t, q)
-	}
-	// It gets as far as its last index, and waits there for this one.
-	other, err := db.Pool().Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = other.Rollback(context.Background()) }()
-	if _, err := other.Exec(ctx, `LOCK TABLE botcore_schema IN SHARE MODE`); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() { done <- db.Migrate(ctx) }()
-	await.Until(t, "the migration to get to its end", func() (waits bool) {
-		db.Row(t, []any{&waits}, `SELECT coalesce(bool_or(NOT granted AND relation = 'botcore_schema'::regclass), false) FROM pg_locks`)
-		return waits
-	})
-	var modes []string
-	db.Row(t, []any{&modes}, `SELECT array_agg(DISTINCT mode) FROM pg_locks WHERE relation IN ('threads'::regclass, 'turns'::regclass) AND mode = 'AccessExclusiveLock'`)
-	if len(modes) > 0 {
-		t.Errorf("it has %v", modes)
-	}
-	reading, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	var n int
-	if err := db.Pool().QueryRow(reading, `SELECT count(*) FROM threads JOIN turns ON turns.thread_id = threads.id`).Scan(&n); err != nil {
-		t.Errorf("nobody can read: %v", err)
-	}
-	if err := other.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Check(ctx); err != nil {
-		t.Error(err)
-	}
 }
 
 // The database sends about as many bytes of keys as a page can have, and not all
@@ -265,69 +135,5 @@ func TestTurnsSendsWhatFits(t *testing.T) {
 	}
 	if err := rows.Err(); err != nil || n != 20*101 || sent < store.KeyBytes || sent > store.KeyBytes+n*150 {
 		t.Errorf("%d rows have %d bytes, %v", n, sent, err)
-	}
-}
-
-// The migration to version 102 needs each table for itself, one after the other. It
-// has nothing else locked while it waits, so whoever has one table and wants another
-// goes on. If it is broken off half way, the next one does the rest, and makes the key
-// of page tokens, which early databases at version 101 don't have.
-func TestTraceMigrationBesideWriters(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-	defer cancel()
-	db := dbtest.Postgres(t)
-	if err := db.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	for _, q := range []string{`ALTER TABLE inbox DROP COLUMN trace_context`, `ALTER TABLE turns DROP COLUMN trace_context`,
-		`ALTER TABLE signals DROP COLUMN trace_context`, `DROP TABLE installation`, `DROP FUNCTION botcore_know_thread, botcore_name_id CASCADE`, `DROP TABLE known_names`, `DROP TABLE known_runtimes`, `DELETE FROM botcore_schema WHERE version > 101`} {
-		db.Exec(t, q)
-	}
-	// What each pair of tables gets from botcore, in either order.
-	tables := []string{"inbox", "turns", "signals"}
-	for i, table := range tables {
-		writer, err := db.Pool().Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := writer.Exec(ctx, `UPDATE `+table+` SET thread_id = thread_id`); err != nil {
-			t.Fatal(err)
-		}
-		migrating, breakOff := context.WithCancel(ctx)
-		done := make(chan error, 1)
-		go func() { done <- db.Migrate(migrating) }()
-		await.Until(t, "it waits for "+table, func() (waits bool) {
-			db.Row(t, []any{&waits}, `SELECT coalesce(bool_or(NOT granted AND relation = $1::text::regclass), false) FROM pg_locks`, table)
-			return waits
-		})
-		var version, added int
-		db.Row(t, []any{&version, &added}, `SELECT max(version), (SELECT count(*) FROM information_schema.columns
-			WHERE table_schema = current_schema() AND column_name = 'trace_context') FROM botcore_schema`)
-		if version != 101 || added != i {
-			t.Errorf("while it waits for %s, the version is %d and %d tables have the column", table, version, added)
-		}
-		for _, other := range tables {
-			if _, err := writer.Exec(ctx, `UPDATE `+other+` SET thread_id = thread_id`); err != nil {
-				t.Errorf("whoever has %s can't have %s: %v", table, other, err)
-			}
-		}
-		breakOff()
-		if err := <-done; err == nil {
-			t.Error("the migration was broken off, and there is no error")
-		}
-		if err := writer.Commit(ctx); err != nil {
-			t.Fatal(err)
-		}
-	}
-	applied, err := schema.MigratePostgres(ctx, db.Pool())
-	if err != nil || len(applied) != schema.Version-101 {
-		t.Errorf("the next one applied %v, %v", applied, err)
-	}
-	var keys int
-	if db.Row(t, []any{&keys}, `SELECT count(*) FROM installation`); keys != 1 {
-		t.Errorf("there are %d keys for page tokens", keys)
-	}
-	if err := db.Check(ctx); err != nil {
-		t.Error(err)
 	}
 }

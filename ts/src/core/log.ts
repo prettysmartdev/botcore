@@ -1,3 +1,5 @@
+import { BotcoreError, TransportError } from "./errors.js";
+
 /** What the runner logs to. `console` is one, and so are most logging libraries' loggers with a small wrapper. */
 export interface Logger {
   debug(message: string, fields?: Record<string, unknown>): void;
@@ -6,9 +8,16 @@ export interface Logger {
   error(message: string, fields?: Record<string, unknown>): void;
 }
 
+// What botcore refused, or that it can't be reached, is all in the message. The stack of any other
+// error says where in the agent it comes from.
+const said = (v: unknown) => (v instanceof BotcoreError || v instanceof TransportError ? v.message : v);
+
 // Logs belong on stderr: a runner's stdout may be read by a program.
 const line = (level: string) => (message: string, fields?: Record<string, unknown>) =>
-  console.error(`${new Date().toISOString()} ${level} ${message}`, fields ?? "");
+  console.error(
+    `${new Date().toISOString()} ${level} ${message}`,
+    fields ? Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, said(v)])) : "",
+  );
 
 /** Writes everything but debug messages to stderr. */
 export const defaultLogger: Logger = {

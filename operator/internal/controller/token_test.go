@@ -83,7 +83,7 @@ func TestTokenAtEveryCrash(t *testing.T) {
 	t.Parallel()
 	scenario := func(restart bool) func(t *testing.T, w *world) {
 		return func(t *testing.T, w *world) {
-			w.databases["db"].has = 100
+			w.databases["db"].has = 200
 			w.botcore("b", nil)
 			w.token("t", nil)
 			if !restart {
@@ -306,7 +306,7 @@ func (w *world) gone(name string) func() bool {
 func TestTokenIsRevokedWhenItIsDeleted(t *testing.T) {
 	t.Parallel()
 	everyCrash(t, func(t *testing.T, w *world) {
-		w.databases["db"].has = 100
+		w.databases["db"].has = 200
 		w.botcore("b", nil)
 		w.token("t", nil)
 		w.run(false, w.active("t"))
@@ -473,7 +473,7 @@ func TestTwoOperators(t *testing.T) {
 	for seed := range uint64(12) {
 		r := rand.New(rand.NewPCG(seed, 1))
 		w := newWorld(t)
-		w.databases["db"].has = 100
+		w.databases["db"].has = 200
 		w.botcore("b", nil)
 		w.run(false, w.running("b", "botcore:1"))
 		w.token("t", nil)

@@ -16,6 +16,7 @@ import (
 	"github.com/prettysmartdev/botcore/sdk/core"
 	"github.com/prettysmartdev/botcore/sdk/runtime"
 	"github.com/prettysmartdev/botcore/server"
+	"github.com/prettysmartdev/botcore/server/installation"
 	"github.com/prettysmartdev/botcore/testkit"
 )
 
@@ -35,11 +36,15 @@ func embed(t *testing.T, url string, cfg runtime.Config) (c *client.Client, stop
 	return embedWith(t, server.Options{DatabaseURL: url}, cfg)
 }
 
+// instKey is the installation key of every botcore in this process. Each database here is
+// new, so they can share one.
+var instKey = installation.NewKey()
+
 // embedWith is embed with options for botcore.
 func embedWith(t *testing.T, opts server.Options, cfg runtime.Config) (c *client.Client, stop func()) {
 	t.Helper()
 	log := slog.New(slog.DiscardHandler)
-	opts.Logger = log
+	opts.Logger, opts.InstallationKey = log, instKey
 	if err := server.Migrate(t.Context(), opts); err != nil {
 		t.Fatal(err)
 	}

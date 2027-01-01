@@ -112,6 +112,7 @@ func (in *BotcoreSpec) DeepCopyInto(out *BotcoreSpec) {
 		*out = make([]v1.LocalObjectReference, len(*in))
 		copy(*out, *in)
 	}
+	out.InstallationKeySecret = in.InstallationKeySecret
 	in.Database.DeepCopyInto(&out.Database)
 	out.Migration = in.Migration
 	if in.Replicas != nil {

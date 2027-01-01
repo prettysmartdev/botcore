@@ -409,7 +409,7 @@ export type TurnInfo = Message<"botcore.v1.TurnInfo"> & {
    * What stands for the names of the thread's runtime and its tenant where names must
    * not be, such as in metrics and traces. botcore's own have the same ones, and
    * ListRuntimes and ListTenants find the names. Both are empty from a botcore that is
-   * older than the fields.
+   * older than the fields, and if its database didn't answer.
    *
    * @generated from field: string runtime_id = 5;
    */
