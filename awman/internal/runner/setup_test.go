@@ -30,6 +30,14 @@ func (f *fixture) untilCloning() {
 	f.until("a clone to begin", func() bool { return len(f.d.Sessions()) == 1 })
 }
 
+// untilSecondClone waits until the runner has found the first clone unready and asked
+// for its own. Only then may the clones get ready: one that is ready when the runner
+// looks is taken as it is, which is right, and not what these tests are about.
+func (f *fixture) untilSecondClone() {
+	f.t.Helper()
+	f.until("a second clone to begin", func() bool { return len(f.d.Sessions()) == 2 })
+}
+
 func TestOpenWaitsForTheClone(t *testing.T) {
 	f := start(t, setup{})
 	ready := make(chan struct{})
@@ -95,6 +103,7 @@ func TestCancelDuringTheClone(t *testing.T) {
 	f.Cancel(turn)
 	f.end(turn, runtimetest.Cancelled) // while the clone still isn't ready
 	next := f.Submit("two")
+	f.untilSecondClone()
 	close(ready)
 	f.end(next, runtimetest.Done)
 	f.wantSecondClone("two")
@@ -121,6 +130,7 @@ func TestStopDuringTheClone(t *testing.T) {
 	f.untilCloning()
 	f.Stop()
 	f.fresh()
+	f.untilSecondClone()
 	close(ready)
 	f.end(turn, runtimetest.Done)
 	f.wantSecondClone("one")
