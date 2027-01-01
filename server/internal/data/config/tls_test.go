@@ -189,7 +189,10 @@ func TestKeyExchange(t *testing.T) {
 		"TLS 1.2":                   {[]tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384}, tls.VersionTLS12, tls.CurveP384},
 		"only what NIST deprecated": {[]tls.CurveID{tls.X25519, tls.CurveP256}, 0, 0},
 	} {
-		a, b := net.Pipe()
+		// Over TCP, as botcore serves: with a pipe in memory each side waits for the
+		// other to read what it writes, and a handshake that asks the caller for
+		// another key share then stands still with some versions of Go.
+		a, b := tcpPair(t)
 		_ = errors.Join(a.SetDeadline(time.Now().Add(10*time.Second)), b.SetDeadline(time.Now().Add(10*time.Second)))
 		go func() { _ = tls.Server(b, serves).Handshake(); b.Close() }()
 		caller := tls.Client(a, &tls.Config{InsecureSkipVerify: true, CurvePreferences: tc.knows, MaxVersion: tc.version})
@@ -200,6 +203,24 @@ func TestKeyExchange(t *testing.T) {
 		}
 		a.Close()
 	}
+}
+
+// tcpPair is the two ends of a connection on this machine.
+func tcpPair(t *testing.T) (caller, server net.Conn) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	caller, err = net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if server, err = ln.Accept(); err != nil {
+		t.Fatal(err)
+	}
+	return caller, server
 }
 
 func newPair(t *testing.T, serial int64) (cert, key []byte) {
