@@ -183,7 +183,7 @@ awman looks for `awman-<repo>-<agent>`. `<repo>` is the last part of the reposit
 
 **Two repositories with the same last part would share an image**, such as `acme/shop` and `other/shop`. List the last parts in `agentImages.repositories`, and the chart refuses two that do. Put such repositories into separate pools.
 
-When two sessions first need the same image, awman 0.15.3 may report that another process holds its import lock. The runner waits within its existing 30-second daemon budget, closes each failed setup and tries a fresh clone before submitting a command. A missing image or denied registry login still fails immediately; inspect the runner's log for the image and awman's message.
+When two sessions first need the same image, awman may report that another process holds its import lock. The runner waits within its existing 30-second daemon budget, closes each failed setup under its owner lease and tries a fresh clone before submitting a command. A missing image or denied registry login still fails immediately; inspect the runner's log for the image and awman's message.
 
 ### Build them in CI
 

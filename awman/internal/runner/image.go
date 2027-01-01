@@ -23,8 +23,8 @@ const imageText = "awman could not get the agent's image (%s): with awman's buil
 const notReadyText = "awman made the clone and could not get ready to run the agent (%s); the runner's log says why"
 
 // imageStarts is how awman's message begins if the setup of a session failed
-// because of an image. awman 0.15.3 has no code for that, only the stage, which
-// also stands for a machine without its microVMs, or for a bad setting.
+// because of an image. Some readiness failures have no code, only the stage,
+// which also stands for a machine without its microVMs, or for a bad setting.
 var imageStarts = []string{
 	"Agent image", "Image source", "Build image", "Import image", // the failed line of its summary
 	"a required image stage", "image ", "no image source", "registry ",
@@ -75,7 +75,7 @@ func imageFailed(end daemon.Command) bool {
 	return strings.HasPrefix(c, "image_") || end.Result.FailureStage == daemon.StageSetup && c == "internal"
 }
 
-// The old daemon reports a concurrent first image import as a failed setup,
+// The daemon reports a concurrent first image import as a failed setup,
 // without a structured code. Only that exact pre-command lock refusal is
 // temporary; missing images, registry denial and exhausted setup deadlines are
 // still final. No command is retried by this classification.

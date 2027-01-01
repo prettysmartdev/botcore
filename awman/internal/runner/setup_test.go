@@ -397,18 +397,24 @@ func TestCancelWhileTheImageIsBeingPrepared(t *testing.T) {
 	f.wantStarts("two", 1)
 }
 
-type refusedSetupClose struct{ daemon.API }
+type refusedSetupClose struct {
+	daemon.API
+	t *testing.T
+}
 
-func (refusedSetupClose) CloseSession(context.Context, string) error {
+func (r refusedSetupClose) CloseSession(_ context.Context, _ string, epoch uint64) error {
+	if epoch == daemon.NoLease {
+		r.t.Error("closing the failed image setup without its owner lease")
+	}
 	return &daemon.Error{Code: "denied", Message: "close refused"}
 }
 
 func TestBusyImageDoesNotCreateAgainBeforeConfirmedClose(t *testing.T) {
-	f := start(t, setup{api: func(_ *fixture, p *process) { p.API = refusedSetupClose{p.API} }})
+	f := start(t, setup{api: func(_ *fixture, p *process) { p.API = refusedSetupClose{p.API, t} }})
 	f.d.Setup(func(context.Context, daemontest.Session) error {
 		return &daemontest.Failure{Stage: daemon.StageReady, Message: "Agent image: the builtin runtime is unavailable: builtin runtime is busy: another awman process held image-" + strings.Repeat("a", 64) + ".lock for 0s; retry shortly"}
 	})
-	f.fails("one", "closing a session waiting for its image")
+	f.fails("one", "awman refused (denied)")
 	f.wantSessions(1)
 	f.wantStarts("one", 0)
 }

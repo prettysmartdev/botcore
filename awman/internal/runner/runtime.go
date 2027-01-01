@@ -100,8 +100,8 @@ type Options struct {
 	// ReleaseWait is for how long the runner goes on asking awman to remove a
 	// thread's older snapshots, in the background. The default is 5 minutes.
 	ReleaseWait time.Duration
-	// DaemonWait bounds a daemon outage or a competing first image import
-	// before any command starts. The default is 30 seconds.
+	// DaemonWait bounds daemon outages and competing first image imports.
+	// The default is 30 seconds.
 	DaemonWait time.Duration
 	// Lease works out the times of awman's lease for a length of botcore's. The
 	// default is lease.For. A test with a stand-in for awman has shorter ones.
@@ -487,7 +487,7 @@ func (r *Runtime) create(ctx context.Context, own *session, req daemon.NewSessio
 		if errors.Is(last, errImageBusy) {
 			// The session failed before a command could start. Confirm its
 			// close before patient tries another clone, within DaemonWait.
-			if err := r.api.CloseSession(ctx, s.ID); err != nil {
+			if err := own.shut(ctx, s.ID, own.epoch()); err != nil {
 				return "", fmt.Errorf("closing a session waiting for its image: %w", clean(err))
 			}
 			return "", last
