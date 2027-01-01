@@ -56,7 +56,7 @@ Short name: `bc`.
 | `installationKeySecret.key` | text |  | Key in the Secret. What it is by default is said where the reference is. |
 | `installationKeySecret.name` | text, required |  | Name of the Secret. |
 | `migration` | object |  | Migration bounds the Job that changes the tables. |
-| `migration.activeDeadlineSeconds` | integer | `1800` | ActiveDeadlineSeconds is how long the Job may take before it is stopped and tried again. No instance runs meanwhile. The versions of the tables that it has finished stay, and of the one that it was at, only the transaction that was going on is undone. So one transaction alone must take less. |
+| `migration.activeDeadlineSeconds` | integer | `1800` | ActiveDeadlineSeconds is how long the Job may take before it is stopped and tried again. No instance runs meanwhile. The versions of the tables that it has finished stay, and the one that it was at is undone. So one version alone must take less. |
 | `networkPolicy` | object |  | NetworkPolicy limits who may connect to the instances. |
 | `networkPolicy.clientsFrom` | list of NetworkPolicyPeer |  | ClientsFrom is who may reach the port of the API. An empty list means everybody, because each call needs a token anyway. The runners of a RunnerPool and the operator always may. |
 | `networkPolicy.enabled` | boolean | `true` | Enabled says whether there is one. |

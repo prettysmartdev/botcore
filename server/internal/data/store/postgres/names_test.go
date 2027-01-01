@@ -15,15 +15,13 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
-	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/data/store/postgres"
 )
 
-// rawThread is what an instance of any version does to create a thread.
+// rawThread creates a thread without the help of a store.
 const rawThread = `INSERT INTO threads (id, root_id, tenant, scope, runtime, labels)
 	SELECT id, id, $1, $1 || '/', $2, '{}' FROM (SELECT gen_random_uuid() AS id) s`
 
@@ -39,65 +37,7 @@ func tenantNames(t *testing.T, s store.Store) (out []string) {
 	return out
 }
 
-// The migration to version 103 misses no thread: neither one that a transaction has
-// stored and not committed while it begins, nor one that comes while it waits.
-func TestNamesMigrationBesideWriters(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-	defer cancel()
-	db := dbtest.Postgres(t)
-	if err := db.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	for _, q := range []string{`DROP FUNCTION botcore_know_thread CASCADE`, `DROP TABLE installation`, `DROP TABLE known_names`, `DROP TABLE known_runtimes`, `DELETE FROM botcore_schema WHERE version > 102`} {
-		db.Exec(t, q)
-	}
-	writer, err := db.Pool().Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = writer.Rollback(context.Background()) }()
-	if _, err := writer.Exec(ctx, rawThread, "in-flight", "r"); err != nil {
-		t.Fatal(err)
-	}
-	done, late := make(chan error, 1), make(chan error, 1)
-	go func() { done <- db.Migrate(ctx) }()
-	waiting := func(n int) func() bool {
-		return func() bool {
-			var waits int
-			db.Row(t, []any{&waits}, `SELECT count(*) FROM pg_locks WHERE NOT granted AND relation = 'threads'::regclass`)
-			return waits == n
-		}
-	}
-	await.Until(t, "the migration waits for the writer", waiting(1))
-	go func() {
-		_, err := db.Pool().Exec(ctx, rawThread, "late", "r")
-		late <- err
-	}()
-	await.Until(t, "a later writer waits for the migration", waiting(2))
-	var n int
-	if err := db.Pool().QueryRow(ctx, `SELECT count(*) FROM threads`).Scan(&n); err != nil {
-		t.Errorf("nobody can read meanwhile: %v", err)
-	}
-	if err := writer.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	for _, c := range []chan error{late, done} {
-		if err := <-c; err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got := tenantNames(t, db.Store); !slices.Equal(got, []string{"in-flight", "late"}) {
-		t.Errorf("the names are %q", got)
-	}
-	for _, tenant := range []string{"in-flight", "late"} {
-		if got, err := db.Store.KnownNames(ctx, store.NameFilter{Kind: model.NameRuntime, Tenant: tenant}, "", 10); err != nil || len(got) != 1 {
-			t.Errorf("the runtimes of %s are %v, %v", tenant, got, err)
-		}
-	}
-}
-
-// A role that may write threads and nothing else, as an instance of an older version can
-// have it, stores the names too. It can't make the function write anywhere else, because
+// A role that may write threads and nothing else stores the names too. It can't make the function write anywhere else, because
 // it may not use it for a trigger of its own.
 func TestNamesOfARoleWithoutRights(t *testing.T) {
 	ctx := t.Context()
@@ -184,110 +124,17 @@ func TestLongestNames(t *testing.T) {
 		if err := insert(name); err != nil {
 			t.Fatalf("a %s of %d bytes: %v", kind, longest, err)
 		}
-		// What the trigger has done is done again by a migration, for one that was missing.
+		// A name that was lost is stored again with the next thread.
 		for range 2 {
 			found, err := db.Store.KnownNames(ctx, store.NameFilter{Kind: kind, IDs: []string{db.NameID(t, kind, name)}}, "", 10)
 			if err != nil || len(found) != 1 || found[0].Name != name {
 				t.Errorf("a %s of %d bytes isn't found: %d names, %v", kind, longest, len(found), err)
 			}
 			db.Exec(t, `DELETE FROM known_names`)
-			if err := db.Migrate(ctx); err != nil {
-				t.Fatalf("a migration with a %s of %d bytes: %v", kind, longest, err)
+			if err := insert(name); err != nil {
+				t.Fatalf("another thread with a %s of %d bytes: %v", kind, longest, err)
 			}
 		}
-	}
-}
-
-// changing calls back before each commit, with the transaction.
-type changing struct {
-	schema.PostgresBeginner
-	before func(pgx.Tx)
-}
-
-func (c changing) BeginTx(ctx context.Context, o pgx.TxOptions) (pgx.Tx, error) {
-	tx, err := c.PostgresBeginner.BeginTx(ctx, o)
-	return changingTx{tx, c.before}, err
-}
-
-type changingTx struct {
-	pgx.Tx
-	before func(pgx.Tx)
-}
-
-func (t changingTx) Commit(ctx context.Context) error {
-	t.before(t.Tx)
-	return t.Tx.Commit(ctx)
-}
-
-// Whoever creates a thread with a name that a migration is just storing waits for that
-// transaction. So none has many names, however many are missing.
-func TestMissingNamesAreStoredInParts(t *testing.T) {
-	const tenants, runtimes = 2500, 2000
-	ctx := t.Context()
-	db := dbtest.Postgres(t)
-	if err := db.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	db.Exec(t, `INSERT INTO threads (id, root_id, tenant, scope, runtime, labels)
-		SELECT id, id, 't' || i, 't' || i || '/u/', 'r' || i % $1::int, '{}' FROM (SELECT gen_random_uuid() AS id, i FROM generate_series(1, $2::int) i) s`, runtimes, tenants)
-	db.Exec(t, `DELETE FROM known_names`)
-	db.Exec(t, `INSERT INTO known_names (kind, name, id) VALUES ('tenant', 't7', 't_7')`)
-	stored := 0
-	count := func(tx pgx.Tx) {
-		var n int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM known_names WHERE xmin = pg_current_xact_id()::xid`).Scan(&n); err != nil {
-			t.Error(err)
-		}
-		if n > 1000 {
-			t.Errorf("one transaction stores %d names", n)
-		}
-		stored += n
-	}
-	if _, err := schema.MigratePostgres(ctx, changing{db.Pool(), count}); err != nil {
-		t.Fatal(err)
-	}
-	var all int
-	db.Row(t, []any{&all}, `SELECT count(*) FROM known_names`)
-	if all != tenants+runtimes || stored != all-1 {
-		t.Errorf("%d names were stored in %d writes; want %d", all, stored, tenants+runtimes)
-	}
-}
-
-// The runtimes of each tenant are stored in parts too when version 103 comes, and the
-// migration isn't over before the last of them.
-func TestRuntimesOfTenantsAreStoredInParts(t *testing.T) {
-	const threads, tenants = 3500, 2000
-	ctx := t.Context()
-	db := dbtest.Postgres(t)
-	if err := db.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	for _, q := range []string{`DROP FUNCTION botcore_know_thread CASCADE`, `DROP TABLE installation`, `DROP TABLE known_names`, `DROP TABLE known_runtimes`, `DELETE FROM botcore_schema WHERE version > 102`} {
-		db.Exec(t, q)
-	}
-	db.Exec(t, `INSERT INTO threads (id, root_id, tenant, scope, runtime, labels)
-		SELECT id, id, 't' || i % $1::int, 't' || i % $1::int || '/u/', 'r' || i % 3, '{}' FROM (SELECT gen_random_uuid() AS id, i FROM generate_series(1, $2::int) i) s`, tenants, threads)
-	stored := 0
-	count := func(tx pgx.Tx) {
-		var there bool
-		if err := tx.QueryRow(ctx, `SELECT to_regclass('known_runtimes') IS NOT NULL`).Scan(&there); err != nil || !there {
-			t.Error("the table comes first: ", err)
-			return
-		}
-		var n, pairs, version int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE xmin = pg_current_xact_id()::xid), count(*), (SELECT max(version) FROM botcore_schema) FROM known_runtimes`).Scan(&n, &pairs, &version); err != nil {
-			t.Error(err)
-		}
-		if n > 1000 || version > 102 && pairs != threads {
-			t.Errorf("one transaction stores %d runtimes, and there are %d at version %d", n, pairs, version)
-		}
-		stored += n
-	}
-	if _, err := schema.MigratePostgres(ctx, changing{db.Pool(), count}); err != nil {
-		t.Fatal(err)
-	}
-	if stored != threads { // each tenant has every other one of its threads with another runtime
-		t.Errorf("%d runtimes of tenants were stored; want %d", stored, threads)
 	}
 }
 
@@ -370,7 +217,7 @@ func TestNewNameBesideAnOpenTransaction(t *testing.T) {
 }
 
 // Nobody ends in a deadlock over new names: neither those who create threads, in any
-// order of names, nor those who migrate or look for identifiers meanwhile.
+// order of names, nor those who look for identifiers meanwhile.
 func TestNewNamesWithoutADeadlock(t *testing.T) {
 	ctx := t.Context()
 	db := dbtest.Postgres(t)
@@ -395,8 +242,6 @@ func TestNewNamesWithoutADeadlock(t *testing.T) {
 	}
 	var others sync.WaitGroup
 	for _, do := range []func() error{
-		func() error { return db.Migrate(ctx) },
-		func() error { return db.Migrate(ctx) },
 		func() error {
 			_, err := db.Store.NameIDs(ctx, model.NameRuntime, []string{fmt.Sprint(rand.IntN(50), "-1"), fmt.Sprint(rand.IntN(50), "-2")}, true)
 			return err

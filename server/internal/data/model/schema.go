@@ -5,11 +5,12 @@ import "fmt"
 // SchemaVersion is the version of botcore's tables that this build works with. It is
 // here and not with the migrations because SchemaError names it. A new migration
 // raises it.
-const SchemaVersion = 107
+const SchemaVersion = 200
 
-// FirstSchemaVersion is the oldest version that can be migrated. The layouts below
-// it are from before the first release. Nothing upgrades them.
-const FirstSchemaVersion = 100
+// FirstSchemaVersion is the version of the migration that makes all tables, and the oldest
+// that can be migrated. The layouts below it are from before the first release. Nothing
+// upgrades them.
+const FirstSchemaVersion = 200
 
 // SchemaError says that a database is not at SchemaVersion. Found is 0 if botcore's
 // tables are not there.

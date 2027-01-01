@@ -249,8 +249,9 @@ func TestMigrateOnlyNew(t *testing.T) {
 					t.Fatalf("it applied %v, %v; want %d", applied, err, want)
 				}
 			}
-			for _, column := range []string{"handbacks", "ran"} {
-				db.Exec(t, `ALTER TABLE turns DROP COLUMN `+column)
+			// Before the second version there are no older ones that could be migrated.
+			if schema.Version == model.FirstSchemaVersion {
+				return
 			}
 			db.Exec(t, `DELETE FROM botcore_schema WHERE version = $1`, schema.Version)
 			var older *model.SchemaError
@@ -259,9 +260,6 @@ func TestMigrateOnlyNew(t *testing.T) {
 			}
 			if version, _, err := database.Inspect(t.Context(), db.URL); err != nil || version != schema.Version-1 {
 				t.Errorf("after that they are at version %d, %v", version, err)
-			}
-			if applied, err := database.Migrate(t.Context(), db.URL, false); err != nil || len(applied) != 1 {
-				t.Errorf("without that limit it applied %v, %v", applied, err)
 			}
 		})
 	}

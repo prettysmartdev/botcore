@@ -8,6 +8,7 @@ package schema
 
 import (
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"path"
@@ -38,16 +39,26 @@ func checkVersion(found int, err error) error {
 //go:embed migrations
 var files embed.FS
 
+// source is where the migrations are, and the version that they end with. Tests have
+// others, with versions after this build's.
+type source struct {
+	files fs.FS
+	last  int
+}
+
+// shipped are the migrations of this build.
+var shipped = source{files, Version}
+
 // A migration brings a database to a version.
 type migration struct {
 	version int
 	sql     string
 }
 
-// Every migration to Version also makes the table of the installation if it isn't
-// there: tables can get lost when others are restored. Its row is the check value of
-// the installation's key, which the first instance that starts stores. A migration
-// has no key and stores none.
+// Every call that migrates also makes the table of the installation if it isn't there, as
+// the first migration does: it can get lost when others are restored. Its row is the check
+// value of the installation's key, which the first instance that starts stores. A
+// migration has no key and stores none.
 const (
 	addInstallationPostgres = `CREATE TABLE IF NOT EXISTS installation (
 			one       boolean PRIMARY KEY DEFAULT true CHECK (one),
@@ -58,17 +69,18 @@ const (
 )
 
 // migrations returns what a database at version found still needs, in
-// order. A database newer than Version, or with a layout from before the first
+// order. A database newer than the last one, or with a layout from before the first
 // migration, is an error. With onlyNew, so is an older one that has tables.
 //
-// The files of a database are numbered from first up to Version with none
+// The files of a database are numbered from first up to the last with none
 // missing.
-func migrations(database string, found int, onlyNew bool) ([]migration, error) {
-	if wrong := (&model.SchemaError{Found: found}); found > Version || wrong.Is(model.ErrOldLayout) || onlyNew && 0 < found && found < Version {
+func (s source) migrations(database string, found int, onlyNew bool) ([]migration, error) {
+	wrong := &model.SchemaError{Found: found}
+	if found > s.last || errors.Is(wrong, model.ErrOldLayout) || onlyNew && 0 < found && found < s.last {
 		return nil, wrong
 	}
 	dir := path.Join("migrations", database)
-	entries, err := fs.ReadDir(files, dir)
+	entries, err := fs.ReadDir(s.files, dir)
 	if err != nil {
 		return nil, err
 	}
@@ -79,7 +91,7 @@ func migrations(database string, found int, onlyNew bool) ([]migration, error) {
 		if v, err := strconv.Atoi(number); err != nil || v != next {
 			return nil, fmt.Errorf("migration %d for %s is missing: found %s in its place", next, database, e.Name())
 		}
-		sql, err := fs.ReadFile(files, path.Join(dir, e.Name()))
+		sql, err := fs.ReadFile(s.files, path.Join(dir, e.Name()))
 		if err != nil {
 			return nil, err
 		}
@@ -88,7 +100,7 @@ func migrations(database string, found int, onlyNew bool) ([]migration, error) {
 		}
 		next++
 	}
-	if next != Version+1 {
+	if next != s.last+1 {
 		return nil, fmt.Errorf("migration %d for %s is missing", next, database)
 	}
 	return out, nil

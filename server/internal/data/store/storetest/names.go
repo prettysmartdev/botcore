@@ -7,7 +7,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"testing"
 
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
@@ -353,17 +352,8 @@ func (t *suite) runtimesNow(tenant string) []string {
 	return out
 }
 
-// undoNames takes away what stores the names of new threads.
-func undoNames(db *dbtest.DB) string {
-	if db.Pool() != nil {
-		return `DROP FUNCTION botcore_know_thread CASCADE`
-	}
-	return `DROP TRIGGER threads_are_known`
-}
-
-// An instance of an older version doesn't know that there is a table of names. The
-// threads that it creates have theirs there all the same, at once, and a rollback takes
-// them back. A migration finds what is missing for any other reason.
+// The database stores the names, and not botcore. So whoever creates a thread has them
+// there at once, and a rollback takes them back.
 func testKnownNamesOfOthers(t *suite) {
 	insert := func(n int) string {
 		return fmt.Sprintf(`INSERT INTO threads (id, root_id, tenant, scope, runtime, labels, created_at)
@@ -387,48 +377,4 @@ func testKnownNamesOfOthers(t *suite) {
 	}
 	t.equal(len(t.found(t.s, model.NameTenant, "old2")), 0)
 	t.equal(len(t.known(t.s, store.NameFilter{Kind: model.NameRuntime, Tenant: "old2"})), 0)
-
-	t.db.Exec(t, `DELETE FROM known_names WHERE name <> 'acme'`)
-	t.equal(len(t.found(t.s, model.NameTenant, "old1")), 0)
-	t.ok(t.db.Migrate(t.ctx))
-	t.equal(t.found(t.s, model.NameTenant, "acme", "old1"), []string{"acme", "old1"})
-	t.equal(t.found(t.s, model.NameRuntime, "r-old1"), []string{"r-old1"})
-}
-
-// A database from before the names were stored gets those of its threads, however many
-// threads each has.
-func testNamesMigration(t *testing.T, db *dbtest.DB) {
-	ctx := t.Context()
-	if err := db.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	s := &suite{T: t, ctx: ctx, s: db.Store, db: db}
-	// A tenant that begins like another one, on either side of the slash.
-	tenants := []string{"a", "a b", "a!", "a-b", "a0", "a00", "ab", "É", "~", "%"}
-	runtimes := []string{"R", "r", "r 1", "r-1", "r1", "ö"}
-	for i := range 3 * len(tenants) * len(runtimes) {
-		scope := model.Scope{tenants[i%len(tenants)], "u" + fmt.Sprint(i%3)}
-		if i%2 == 0 {
-			scope = scope[:1]
-		}
-		if _, err := db.Store.CreateThread(ctx, store.NewThread{Scope: scope, Runtime: runtimes[i/2%len(runtimes)]}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	db.Exec(t, undoNames(db))
-	db.Exec(t, `DROP TABLE known_names`)
-	db.Exec(t, `DROP TABLE known_runtimes`)
-	db.Exec(t, `ALTER TABLE turns DROP COLUMN handbacks`)
-	db.Exec(t, `ALTER TABLE turns DROP COLUMN ran`)
-	db.Exec(t, `DELETE FROM botcore_schema WHERE version > 102`)
-	s.ok(db.Migrate(ctx))
-	slices.Sort(tenants)
-	slices.Sort(runtimes)
-	s.equal(s.known(s.s, store.NameFilter{Kind: model.NameTenant}), tenants)
-	s.equal(s.known(s.s, store.NameFilter{Kind: model.NameRuntime}), runtimes)
-	s.equal(s.found(s.s, model.NameTenant, tenants...), tenants)
-	s.equal(s.found(s.s, model.NameRuntime, runtimes...), runtimes)
-	for _, tenant := range tenants {
-		s.equal(s.known(s.s, store.NameFilter{Kind: model.NameRuntime, Tenant: tenant}), s.runtimesNow(tenant))
-	}
 }

@@ -8,13 +8,10 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"testing"
 	"time"
 
-	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/instkey"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
-	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
@@ -397,52 +394,6 @@ func testRunners(t *suite) {
 		}
 		return nil
 	})
-}
-
-// A database of the first release gets what the lists need, and keeps its threads.
-func testUpgrade(t *testing.T, db *dbtest.DB) {
-	ctx := t.Context()
-	if err := db.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	// This build can't create one once the tables are older.
-	th, err := db.Store.CreateThread(ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: "r"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	undo := []string{undoNames(db), `DROP TABLE known_names`, `DROP TABLE known_runtimes`, `DROP TABLE runners`, `DROP TABLE installation`, `DROP INDEX threads_runtime`, `DROP INDEX threads_scope`,
-		`CREATE INDEX threads_scope ON threads (scope)`, `ALTER TABLE inbox DROP COLUMN trace_context`, `ALTER TABLE turns DROP COLUMN trace_context`,
-		`ALTER TABLE signals DROP COLUMN trace_context`, `ALTER TABLE turns DROP COLUMN handbacks`, `ALTER TABLE turns DROP COLUMN ran`, `DELETE FROM botcore_schema WHERE version > 100`}
-	if db.Pool() != nil {
-		undo = append(undo, `DROP INDEX turns_status`)
-	}
-	for _, q := range undo {
-		db.Exec(t, q)
-	}
-	if err := db.Check(ctx); err == nil || !strings.Contains(err.Error(), "version 100") {
-		t.Fatalf("Check before the migration: %v; want one that names version 100", err)
-	}
-	if err := db.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Check(ctx); err != nil {
-		t.Fatal(err)
-	}
-	var version int
-	db.Row(t, []any{&version}, `SELECT max(version) FROM botcore_schema`)
-	page, err := db.Store.ListThreads(ctx, model.ThreadFilter{Under: model.Scope{"acme"}}, store.ThreadPlace{}, 10)
-	if err != nil || len(page.Threads) != 1 || page.Threads[0].ID != th.ID || version != schema.Version {
-		t.Errorf("at version %d the list has %+v, %v", version, page, err)
-	}
-	if err := db.Store.PutRunners(ctx, []store.RunnerSeen{{ConnectedRunner: model.ConnectedRunner{Owner: "a", Conn: "c"}}}); err != nil {
-		t.Error(err)
-	}
-	for kind, name := range map[model.NameKind]string{model.NameTenant: "acme", model.NameRuntime: "r"} {
-		names, err := db.Store.KnownNames(ctx, store.NameFilter{Kind: kind}, "", 10)
-		if err != nil || len(names) != 1 || names[0].Name != name {
-			t.Errorf("the names of the kind %s are %v, %v", kind, names, err)
-		}
-	}
 }
 
 // The database keeps the check value of the installation's key. The first one that is

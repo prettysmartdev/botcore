@@ -145,7 +145,7 @@ func newWorld(t testing.TB) *world {
 	c := clustertest.Get(t)
 	w := &world{t: t, c: c, ns: c.Namespace(t), clock: testclock.NewFakePassiveClock(time.Now()), events: &recorder{},
 		databases: map[string]*database{"db": {generation: 1 << 60, tokens: map[string]*stored{}}},
-		needs:     map[string]int64{"botcore:1": 100, "botcore:1.1": 100, "botcore:2": 101, "botcore:3": 102},
+		needs:     map[string]int64{"botcore:1": 200, "botcore:1.1": 200, "botcore:2": 201, "botcore:3": 202},
 		hold:      map[string]string{}, urls: map[string]*database{}, installation: installation.NewKey(), names: map[string]string{}, runtimes: map[string]scaling.Load{}}
 	w.logger = funcr.New(w.logs.add, funcr.Options{Verbosity: 5})
 	// What the cluster refuses under the strictest rules, the operator must not make.
@@ -778,6 +778,9 @@ func (w *world) command(p corev1.Pod) (int32, string) {
 	}
 	about := map[string]any{"needs": needs, "has": db.has, "generation": fmt.Sprint(db.generation), "version": strings.TrimPrefix(c.Image, "botcore:")}
 	switch {
+	case c.Args[0] == "migrate" && 0 < db.has && db.has < 200:
+		about["message"] = fmt.Sprintf("the database has layout %d", db.has)
+		return say(6, "old_layout", about)
 	case c.Args[0] == "migrate" && db.has > needs:
 		return say(4, "newer", about)
 	case c.Args[0] == "migrate" && c.Args[1] == "--check":

@@ -53,7 +53,7 @@ Both SDKs have a helper that gives a test a real botcore on a temporary SQLite f
 
 ## What a developer outside gets:
 
-- `make test-localrun` goes from an empty directory to a first reply, with what this copy builds in place of a release: `botcore dev` with the starter of `botcore new` in Go, the same with `npx` in a new npm project, and a database of an earlier version that `botcore dev` migrates. It needs Go, Node and the network. `node tools/localrun/localrun.mjs go` runs one part.
+- `make test-localrun` goes from an empty directory to a first reply, with what this copy builds in place of a release: `botcore dev` with the starter of `botcore new` in Go, the same with `npx` in a new npm project, and a database from before the first release, which `botcore dev` refuses and begins anew with `--reset`. It needs Go, Node and the network. `node tools/localrun/localrun.mjs go` runs one part.
 - `make test-release` tests the launcher of `@botcore/cli` and the scripts of a release.
 - `make dist` makes the archives of a release, `make npm-packages` the npm packages, and `make image` the container image, which `make test-image` tries. `VERSION=v0.0.0-try.1` gives them a version. `make image-archive` builds the image for both processors as a release does, after `make image-builder`, and `make image-load`, which needs skopeo, loads the one for this machine out of it.
 - `make agent-host-image` makes the image of the agent hosts, for linux/amd64 only, and `make test-agent-host-image` looks whether it has what the chart needs, without a microVM. `make verify-awman` checks the awman in it as a release does. It needs `gh`, logged in to GitHub.

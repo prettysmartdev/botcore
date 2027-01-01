@@ -1,1 +1,0 @@
--- Settings that only Postgres has. Nothing changes here but the number.

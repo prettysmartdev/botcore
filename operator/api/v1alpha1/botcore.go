@@ -232,8 +232,7 @@ type Database struct {
 type Migration struct {
 	// ActiveDeadlineSeconds is how long the Job may take before it is stopped and tried
 	// again. No instance runs meanwhile. The versions of the tables that it has finished
-	// stay, and of the one that it was at, only the transaction that was going on is
-	// undone. So one transaction alone must take less.
+	// stay, and the one that it was at is undone. So one version alone must take less.
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:default=1800
 	// +optional

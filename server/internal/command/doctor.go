@@ -143,9 +143,11 @@ func (d *doctor) database(ctx context.Context) {
 		d.add("database", CheckOK, what+" can be reached", "")
 		fix := versionFix(version)
 		if d.getenv(config.DatabaseEnv) == "" {
-			fix = "start \"botcore dev\", which brings it to this version"
-			if !errors.Is(err, model.ErrNotMigrated) {
-				fix = "use a newer botcore, or start \"botcore dev --reset\", which deletes the database with all its threads"
+			fix = "start \"botcore dev --reset\", which deletes the database with all its threads"
+			if errors.Is(err, model.ErrNotMigrated) {
+				fix = "start \"botcore dev\", which brings it to this version"
+			} else if errors.Is(err, model.ErrSchemaTooNew) {
+				fix = "use a newer botcore, or " + fix
 			}
 		}
 		d.add("schema", CheckFailed, version.Error(), fix)

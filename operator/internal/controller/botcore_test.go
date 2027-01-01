@@ -59,7 +59,7 @@ func TestInstallation(t *testing.T) {
 	w.botcore("b", nil)
 	w.run(false, w.running("b", "botcore:1"))
 	s := w.status("b")
-	if s.SchemaVersion != 100 || s.Instances != "2/2" || s.Version != "1" || s.StoreGeneration == "" || s.URL != "http://b."+w.ns+".svc:8080" || s.LastError != "" {
+	if s.SchemaVersion != 200 || s.Instances != "2/2" || s.Version != "1" || s.StoreGeneration == "" || s.URL != "http://b."+w.ns+".svc:8080" || s.LastError != "" {
 		t.Errorf("the status is %+v", s)
 	}
 	for _, o := range []client.Object{&appsv1.Deployment{}, &corev1.Service{}, &corev1.ServiceAccount{}, &policyv1.PodDisruptionBudget{}, &networkingv1.NetworkPolicy{}} {
@@ -112,7 +112,7 @@ func TestUpgrades(t *testing.T) {
 			w.databases["db"].failures = 1
 			w.image("b", "botcore:2")
 			w.run(restart, w.running("b", "botcore:2"))
-			if s := w.status("b"); s.SchemaVersion != 101 || s.Instances != "2/2" || s.LastError != "" {
+			if s := w.status("b"); s.SchemaVersion != 201 || s.Instances != "2/2" || s.LastError != "" {
 				t.Errorf("the status is %+v", s)
 			}
 		}
@@ -150,7 +150,7 @@ func TestMigrationThatFails(t *testing.T) {
 	w.image("b", "botcore:2")
 	w.databases["db"].failures = 0
 	w.run(false, w.running("b", "botcore:2"))
-	if w.databases["db"].has != 101 {
+	if w.databases["db"].has != 201 {
 		t.Error("the tables were changed")
 	}
 }
@@ -212,11 +212,11 @@ func TestDowngradeIsRefused(t *testing.T) {
 	}
 	after := &appsv1.Deployment{}
 	w.get("b", after)
-	if before.Generation != after.Generation || w.databases["db"].has != 101 {
+	if before.Generation != after.Generation || w.databases["db"].has != 201 {
 		t.Error("something was changed")
 	}
 	s := w.status("b")
-	if w.events.count("UpgradeRefused") != 1 || s.Phase != phaseRefused || !strings.Contains(s.LastError, "101") || !strings.Contains(s.LastError, "100") {
+	if w.events.count("UpgradeRefused") != 1 || s.Phase != phaseRefused || !strings.Contains(s.LastError, "201") || !strings.Contains(s.LastError, "200") {
 		t.Errorf("Events %q, status %+v", w.events.all, s)
 	}
 	if !isTrue(s.Conditions, v1alpha1.Ready) {
@@ -224,6 +224,23 @@ func TestDowngradeIsRefused(t *testing.T) {
 	}
 	w.image("b", "botcore:2")
 	w.run(false, w.running("b", "botcore:2"))
+}
+
+// A database with tables from before the first release is left as it is, and no instance
+// runs on it. With an empty one in its place it goes on.
+func TestOldLayoutIsRefused(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.databases["db"].has = 107
+	w.botcore("b", nil)
+	w.run(false, w.says("b", v1alpha1.Degraded, "OldLayout"))
+	s := w.status("b")
+	if s.Phase != phaseRefused || s.SchemaVersion != 107 || !strings.Contains(s.LastError, "the database has layout 107") || w.databases["db"].has != 107 ||
+		w.has("b-migrate", &batchv1.Job{}) || len(w.pods(render.ServerSelector("b"))) != 0 {
+		t.Errorf("tables of version %d, and the status %+v", w.databases["db"].has, s)
+	}
+	w.databases["db"].has = 0
+	w.run(false, w.running("b", "botcore:1"))
 }
 
 // The image changes again while a migration is on its way.
@@ -268,7 +285,7 @@ func TestNothingIsMigratedBesideAnOldInstance(t *testing.T) {
 	w.keepPods = true
 	w.image("b", "botcore:2")
 	w.run(true, w.says("b", v1alpha1.Degraded, "InstanceSurvives"))
-	if w.has("b-migrate", &batchv1.Job{}) || w.databases["db"].has != 100 {
+	if w.has("b-migrate", &batchv1.Job{}) || w.databases["db"].has != 200 {
 		t.Error("the migration has begun")
 	}
 	if s := w.status("b"); len(s.Outdated) != 2 {
@@ -396,7 +413,7 @@ func TestSecretOfTheDatabase(t *testing.T) {
 	}
 
 	// Another database: no old instance may be left beside a new one.
-	w.databases["other"] = &database{has: 100, generation: 1 << 61, tokens: map[string]*stored{}}
+	w.databases["other"] = &database{has: 200, generation: 1 << 61, tokens: map[string]*stored{}}
 	w.secret("other", "postgres://other")
 	w.change("b", func(b *v1alpha1.Botcore) { b.Spec.Database.URLSecret.Name = "other" })
 	if !stops() {
@@ -422,7 +439,7 @@ func TestSecretOfTheDatabase(t *testing.T) {
 func TestSecretThatNamesAnotherDatabase(t *testing.T) {
 	t.Parallel()
 	everyCrash(t, func(t *testing.T, w *world) {
-		w.databases["db"].has = 100
+		w.databases["db"].has = 200
 		w.botcore("b", nil)
 		w.token("t", nil)
 		w.run(false, func() bool { return w.running("b", "botcore:1")() && w.active("t")() })
@@ -656,7 +673,7 @@ func TestURLOfADatabaseWithNewerTables(t *testing.T) {
 	w.botcore("b", nil)
 	w.run(false, w.running("b", "botcore:1"))
 	w.copied()
-	w.databases["db"].has = 102
+	w.databases["db"].has = 202
 	w.secret("db", "postgres://copy")
 	w.run(true, w.says("b", v1alpha1.Degraded, "DowngradeRefused"))
 	if s := w.status("b"); w.replicas("b") != 0 || !strings.Contains(s.LastError, "No instance runs until then") || strings.Contains(s.LastError, "Nothing was changed") {
@@ -701,23 +718,23 @@ func TestObjectThatIsRefused(t *testing.T) {
 
 	// With the same tables.
 	w.change("b", noInstance)
-	w.untouched("memory", 100)
+	w.untouched("memory", 200)
 
 	// With others: everything is known to be right before the first instance stops. That
 	// goes for the last thing that is made, too.
 	w.image("b", "botcore:2")
-	w.untouched("memory", 100)
+	w.untouched("memory", 200)
 	w.change("b", func(b *v1alpha1.Botcore) {
 		b.Spec.Resources, b.Spec.PodDisruptionBudget.MaxUnavailable = nil, ptr.To(intstr.FromString("some"))
 	})
 	w.run(false, func() bool { return strings.Contains(w.status("b").LastError, "PodDisruptionBudget") })
-	w.untouched("PodDisruptionBudget", 100)
+	w.untouched("PodDisruptionBudget", 200)
 	w.change("b", func(b *v1alpha1.Botcore) {
 		one := corev1.TopologySpreadConstraint{MaxSkew: 1, TopologyKey: "zone", WhenUnsatisfiable: corev1.ScheduleAnyway}
 		b.Spec.PodDisruptionBudget.MaxUnavailable, b.Spec.Pods.TopologySpreadConstraints = nil, &[]corev1.TopologySpreadConstraint{one, one}
 	})
 	w.run(false, func() bool { return strings.Contains(w.status("b").LastError, "duplicate entries") })
-	w.untouched("duplicate entries", 100)
+	w.untouched("duplicate entries", 200)
 
 	// It becomes wrong while the instances stop, and while the migration runs.
 	w.hold["b-migrate"] = "Running"
@@ -725,7 +742,7 @@ func TestObjectThatIsRefused(t *testing.T) {
 	w.run(true, func() bool { return w.replicas("b") == 0 })
 	w.change("b", noInstance)
 	w.run(true, w.says("b", v1alpha1.Degraded, "ObjectRefused"))
-	if s := w.status("b"); !strings.Contains(s.LastError, "No instance runs until then") || w.databases["db"].has != 100 || w.has("b-migrate", &batchv1.Job{}) {
+	if s := w.status("b"); !strings.Contains(s.LastError, "No instance runs until then") || w.databases["db"].has != 200 || w.has("b-migrate", &batchv1.Job{}) {
 		t.Errorf("tables of version %d, and the last error is %q", w.databases["db"].has, s.LastError)
 	}
 	w.change("b", func(b *v1alpha1.Botcore) { b.Spec.Resources = nil })
@@ -733,7 +750,7 @@ func TestObjectThatIsRefused(t *testing.T) {
 	w.change("b", noInstance)
 	clear(w.hold)
 	w.run(false, func() bool {
-		return w.databases["db"].has == 101 && w.says("b", v1alpha1.Degraded, "ObjectRefused")()
+		return w.databases["db"].has == 201 && w.says("b", v1alpha1.Degraded, "ObjectRefused")()
 	})
 	o := w.operator()
 	for range 5 {
@@ -781,7 +798,7 @@ func TestAddressOfARefusedBotcore(t *testing.T) {
 			noInstance(b)
 			b.Spec.Image = image
 		})
-		w.untouched("memory", 100)
+		w.untouched("memory", 200)
 		if now := all(); !slices.Equal(before, now) || w.status("b").URL != "http://b."+w.ns+".svc:8080" {
 			t.Errorf("%s: %q was changed to %q, and the URL is %s", image, before, now, w.status("b").URL)
 		}
@@ -819,10 +836,10 @@ func TestMigrationThatIsRefused(t *testing.T) {
 	w.image("b", "botcore:2")
 	w.run(false, func() bool { j := &batchv1.Job{}; return w.has("b-check", j) && jobEnded(j) })
 	w.noJobs(true)
-	w.untouched("exceeded quota", 100)
+	w.untouched("exceeded quota", 200)
 	w.noJobs(false)
 	w.run(true, w.running("b", "botcore:2"))
-	if w.databases["db"].has != 101 {
+	if w.databases["db"].has != 201 {
 		t.Errorf("the tables are of version %d", w.databases["db"].has)
 	}
 }

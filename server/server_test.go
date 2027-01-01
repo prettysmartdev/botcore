@@ -409,10 +409,12 @@ func TestStartErrors(t *testing.T) {
 	if _, err := server.New(t.Context(), o); !errors.As(err, &version) || version.Found != 999 {
 		t.Errorf("on a newer schema: %v; want a SchemaError that has found 999", err)
 	}
-	if _, err := db.Exec(`UPDATE botcore_schema SET version = 11 WHERE version = 100; DELETE FROM botcore_schema WHERE version > 11`); err != nil {
-		t.Fatal(err)
+	for _, layout := range []int{11, 100, 107} {
+		if _, err := db.Exec(`DELETE FROM botcore_schema; INSERT INTO botcore_schema (version, applied_at) VALUES ($1, 0)`, layout); err != nil {
+			t.Fatal(err)
+		}
+		both(fmt.Sprintf("on layout %d, from before the first release", layout), o, server.ErrOldLayout, "use a new, empty database")
 	}
-	both("on a layout from before the first release", o, server.ErrOldLayout, "use a new, empty database")
 
 	gone, cancel := context.WithCancel(t.Context())
 	cancel()

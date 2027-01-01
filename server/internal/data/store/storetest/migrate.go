@@ -63,24 +63,24 @@ func testMigrate(t *testing.T, db *dbtest.DB) {
 	refused("Migrate on a newer database", db.Migrate(ctx), newer)
 }
 
-// An empty database gets its tables from one file.
+// An empty database gets its tables from the first version on.
 func testFirstVersion(t *testing.T, db *dbtest.DB) {
 	if err := db.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	var rows, version int
 	db.Row(t, []any{&rows, &version}, `SELECT count(*), min(version) FROM botcore_schema`)
-	if rows != schema.Version-99 || version != 100 {
-		t.Errorf("%d versions from %d on; want all from 100 to %d", rows, version, schema.Version)
+	if rows != schema.Version-model.FirstSchemaVersion+1 || version != model.FirstSchemaVersion {
+		t.Errorf("%d versions from %d on; want all from %d to %d", rows, version, model.FirstSchemaVersion, schema.Version)
 	}
 }
 
 // A database from before the first release is refused by both, and nothing in it
 // changes.
-func testOldLayout(t *testing.T, db *dbtest.DB) {
+func testOldLayout(t *testing.T, db *dbtest.DB, layout int) {
 	ctx := t.Context()
 	db.Exec(t, `CREATE TABLE botcore_schema (version integer PRIMARY KEY, applied_at integer)`)
-	db.Exec(t, `INSERT INTO botcore_schema VALUES (7, 1)`)
+	db.Exec(t, `INSERT INTO botcore_schema VALUES ($1, 1)`, layout)
 	db.Exec(t, `CREATE TABLE threads (id text)`)
 	db.Exec(t, `INSERT INTO threads VALUES ('kept')`)
 	tables := `SELECT count(*), min(name), max(name) FROM sqlite_schema WHERE type = 'table'`
@@ -90,15 +90,15 @@ func testOldLayout(t *testing.T, db *dbtest.DB) {
 	for what, do := range map[string]func(context.Context) error{"Check": db.Check, "Migrate": db.Migrate} {
 		err := do(ctx)
 		var wrong *model.SchemaError
-		if !errors.Is(err, model.ErrOldLayout) || errors.Is(err, model.ErrNotMigrated) || !errors.As(err, &wrong) || wrong.Found != 7 {
-			t.Errorf("%s: %v; want ErrOldLayout for layout 7", what, err)
+		if !errors.Is(err, model.ErrOldLayout) || errors.Is(err, model.ErrNotMigrated) || !errors.As(err, &wrong) || wrong.Found != layout {
+			t.Errorf("%s: %v; want ErrOldLayout for layout %d", what, err, layout)
 		}
 		var n, version, versions int
 		var first, last, id string
 		db.Row(t, []any{&n, &first, &last}, tables)
 		db.Row(t, []any{&versions, &version}, `SELECT count(*), max(version) FROM botcore_schema`)
 		db.Row(t, []any{&id}, `SELECT max(id) FROM threads`)
-		if n != 2 || first != "botcore_schema" || last != "threads" || versions != 1 || version != 7 || id != "kept" {
+		if n != 2 || first != "botcore_schema" || last != "threads" || versions != 1 || version != layout || id != "kept" {
 			t.Errorf("%s left %d tables from %s to %s, %d versions up to %d and the row %q; want what was there",
 				what, n, first, last, versions, version, id)
 		}

@@ -199,18 +199,12 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		t.Parallel()
 		testFirstVersion(t, open(t))
 	})
-	t.Run("Upgrade", func(t *testing.T) {
-		t.Parallel()
-		testUpgrade(t, open(t))
-	})
-	t.Run("NamesMigration", func(t *testing.T) {
-		t.Parallel()
-		testNamesMigration(t, open(t))
-	})
-	t.Run("OldLayout", func(t *testing.T) {
-		t.Parallel()
-		testOldLayout(t, open(t))
-	})
+	for _, layout := range []int{7, 100, 107} {
+		t.Run(fmt.Sprint("OldLayout", layout), func(t *testing.T) {
+			t.Parallel()
+			testOldLayout(t, open(t), layout)
+		})
+	}
 }
 
 type suite struct {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -99,23 +100,33 @@ func TestMigrateCheck(t *testing.T) {
 		is(job(t, db.URL, 4, "migrate"), "newer", needs+1)
 
 		// As if the tables were older. They aren't, so migrating them would fail: only
-		// what must not migrate runs.
-		db.Exec(t, `DELETE FROM botcore_schema WHERE version >= $1`, int(needs))
-		is(job(t, db.URL, 3, "migrate", "--check"), "migration_needed", needs-1)
-		refused := job(t, db.URL, 3, "migrate", "--only-new")
-		is(refused, "migration_needed", needs-1)
-		if message, _ := refused["message"].(string); strings.Contains(message, "migrate") {
-			t.Errorf("it says to migrate, although instances may still run: %q", message)
+		// what must not migrate runs. Before the second version there are no older ones
+		// that could be migrated.
+		if needs > model.FirstSchemaVersion {
+			db.Exec(t, `DELETE FROM botcore_schema WHERE version >= $1`, int(needs))
+			is(job(t, db.URL, 3, "migrate", "--check"), "migration_needed", needs-1)
+			refused := job(t, db.URL, 3, "migrate", "--only-new")
+			is(refused, "migration_needed", needs-1)
+			if message, _ := refused["message"].(string); strings.Contains(message, "migrate") {
+				t.Errorf("it says to migrate, although instances may still run: %q", message)
+			}
+			if fix, _ := refused["fix"].(string); !strings.HasPrefix(fix, "stop every instance") {
+				t.Errorf("the fix is %q", fix)
+			}
+			is(job(t, db.URL, 3, "migrate", "--check"), "migration_needed", needs-1)
 		}
-		if fix, _ := refused["fix"].(string); !strings.HasPrefix(fix, "stop every instance") {
-			t.Errorf("the fix is %q", fix)
-		}
-		is(job(t, db.URL, 3, "migrate", "--check"), "migration_needed", needs-1)
 
-		db.Exec(t, `DELETE FROM botcore_schema`)
-		db.Exec(t, `INSERT INTO botcore_schema (version, applied_at) SELECT 7, created_at FROM (SELECT `+now(db)+` AS created_at) t`)
-		is(job(t, db.URL, 6, "migrate", "--check"), "old_layout", 7.)
-		is(job(t, db.URL, 6, "migrate"), "old_layout", 7.)
+		for _, layout := range []int{7, 100, 107} {
+			db.Exec(t, `DELETE FROM botcore_schema`)
+			db.Exec(t, fmt.Sprintf(`INSERT INTO botcore_schema (version, applied_at) VALUES (%d, %s)`, layout, now(db)))
+			for _, args := range [][]string{{"migrate", "--check"}, {"migrate"}, {"migrate", "--only-new"}} {
+				old := job(t, db.URL, 6, args...)
+				is(old, "old_layout", float64(layout))
+				if fix := fmt.Sprint(old["message"], old["fix"]); !strings.Contains(fix, "use a new, empty database") {
+					t.Errorf("%v on layout %d says %q", args, layout, fix)
+				}
+			}
+		}
 	})
 }
 

@@ -235,7 +235,7 @@ func alter(t *testing.T, file, statement string) {
 func TestDevSchema(t *testing.T) {
 	for name, tc := range map[string]struct{ change, says string }{
 		"newer": {`INSERT INTO botcore_schema (version, applied_at) VALUES (99999, 0)`, "at least as new"},
-		"older": {`DELETE FROM botcore_schema; INSERT INTO botcore_schema (version, applied_at) VALUES (11, 0)`, "--reset"},
+		"older": {`DELETE FROM botcore_schema; INSERT INTO botcore_schema (version, applied_at) VALUES (107, 0)`, "--reset"},
 	} {
 		dir := filepath.Join(t.TempDir(), "dev")
 		p, _ := dev(t, dir)
@@ -245,7 +245,7 @@ func TestDevSchema(t *testing.T) {
 		if exit != 1 || !strings.Contains(log, tc.says) || !strings.Contains(log, "--reset") {
 			t.Errorf("%s: exit %d, %q", name, exit, log)
 		}
-		if exit, out, _ := run(t, nil, "doctor", "--dir", dir); exit != 1 || !strings.Contains(out, "failed   schema") || !strings.Contains(out, "--reset") {
+		if exit, out, _ := run(t, nil, "doctor", "--dir", dir); exit != 1 || !strings.Contains(out, "failed   schema") || !strings.Contains(out, "--reset") || strings.Contains(out, "a newer botcore") != (name == "newer") {
 			t.Errorf("%s: doctor exits with %d:\n%s", name, exit, out)
 		}
 		p, _ = dev(t, dir, "--reset")
