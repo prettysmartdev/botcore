@@ -29,7 +29,7 @@ const rawThread = `INSERT INTO threads (id, root_id, tenant, scope, runtime, lab
 
 func tenantNames(t *testing.T, s store.Store) (out []string) {
 	t.Helper()
-	names, err := s.KnownNames(t.Context(), dbtest.IDs, store.NameFilter{Kind: model.NameTenant}, "", 1000)
+	names, err := s.KnownNames(t.Context(), store.NameFilter{Kind: model.NameTenant}, "", 1000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestNamesMigrationBesideWriters(t *testing.T) {
 		t.Errorf("the names are %q", got)
 	}
 	for _, tenant := range []string{"in-flight", "late"} {
-		if got, err := db.Store.KnownNames(ctx, dbtest.IDs, store.NameFilter{Kind: model.NameRuntime, Tenant: tenant}, "", 10); err != nil || len(got) != 1 {
+		if got, err := db.Store.KnownNames(ctx, store.NameFilter{Kind: model.NameRuntime, Tenant: tenant}, "", 10); err != nil || len(got) != 1 {
 			t.Errorf("the runtimes of %s are %v, %v", tenant, got, err)
 		}
 	}
@@ -156,7 +156,6 @@ func TestLongestNames(t *testing.T) {
 	if err := db.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	ids := dbtest.IDs
 	for _, kind := range []model.NameKind{model.NameTenant, model.NameRuntime} {
 		// The longest one that a thread can have at all is found without the trigger.
 		insert := func(name string) error {
@@ -187,7 +186,7 @@ func TestLongestNames(t *testing.T) {
 		}
 		// What the trigger has done is done again by a migration, for one that was missing.
 		for range 2 {
-			found, err := db.Store.KnownNames(ctx, dbtest.IDs, store.NameFilter{Kind: kind, IDs: []string{ids.Of(kind, name)}}, "", 10)
+			found, err := db.Store.KnownNames(ctx, store.NameFilter{Kind: kind, IDs: []string{db.NameID(t, kind, name)}}, "", 10)
 			if err != nil || len(found) != 1 || found[0].Name != name {
 				t.Errorf("a %s of %d bytes isn't found: %d names, %v", kind, longest, len(found), err)
 			}
@@ -232,7 +231,7 @@ func TestMissingNamesAreStoredInParts(t *testing.T) {
 	db.Exec(t, `INSERT INTO threads (id, root_id, tenant, scope, runtime, labels)
 		SELECT id, id, 't' || i, 't' || i || '/u/', 'r' || i % $1::int, '{}' FROM (SELECT gen_random_uuid() AS id, i FROM generate_series(1, $2::int) i) s`, runtimes, tenants)
 	db.Exec(t, `DELETE FROM known_names`)
-	db.Exec(t, `INSERT INTO known_names (kind, name) VALUES ('tenant', 't7')`) // of a time without the key
+	db.Exec(t, `INSERT INTO known_names (kind, name, id) VALUES ('tenant', 't7', 't_7')`)
 	stored := 0
 	count := func(tx pgx.Tx) {
 		var n int
@@ -247,11 +246,10 @@ func TestMissingNamesAreStoredInParts(t *testing.T) {
 	if _, err := schema.MigratePostgres(ctx, changing{db.Pool(), count}); err != nil {
 		t.Fatal(err)
 	}
-	// A migration has no key, so it stores the names without identifiers.
-	var all, bare int
-	db.Row(t, []any{&all, &bare}, `SELECT count(*), count(*) FILTER (WHERE id IS NULL) FROM known_names`)
-	if all != tenants+runtimes || bare != all || stored != all-1 {
-		t.Errorf("%d names, %d of them without an identifier, were stored in %d writes; want %d", all, bare, stored, tenants+runtimes)
+	var all int
+	db.Row(t, []any{&all}, `SELECT count(*) FROM known_names`)
+	if all != tenants+runtimes || stored != all-1 {
+		t.Errorf("%d names were stored in %d writes; want %d", all, stored, tenants+runtimes)
 	}
 }
 
@@ -290,25 +288,6 @@ func TestRuntimesOfTenantsAreStoredInParts(t *testing.T) {
 	}
 	if stored != threads { // each tenant has every other one of its threads with another runtime
 		t.Errorf("%d runtimes of tenants were stored; want %d", stored, threads)
-	}
-}
-
-// The database can make no identifier: what did that is gone, and so is the key.
-func TestNoNameIDsOfTheDatabase(t *testing.T) {
-	db := dbtest.Postgres(t)
-	if err := db.Migrate(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	var functions, columns int
-	db.Row(t, []any{&functions}, `SELECT count(*) FROM pg_proc WHERE proname = 'botcore_name_id' AND pronamespace = current_schema()::regnamespace`)
-	db.Row(t, []any{&columns}, `SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema() AND column_name = 'page_key'`)
-	if functions != 0 || columns != 0 {
-		t.Errorf("the database has %d functions that make identifiers and %d columns for a key", functions, columns)
-	}
-	var source string
-	db.Row(t, []any{&source}, `SELECT prosrc FROM pg_proc WHERE proname = 'botcore_know_thread' AND pronamespace = current_schema()::regnamespace`)
-	if strings.Contains(source, "installation") || strings.Contains(source, "key") && !strings.Contains(source, "tenant_key") {
-		t.Errorf("the trigger still reads the installation:\n%s", source)
 	}
 }
 
@@ -419,11 +398,11 @@ func TestNewNamesWithoutADeadlock(t *testing.T) {
 		func() error { return db.Migrate(ctx) },
 		func() error { return db.Migrate(ctx) },
 		func() error {
-			_, err := db.Store.KnownNames(ctx, dbtest.IDs, store.NameFilter{Kind: model.NameTenant, IDs: []string{"t_"}}, "", 1)
+			_, err := db.Store.NameIDs(ctx, model.NameRuntime, []string{fmt.Sprint(rand.IntN(50), "-1"), fmt.Sprint(rand.IntN(50), "-2")}, true)
 			return err
 		},
 		func() error {
-			_, err := db.Store.KnownNames(ctx, dbtest.IDs, store.NameFilter{Kind: model.NameTenant, IDs: []string{"t_"}}, "", 1)
+			_, err := db.Store.KnownNames(ctx, store.NameFilter{Kind: model.NameTenant, IDs: []string{"t_"}}, "", 1)
 			return err
 		},
 	} {
@@ -441,37 +420,5 @@ func TestNewNamesWithoutADeadlock(t *testing.T) {
 	time.Sleep(1100 * time.Millisecond) // Postgres counts with a delay
 	if db.Row(t, []any{&after}, deadlocks); after != before {
 		t.Errorf("there were %d deadlocks", after-before)
-	}
-}
-
-// With many names that have no identifier yet, each time that some get theirs reads only
-// those, in the order of an index, and doesn't sort all that are left.
-func TestMissingIDsPlan(t *testing.T) {
-	db := dbtest.Postgres(t)
-	if err := db.Migrate(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	db.Exec(t, `INSERT INTO known_names (kind, name) SELECT 'tenant', 'customer-' || gen_random_uuid() FROM generate_series(1, 20000)`)
-	db.Exec(t, `ANALYZE known_names`)
-	rows, err := db.Pool().Query(t.Context(), `EXPLAIN SELECT name FROM known_names WHERE kind = 'tenant' AND id IS NULL AND name > 'customer-5' ORDER BY name LIMIT 1000 FOR UPDATE`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if plan := strings.Join(lines, "\n"); !strings.Contains(plan, "known_names_unnamed") || strings.Contains(plan, "Sort") {
-		t.Errorf("the plan is\n%s", plan)
-	}
-	last := "customer-zzz" // stored after the others, and found with the first look
-	db.Exec(t, `INSERT INTO known_names (kind, name) VALUES ('tenant', $1)`, last)
-	got, err := db.Store.KnownNames(t.Context(), dbtest.IDs, store.NameFilter{Kind: model.NameTenant, IDs: []string{dbtest.IDs.Tenant(last)}}, "", 10)
-	if err != nil || len(got) != 1 || got[0].Name != last {
-		t.Errorf("it is found as %v, %v", got, err)
-	}
-	var left int
-	if db.Row(t, []any{&left}, `SELECT count(*) FROM known_names WHERE id IS NULL`); left != 0 {
-		t.Errorf("%d names have no identifier", left)
 	}
 }

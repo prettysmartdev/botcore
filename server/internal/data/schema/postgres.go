@@ -72,7 +72,7 @@ func migrateAllPostgres(ctx context.Context, conn PostgresBeginner, onlyNew bool
 		return applied, nil
 	}
 	if err := storeNamesPostgres(ctx, conn); err != nil {
-		return applied, fmt.Errorf("the database schema is migrated, but some names can't be found by their identifiers yet; the next migration mends that: %w", err)
+		return applied, fmt.Errorf("the database schema is migrated, but the names of some tenants and runtimes aren't stored yet; the next migration mends that: %w", err)
 	}
 	if !at.left {
 		return applied, nil

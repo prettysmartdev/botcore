@@ -65,14 +65,9 @@ type Error struct {
 	Code    Code
 	Message string
 	Fix     string
-	// wrongKey: the installation key is not the database's.
-	wrongKey bool
 }
 
 func (e *Error) Error() string { return e.Message }
-
-// Is reports whether the error is ErrWrongKey.
-func (e *Error) Is(target error) bool { return e.wrongKey && target == ErrWrongKey }
 
 // Unauthenticated builds the error for a call without a token that lets it in.
 func Unauthenticated(msg string) *Error {

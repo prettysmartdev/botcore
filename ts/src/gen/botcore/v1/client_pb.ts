@@ -1345,8 +1345,8 @@ export const ListTenantsResponseSchema: GenMessage<ListTenantsResponse> = /*@__P
 export type Tenant = Message<"botcore.v1.Tenant"> & {
   /**
    * The value of the label tenant_id in the metrics and of the attribute
-   * botcore.tenant.id in the traces, such as "t_lmqmuyzth33n". It is a keyed hash of
-   * the name, which is the same in all of an installation.
+   * botcore.tenant.id in the traces, such as "t_90210012142c0334". It is random.
+   * The database makes it when it stores the name, and keeps it.
    *
    * @generated from field: string id = 1;
    */
@@ -1436,7 +1436,8 @@ export const ListRuntimesResponseSchema: GenMessage<ListRuntimesResponse> = /*@_
 export type Runtime = Message<"botcore.v1.Runtime"> & {
   /**
    * The value of the label runtime_id in the metrics and of the attribute
-   * botcore.runtime.id in the traces, such as "r_txkeqhiinajd".
+   * botcore.runtime.id in the traces, such as "r_7ed847a4b7b754c2", made
+   * in the same way.
    *
    * @generated from field: string id = 1;
    */

@@ -228,7 +228,6 @@ var ErrMissing = errors.New("this botcore has no installation key: " + HowToMake
 const (
 	forCheck     = "botcore: check value of the installation key, 1"
 	forPages     = "botcore: seal page tokens, 2"
-	forIDs       = "botcore: identifiers of tenants, runtimes and runners, 1"
 	forSeal      = "botcore bus: seal messages, 2"
 	forLabels    = "botcore bus: hash labels, 1"
 	forAuthority = "botcore bus: certificate authority, 2"
@@ -252,9 +251,6 @@ func (k Key) Check() []byte { return k.derive(forCheck, 32) }
 
 // Pages is the key that seals page tokens, for NewAEAD.
 func (k Key) Pages() []byte { return k.derive(forPages, 32) }
-
-// IDs is the key of the identifiers of tenants, runtimes and runners.
-func (k Key) IDs() []byte { return k.derive(forIDs, 32) }
 
 // Bus are the keys of a bus outside the database.
 type Bus struct {

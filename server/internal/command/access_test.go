@@ -1435,7 +1435,7 @@ func TestListNamesWithinTheGrant(t *testing.T) {
 	if !slices.Equal(tenants, []string{"acme", "acme corp", "other"}) || !slices.Equal(runtimes, []string{"agent", "writer"}) {
 		t.Fatalf("an administrator gets the tenants %q and the runtimes %q", tenants, runtimes)
 	}
-	some := append(slices.Clone(tenantIDs), runtimeIDs[1], "t_000000000000", "other", "")
+	some := append(slices.Clone(tenantIDs), runtimeIDs[1], "t_0000000000000000", "other", "")
 	theirs := func(id Identity, who string, want []string) {
 		t.Helper()
 		if got, _ := all(c.ListRuntimes, id); !slices.Equal(got, want) {

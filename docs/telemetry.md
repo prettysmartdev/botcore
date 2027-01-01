@@ -82,14 +82,16 @@ await telemetry.shutdown();
 - The turn of a child is a trace of its own, with a link to the `spawn`.
 - The metrics `botcore_sdk_threads_held` and `botcore_sdk_threads_max` are the slots in use and all slots, and `botcore_sdk_turns_total` counts the runs of turns by how they ended.
 
-The names of your tenants and runtimes are not in what is sent. There are identifiers in their place, the same ones in botcore's telemetry and in that of the SDKs: `botcore.tenant.id` and `botcore.runtime.id` in spans, `tenant_id` and `runtime_id` in metrics. To get from one to its name, ask botcore, with the settings of the instances for the database and [the installation key](install.md#the-installation-key):
+The names of your tenants and runtimes are not in what is sent. There are identifiers in their place, the same ones in botcore's telemetry and in that of the SDKs: `botcore.tenant.id` and `botcore.runtime.id` in spans, `tenant_id` and `runtime_id` in metrics. Each is random, and the database makes it when it first stores the name. To get from one to its name, ask botcore, with the setting of the instances for the database:
 
 ```sh
-botcore tenants t_lmqmuyzth33n
-botcore runtimes r_txkeqhiinajd
+botcore tenants t_90210012142c0334
+botcore runtimes r_7ed847a4b7b754c2
 ```
 
 An app can do the same with `ListTenants` and `ListRuntimes` of the client (`listTenants` and `listRuntimes` in TypeScript).
+
+If you restore a backup, a name that was stored after it gets a new identifier. In a new database every name does. Then change the dashboards and alerts that name one.
 
 Send spans in batches, as above. A provider that sends each span at once holds up the turn while it does, and in TypeScript the whole process.
 

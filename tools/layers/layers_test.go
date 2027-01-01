@@ -103,7 +103,7 @@ func TestCheck(t *testing.T) {
 		{"library uses the public key", "server", "server/installation", true, true},
 		{"library uses the installation key", "server", "server/internal/data/instkey", true, true},
 		{"public key uses the installation key", "server/installation", "server/internal/data/instkey", true, true},
-		{"public key uses model", "server/installation", "server/internal/data/model", true, true},
+		{"public key not model", "server/installation", "server/internal/data/model", false, false},
 		{"public key not config", "server/installation", "server/internal/data/config", false, false},
 		{"public key not the library", "server/installation", "server", false, false},
 		{"test helper uses the public key", "server/botcoretest", "server/installation", true, true},

@@ -68,7 +68,7 @@ Each part of the model has one place that decides it. The behaviour itself is sp
 | Layer | Packages in `server/` | May import |
 |---|---|---|
 | Contract | `driver`, `token` | nothing of botcore's |
-| Installation key | `installation` | `internal/data/instkey`, `internal/data/model` |
+| Installation key | `installation` | `internal/data/instkey` |
 | L0 data | `internal/data/…` | `driver` |
 | L0 telemetry | `internal/telemetry` | nothing of botcore's |
 | L2 telemetry cost | `internal/telemetry/cost`, which has only tests | nothing. Its tests also L0, L1, L2 |
@@ -97,7 +97,7 @@ Two suites say what a driver has to do: `queuetest` for a `Queue` and `bridgetes
 Makes tokens in the form that botcore takes, and hashes them as botcore does. A program outside that hands out tokens uses it, and the command layer does too, so that there is one place that knows the form.
 
 ### The installation key (`server/installation`)
-The public type `Key`, for programs that embed botcore or work beside it: `NewKey`, `ParseKey`, and `RuntimeID`, which says what the metrics call a runtime. An embedding program passes a key in `server.Options`, and the operator works out with it what to scale by. It adds nothing to `internal/data/instkey`.
+The public type `Key`, for programs that embed botcore or work beside it: `NewKey` and `ParseKey`. An embedding program passes a key in `server.Options`, and the operator checks with it what is in the Secret. It adds nothing to `internal/data/instkey`.
 
 ### Layer 0: data (`server/internal/data`)
 Values, storage and configuration. No network besides the database, no goroutines of its own. A decision that needs what a transaction has read under a lock is made in that transaction, by pure rules in this layer and by the operations in `store/internal/ops`. All other policy belongs to the layers above.
@@ -114,6 +114,7 @@ Values, storage and configuration. No network besides the database, no goroutine
 - `pace`: the waiting that loops do: a nudge that says "look now", a pause that a context ends, waits that grow while something fails, a limited number of places, the loop made of these, and the tasks that go on for an owner beside the calls to it. It knows no database, and logs nothing but a mistake in what it runs. Whoever starts a goroutine that reads or writes the database waits for it before the database closes. If no call waits for its end, it is such a task, and closing the owner ends it and waits.
 - `tree`: the rules for threads in trees, as pure functions. It imports only `model`.
 - `tenants`: the gauge that keeps a tenant near its limit on unfinished turns without a lock. It is a cache in memory, and counts through a function that the store gives it.
+- `names`: the identifiers of tenants and runtimes, for the metrics and the spans. The database makes and keeps them, and this is the cache of an instance. It reads them through the store, for all who wait at once.
 - `database`: turns the database URL into an open store, and migrates what the URL names. It also submits in a transaction of a program that has no store, on either database. It is the one place that picks the implementation.
 - `dbtest`: a real database for one test, for the tests of every layer: Postgres if `BOTCORE_TEST_DATABASE_URL` is set, else a SQLite file.
 - `schema`: botcore's own tables, their numbered migrations and the schema version. It never touches an app's tables. Each database has its own migrations. A version number means the same on all of them, so a change adds a migration with the same number for each. The first is version 100 and makes all tables. Lower numbers are layouts from before the first release: both databases refuse them, because there is no upgrade from them. The classes of botcore's advisory locks are defined here too.
@@ -128,7 +129,7 @@ The one place that names what botcore measures: every metric with its labels, an
 - It uses only the API of OpenTelemetry. The SDK, the exporters and Prometheus are in `cmd/botcore`, so a program that embeds botcore gets none of them and passes its own providers.
 - It also turns the context of a trace into the text that is stored with a turn, and back, so that whoever works on a turn next goes on in its trace.
 - The stores record nothing. What they know goes up in their results, and the engine records it after the commit. Telemetry never fails, blocks or reorders a write.
-- The labels and the attributes for tenants and runtimes have identifiers, and so has the attribute for runners. It gets them from what it is given: `model.NameIDs`, with a key that is made from the installation key. So all instances make the same ones, and the stores keep those of tenants and runtimes with the names, once somebody has asked for one. The database makes none. Nothing else makes such a label or attribute. The command layer gets the key from the settings, and also puts the identifiers of the tenant and the runtime into each turn that goes to a runner, for the telemetry of the SDK.
+- The labels and the attributes for tenants and runtimes have identifiers, and so has the attribute for runners. It gets them from what it is given: `names.IDs`, which reads the identifiers of tenants and runtimes from the database, so all instances have the same ones. The identifier of a runner is a hash of its id, `model.RunnerID`. Nothing else makes such a label or attribute. The command layer also puts the identifiers of the tenant and the runtime into each turn that goes to a runner, for the telemetry of the SDK.
 - What only the database knows, such as how many turns have not ended, one goroutine of the engine asks for every 15 seconds. A scrape reads the last answer and never waits for the database.
 - Its package comment says how to add a metric and a span.
 

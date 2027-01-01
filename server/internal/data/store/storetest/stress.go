@@ -46,7 +46,7 @@ func runStress(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 			still := time.AfterFunc(standstill, func() { cancel(errStandstill) })
 			defer still.Stop()
 			db := open(t)
-			suite := &suite{T: t, ctx: ctx, s: db.Store, db: db, ids: dbtest.IDs, still: still}
+			suite := &suite{T: t, ctx: ctx, s: db.Store, db: db, still: still}
 			suite.ok(db.Migrate(ctx))
 			tc.fn(suite)
 		})

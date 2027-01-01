@@ -313,7 +313,7 @@ func TestNames(t *testing.T) {
 	}
 	// A name can't do anything to the terminal.
 	exit, table, _ := with(t, url, "runtimes")
-	if want := fmt.Sprintf("ID              NAME\n%s  \"a\\x1b[2Jb\"\n%s  \"echo\"\n", runtimes[0].ID, runtimes[1].ID); exit != 0 || table != want {
+	if want := fmt.Sprintf("ID                  NAME\n%s  \"a\\x1b[2Jb\"\n%s  \"echo\"\n", runtimes[0].ID, runtimes[1].ID); exit != 0 || table != want {
 		t.Errorf("exit %d, and it printed\n%s\nwant\n%s", exit, table, want)
 	}
 }

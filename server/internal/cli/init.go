@@ -140,7 +140,7 @@ func initInstallation(ctx context.Context, e Env) int {
 	fmt.Fprintln(out, "    "+key.Reveal())
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "Save it now in a password manager or an encrypted vault. This is strongly recommended: botcore stores the key nowhere, and nothing can show it again.")
-	fmt.Fprintln(out, "If the key is lost, no thread, message or token is lost with it. But no new instance can start then, until \"botcore key replace\" stores a new key while all instances are stopped. After that, the identifiers of tenants and runtimes in metrics and traces are new, and page tokens of lists that are open stop working.")
+	fmt.Fprintln(out, "If the key is lost, no thread, message or token is lost with it. But no new instance can start then, until \"botcore key replace\" stores a new key while all instances are stopped. After that, page tokens of lists that are open stop working.")
 	fmt.Fprintln(out)
 	for {
 		saved, err := ask.yes("Is the key saved?")

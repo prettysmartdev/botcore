@@ -6,23 +6,16 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/names"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/inbox"
 	"github.com/prettysmartdev/botcore/server/internal/telemetry"
 )
 
-// observers makes what records the metrics and the spans. It reads the key of the
-// installation for the identifiers if there is any of the two.
-func observers(ctx context.Context, i *installation, cfg config.Config, o AppOptions) (*telemetry.Metrics, *telemetry.Tracer, error) {
-	if o.MeterProvider == nil && o.TracerProvider == nil {
-		return nil, nil, nil
-	}
-	key, err := i.get(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	metrics, err := telemetry.NewMetrics(o.MeterProvider, !cfg.NoTenantLabels, key.ids)
-	return metrics, telemetry.NewTracer(o.TracerProvider, cfg.TraceBackground, key.ids), err
+// observers makes what records the metrics and the spans.
+func observers(ids *names.IDs, cfg config.Config, o AppOptions) (*telemetry.Metrics, *telemetry.Tracer, error) {
+	metrics, err := telemetry.NewMetrics(o.MeterProvider, !cfg.NoTenantLabels, ids)
+	return metrics, telemetry.NewTracer(o.TracerProvider, cfg.TraceBackground, ids), err
 }
 
 // counted counts e, which was made of err, if it says that botcore is unavailable.

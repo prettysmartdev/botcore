@@ -172,7 +172,7 @@ var rules = []rule{
 		// The key as programs outside have it. They see its text and no type of L0.
 		layer: "L4 installation",
 		pkgs:  []string{installation},
-		may:   []string{instkey, model},
+		may:   []string{instkey},
 		shows: []string{installation},
 	},
 	// The helper for tests of programs, on what a program that embeds botcore has.
@@ -280,8 +280,8 @@ var rules = []rule{
 	{layer: "test kit", pkgs: []string{testkit}},
 	{
 		// The operator for Kubernetes reads botcore's metrics. What it wants from the
-		// database, the botcore binary does in a Job. What the metrics call a runtime, it
-		// works out from the installation key.
+		// database, the botcore binary does in a Job. It reads the installation
+		// key to see whether that changes.
 		layer: "operator",
 		pkgs:  []string{"operator/..."},
 		may:   []string{"server/token", "server/installation", "operator/..."},

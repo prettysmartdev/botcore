@@ -157,7 +157,7 @@ func TestTelemetry(t *testing.T) {
 	call("Submit", `{"threadId": "`+made.ThreadID+`", "input": [{"role": "user", "text": "secret words"}]}`, new(any))
 	// Whoever may read the metrics learns no name.
 	page = get(t, "http://"+i.Addr()+"/metrics")
-	if !regexp.MustCompile(`(?m)^botcore_turns_submitted_total\{.*tenant_id="t_[a-z2-7]{12}"\} 1$`).MatchString(page) {
+	if !regexp.MustCompile(`(?m)^botcore_turns_submitted_total\{.*tenant_id="t_[0-9a-f]{16}"\} 1$`).MatchString(page) {
 		t.Errorf("/metrics doesn't have the turn:\n%s", page)
 	}
 	if strings.Contains(page, "acme") || strings.Contains(page, "echo") {

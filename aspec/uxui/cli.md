@@ -29,7 +29,7 @@ Help:
 - `botcore token create service --scope TENANT[/TIER...] --verbs read,write,decide`: any of the three verbs, and the scope to stay within
 - `botcore token create runner --runtime NAME --tenant NAME [--spawn NAME]`: all can be repeated. `--spawn` names a runtime that the runner's turns may start children on and that it doesn't run itself. Those in `--runtime` need no `--spawn`. A token can't be changed, so another list takes another token.
 - `botcore token create admin`
-- `botcore token add KIND --id ID --sha256 HEX`, with the flags of `create` for that kind: stores a token that was made elsewhere, without seeing it. The Go package `server/token` makes such tokens. [`security.md`](../architecture/security.md) has the form. A repeat with the same id, hash, kind and grant changes nothing and is no failure, whatever the name is. Another hash, kind or grant under the id is refused, and so is a token that was revoked. For a runner token, the result has `runtime_ids`: the identifiers that the metrics have for its runtimes, in the order of the flags. They are the same whether a runtime has had a thread or not. They are there only if the installation key is set, because they are made from it. With another key than the database's, the token is stored and the command fails with 1.
+- `botcore token add KIND --id ID --sha256 HEX`, with the flags of `create` for that kind: stores a token that was made elsewhere, without seeing it. The Go package `server/token` makes such tokens. [`security.md`](../architecture/security.md) has the form. A repeat with the same id, hash, kind and grant changes nothing and is no failure, whatever the name is. Another hash, kind or grant under the id is refused, and so is a token that was revoked. For a runner token, the result has `runtime_ids`: the identifiers that the metrics have for its runtimes, in the order of the flags. A runtime that has none yet gets one, so it needs no thread for that. If they can't be read, the token is stored and the command fails all the same. Repeat it then.
 - `botcore token list`: all tokens, also the revoked ones, without their secrets
 - `botcore token revoke ID`: the id from the list, which is also the part of the token after `bct_`. A token that is revoked already stays as it is. An id that no token has is a failure, except with `--if-exists`.
 - `create` and `add` also take `--name TEXT`, and all four take `--json`.
@@ -57,9 +57,9 @@ Help:
 | 6 | `old_layout`: the tables are from before the first release | | |
 
 ### Tenants and runtimes
-- `botcore tenants [ID...]` and `botcore runtimes [ID...]` print the identifier and the name of each tenant or runtime that has or had a thread, sorted by name. With identifiers from the metrics or the traces, such as `t_lmqmuyzth33n`, they print only those. One that nothing has is left out.
+- `botcore tenants [ID...]` and `botcore runtimes [ID...]` print the identifier and the name of each tenant or runtime that has or had a thread, sorted by name, and of runtimes that only a token or a runner has named so far. With identifiers from the metrics or the traces, such as `t_90210012142c0334`, they print only those. One that nothing has is left out.
 - With `--json`, they print a list of objects with `id` and `name`. In the table the names are quoted, because a client can put any characters into the name of a runtime.
-- They work directly on the database in `BOTCORE_DATABASE_URL`, like `botcore token`, so whoever can use them can read everything there anyway. They also need the installation key, because the identifiers are made from it. Without one they fail with 2, and with another one than the database's with 7.
+- They work directly on the database in `BOTCORE_DATABASE_URL`, like `botcore token`, so whoever can use them can read everything there anyway. They need no installation key.
 
 ### `botcore dev`
 `botcore dev [--dir DIR] [--port PORT] [--reset] [--postgres URL] [--json] [--no-tui] [--stop-with-stdin] [--listen HOST] [--unsafe-listen]`
@@ -136,7 +136,7 @@ It is a client like any other: it shows and does what the token allows. The runn
 - `botcore key replace` makes the key in `BOTCORE_INSTALLATION_KEY_FILE` or `BOTCORE_INSTALLATION_KEY` the one of the database in `BOTCORE_DATABASE_URL`, in place of the one that it was set up with. It is for a key that was lost, or that somebody else has seen. It takes no flags, and doesn't need the old key.
   - It refuses with 1 while instances are alive on the database, and says how many. One that was killed counts for 10 seconds.
   - If the database has this key already, it says so, changes nothing and exits with 0. Without a key it exits with 2.
-  - No thread, message or token changes. The identifiers in metrics and traces are new, and page tokens that were given out stop working.
+  - No thread, message or token changes, and tenants and runtimes keep their identifiers in metrics and traces. Page tokens that were given out stop working.
 
 ### `botcore doctor`
 `botcore doctor [--url URL] [--dir DIR] [--json]` changes nothing, and says what to change for each check that fails:
@@ -163,7 +163,7 @@ I/O Guidance:
 - stdout: results. `--json` for machine use. A new token is printed once.
 - stderr: logs and errors, and the usage after a mistake
 - The exit code is 0 on success, 2 for a mistake in the command line or in the value of a setting, 7 for a wrong installation key, and 1 on any other failure. `migrate`, `token add` and `token revoke` tell some failures apart, see above.
-- 7 means that the installation key isn't the one that the database was set up with. `serve`, `dev`, `tenants` and `runtimes` can end with it. Trying again doesn't help. A key that is malformed, or both settings at once, is a mistake in a setting, so that is 2, and so is `serve` without any key. A URL of the database that is missing, or that can't be one, is 2 too. If the server refuses the connection, for example because there is no such user or database yet, that is 1, because it can change while the setting stays.
+- 7 means that the installation key isn't the one that the database was set up with. `serve` and `dev` can end with it. Trying again doesn't help. A key that is malformed, or both settings at once, is a mistake in a setting, so that is 2, and so is `serve` without any key. A URL of the database that is missing, or that can't be one, is 2 too. If the server refuses the connection, for example because there is no such user or database yet, that is 1, because it can change while the setting stays.
 
 ### Errors
 An error says what is wrong and what to do about it. These come first for most people, so they have advice of their own:

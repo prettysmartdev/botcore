@@ -121,18 +121,16 @@ func token(ctx context.Context, e Env, name string, args []string) int {
 			_, err := fmt.Fprintln(e.Stdout, secret)
 			return err
 		case "token add":
-			// A wrong key would make other identifiers than the instances do. It is
-			// found before the token is stored, so nothing is half done.
-			ids, cerr := t.RuntimeIDs(ctx, command.Local(), n.Runtimes)
-			if cerr != nil {
-				return cerr
-			}
 			tok, added, cerr := t.Add(ctx, command.Local(), n, tokenID, hash)
 			result.Result = string(added)
 			if cerr != nil {
 				return cerr
 			}
-			result.RuntimeIDs = ids
+			// If this fails, the token is stored, and the same command again says so.
+			if result.RuntimeIDs, cerr = t.RuntimeIDs(ctx, command.Local(), n.Runtimes); cerr != nil {
+				result.Result = string(command.TokenFailed)
+				return cerr
+			}
 			if asJSON {
 				return nil // below
 			}

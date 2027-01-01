@@ -26,9 +26,9 @@ sudo install -o 65532 -m 400 ~/botcore.key /etc/botcore.key
 docker run … -v /etc/botcore.key:/etc/botcore/key:ro -e BOTCORE_INSTALLATION_KEY_FILE=/etc/botcore/key
 ```
 
-The key protects the connections between instances, and the identifiers and page tokens that botcore gives out. It doesn't encrypt what is stored. Keep it in a password manager or a vault, outside the database and its backups.
+The key protects the connections between instances, and the page tokens that botcore gives out. It doesn't encrypt what is stored. Keep it in a password manager or a vault, outside the database and its backups.
 
-If you lose it, no thread, message or token is lost with it, but no instance can start. Stop all instances, make a new key, set it in place of the old one and run `botcore key replace`. Then the identifiers of tenants and runtimes in metrics and traces are new, and page tokens that are open stop working.
+If you lose it, no thread, message or token is lost with it, but no instance can start. Stop all instances, make a new key, set it in place of the old one and run `botcore key replace`. Then page tokens that are open stop working.
 
 ## Try it from a clone
 

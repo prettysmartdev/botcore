@@ -477,6 +477,14 @@ func (m *Metrics) labels(tenant string, others ...attribute.KeyValue) metric.Mea
 	return metric.WithAttributes(others...)
 }
 
+// labelsOf is labels for a tenant's identifier.
+func (m *Metrics) labelsOf(id string, others ...attribute.KeyValue) metric.MeasurementOption {
+	if m.tenants {
+		others = append(others, tenantID(id))
+	}
+	return metric.WithAttributes(others...)
+}
+
 // builder makes instruments and notes what it made.
 type builder struct {
 	meter metric.Meter

@@ -24,6 +24,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/names"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/inbox"
 	"github.com/prettysmartdev/botcore/server/internal/telemetry"
@@ -153,13 +154,18 @@ func (r *metricsRig) until(name string, ok func(n float64) bool, labels ...strin
 func is(want float64) func(float64) bool { return func(n float64) bool { return n == want } }
 func some(n float64) bool                { return n > 0 }
 
-func (r *metricsRig) tenant() string  { return "tenant_id=" + r.ids().Tenant(markTenant) }
-func (r *metricsRig) runtime() string { return "runtime_id=" + r.ids().Runtime(markRuntime) }
+func (r *metricsRig) tenant() string { return "tenant_id=" + r.ids().Tenant(markTenant) }
 
-func (r *metricsRig) ids() *model.NameIDs {
+// runtime waits until the runtime has an identifier: without a thread, it gets one when the
+// metrics first find it in a token.
+func (r *metricsRig) runtime() string {
 	r.Helper()
-	return dbtest.IDs
+	id := ""
+	await.Until(r, "the identifier of the runtime", func() bool { id = r.ids().Runtime(markRuntime); return id != "" })
+	return "runtime_id=" + id
 }
+
+func (r *metricsRig) ids() *names.IDs { return r.c.o.names }
 
 // namesAreThere checks that every identifier in the metrics leads to its name.
 func (r *metricsRig) namesAreThere() {
@@ -740,7 +746,7 @@ func TestManyTenants(t *testing.T) {
 }
 
 // Without the installation key there is no instance, with metrics and traces or without
-// them: nothing could name tenants and runtimes by identifiers.
+// them.
 func TestAnInstanceNeedsTheKey(t *testing.T) {
 	db := dbtest.Open(t)
 	cfg, _, err := config.Resolve(nil, func(string) string { return "" })

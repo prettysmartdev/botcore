@@ -300,7 +300,7 @@ func (tr *traces) botcore(turn string, submit span, spans []span, starts ...stri
 	}
 }
 
-var runnerID = regexp.MustCompile(`^rn_[a-z2-7]{12}$`)
+var runnerID = regexp.MustCompile(`^rn_[0-9a-f]{16}$`)
 
 // meet finds out which runner has which identifier: that of a span of botcore's is of
 // the runner whose span it has a link to. Each runner has one.

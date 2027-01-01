@@ -20,6 +20,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/instkey"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/names"
 	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/bus"
@@ -89,6 +90,8 @@ type Options struct {
 	// Metrics and Tracer are off if they are nil.
 	Metrics *telemetry.Metrics
 	Tracer  *telemetry.Tracer
+	// Names has the identifiers of tenants and runtimes. They are made if it is nil.
+	Names *names.IDs
 }
 
 // Engine is one instance's mechanics.
@@ -131,6 +134,9 @@ func New(st store.Store, o Options) (*Engine, error) {
 	}
 	if o.Logger == nil {
 		return nil, errors.New("the engine needs a logger")
+	}
+	if o.Names == nil {
+		o.Names = names.New(st, o.Logger)
 	}
 	st.SetLease(o.LeaseTTL)
 	if o.Metrics != nil || o.Tracer != nil {

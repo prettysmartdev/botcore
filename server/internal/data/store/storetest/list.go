@@ -438,7 +438,7 @@ func testUpgrade(t *testing.T, db *dbtest.DB) {
 		t.Error(err)
 	}
 	for kind, name := range map[model.NameKind]string{model.NameTenant: "acme", model.NameRuntime: "r"} {
-		names, err := db.Store.KnownNames(ctx, dbtest.IDs, store.NameFilter{Kind: kind}, "", 10)
+		names, err := db.Store.KnownNames(ctx, store.NameFilter{Kind: kind}, "", 10)
 		if err != nil || len(names) != 1 || names[0].Name != name {
 			t.Errorf("the names of the kind %s are %v, %v", kind, names, err)
 		}
@@ -494,14 +494,13 @@ func testKeyCheck(t *suite) {
 	t.equal(size, 32)
 }
 
-// A new key takes the place of the old one only while no instance is alive, and the
-// identifiers that the old one made go with it.
+// A new key takes the place of the old one only while no instance is alive.
 func testReplaceKeyCheck(t *suite) {
 	old, next := instkey.New(), instkey.New()
 	_, err := t.s.KeyCheck(t.ctx, old.Check())
 	t.ok(err)
 	t.thread("acme")
-	t.equal(t.found(t.s, model.NameTenant, "acme"), []string{"acme"})
+	before := nameIDs{t}.Tenant("acme")
 
 	const alive = time.Minute
 	_, err = t.s.Beat(t.ctx, "one", "127.0.0.1:1", alive)
@@ -524,14 +523,8 @@ func testReplaceKeyCheck(t *suite) {
 	got, err = t.s.KeyCheck(t.ctx, old.Check())
 	t.ok(err)
 	t.equal(got, next.Check())
-	var named int
-	t.db.Row(t, []any{&named}, `SELECT count(*) FROM known_names WHERE id IS NOT NULL`)
-	t.equal(named, 0)
-	// The threads are all there, and their names get the identifiers of the new key.
-	t.ids = model.NewNameIDs(next.IDs())
-	defer func() { t.ids = dbtest.IDs }()
-	t.equal(t.found(t.s, model.NameTenant, "acme"), []string{"acme"})
-	t.equal(len(t.known(t.s, store.NameFilter{Kind: model.NameTenant, IDs: []string{dbtest.IDs.Tenant("acme")}})), 0)
+	// The names keep their identifiers.
+	t.equal(nameIDs{t}.Tenant("acme"), before)
 
 	// With no value there yet, it stores one.
 	t.db.Exec(t, `DELETE FROM installation`)

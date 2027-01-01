@@ -129,8 +129,8 @@ const (
 
 func (a Attrs) list() []attribute.KeyValue {
 	var out []attribute.KeyValue
-	for _, s := range [...]struct{ key, value string }{{keyThread, ident(string(a.Thread))}, {keyTurn, ident(string(a.Turn))}, {keyTenant, hashed(tenantPrefix, a.TenantID)},
-		{keyRuntime, hashed(runtimePrefix, a.RuntimeID)}, {keyMode, a.Mode}, {keyEffect, a.Effect}, {keyStatus, a.Status}, {keyOutcome, a.Outcome}} {
+	for _, s := range [...]struct{ key, value string }{{keyThread, ident(string(a.Thread))}, {keyTurn, ident(string(a.Turn))}, {keyTenant, identifier(tenantPrefix, a.TenantID)},
+		{keyRuntime, identifier(runtimePrefix, a.RuntimeID)}, {keyMode, a.Mode}, {keyEffect, a.Effect}, {keyStatus, a.Status}, {keyOutcome, a.Outcome}} {
 		if s.value != "" {
 			out = append(out, attribute.String(s.key, s.value))
 		}
@@ -156,16 +156,16 @@ func ident(id string) string {
 	return id
 }
 
-// hashed leaves out what doesn't have the form of the identifiers that botcore makes
-// for names: the prefix and 12 characters of base32. So no name can get out, whatever
+// identifier leaves out what doesn't have the form of the identifiers that botcore makes
+// for names: the prefix and 16 hexadecimal digits. So no name can get out, whatever
 // is sent in the place of one.
-func hashed(prefix, id string) string {
-	hash, ok := strings.CutPrefix(id, prefix)
-	if !ok || len(hash) != 12 {
+func identifier(prefix, id string) string {
+	digits, ok := strings.CutPrefix(id, prefix)
+	if !ok || len(digits) != 16 {
 		return ""
 	}
-	for _, c := range []byte(hash) {
-		if (c < 'a' || c > 'z') && (c < '2' || c > '7') {
+	for _, c := range []byte(digits) {
+		if (c < 'a' || c > 'f') && (c < '0' || c > '9') {
 			return ""
 		}
 	}
@@ -176,7 +176,7 @@ const (
 	tenantPrefix  = "t_"
 	runtimePrefix = "r_"
 	// unnamed is the label of a runtime whose identifier the runner doesn't know, because
-	// botcore is older than the field that has it. botcore's own metrics have the same word.
+	// botcore is older than the field that has it or couldn't read it. botcore's own metrics have the same word.
 	unnamed = "other"
 )
 
@@ -406,7 +406,7 @@ func (t *Telemetry) ThreadsMax(n int) { t.slots().max.Add(int64(n)) }
 // TurnEnded counts a run of a turn. runtimeID is the identifier that came with the
 // turn, and status one of the constants above.
 func (t *Telemetry) TurnEnded(runtimeID, status string) {
-	id := hashed(runtimePrefix, runtimeID)
+	id := identifier(runtimePrefix, runtimeID)
 	if id == "" {
 		id = unnamed
 	}

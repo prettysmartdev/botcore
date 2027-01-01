@@ -164,7 +164,8 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"KnownNamesOfSpawns", testKnownNamesOfSpawns},
 		{"RuntimesOfATenant", testRuntimesOfATenant},
 		{"KnownNamesAfterARestore", testKnownNamesAfterARestore},
-		{"KnownNamesOfAnotherKey", testKnownNamesOfAnotherKey},
+		{"NameIDsStay", testNameIDsStay},
+		{"NameIDsAdded", testNameIDsAdded},
 		{"KnownNamesAtOnce", testKnownNamesAtOnce},
 		{"KnownNamesFoundAtOnce", testKnownNamesFoundAtOnce},
 		{"Depths", testDepths},
@@ -187,7 +188,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 			if err := db.Migrate(ctx); err != nil {
 				t.Fatal(err)
 			}
-			tc.fn(&suite{T: t, ctx: ctx, s: db.Store, db: db, ids: dbtest.IDs})
+			tc.fn(&suite{T: t, ctx: ctx, s: db.Store, db: db})
 		})
 	}
 	t.Run("Migrate", func(t *testing.T) {
@@ -217,8 +218,6 @@ type suite struct {
 	ctx context.Context
 	s   store.Store
 	db  *dbtest.DB
-	// ids makes the identifiers of names, with the key that the test's instances have.
-	ids *model.NameIDs
 
 	still *time.Timer // see progress; nil if the test has a limit as a whole
 }

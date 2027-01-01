@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -139,8 +138,7 @@ func TestManager(t *testing.T) {
 		given := time.Now()
 		until("another key", func() bool {
 			w.get("b", d)
-			return (d.Spec.Template.Annotations[render.DatabaseAnnotation] == before) == (key == w.installation) &&
-				slices.Equal(w.theToken("p-runner").Status.Active.RuntimeIDs, []string{key.RuntimeID("support")})
+			return (d.Spec.Template.Annotations[render.DatabaseAnnotation] == before) == (key == w.installation)
 		})
 		if took := time.Since(given); took > 30*time.Second {
 			t.Errorf("the key was noticed after %v", took)

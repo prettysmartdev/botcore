@@ -373,7 +373,7 @@ autoscaling:
       policies: [{type: Pods, value: 1, periodSeconds: 900}]
 ```
 
-`botcore runtimes` says which `runtime_id` a runtime has. A pod that goes drains like in any other stop, and `behavior` keeps several from going at once.
+`botcore runtimes` says which `runtime_id` a runtime has. Another database has other ones, and a restored one can, so look again after a restore or a move. A pod that goes drains like in any other stop, and `behavior` keeps several from going at once.
 
 `replicas` counts no more then. Turning autoscaling on keeps the hosts that there are. A tool that renders the chart without asking the cluster, such as Argo CD, can't do that: the number drops to one when autoscaling is turned on. Do it while no turn runs.
 

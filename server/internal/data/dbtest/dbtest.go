@@ -33,9 +33,6 @@ import (
 // process gets its text: Key.Reveal().
 var Key = instkey.New()
 
-// IDs makes the identifiers of names with Key.
-var IDs = model.NewNameIDs(Key.IDs())
-
 // DB is a database that only one test uses. Its methods take SQL that
 // Postgres and SQLite both know, with $1 for the first argument, so a test
 // needn't ask which one it has.
@@ -321,4 +318,15 @@ func ExecTx(ctx context.Context, tx driver.Tx, query string, args ...any) error 
 		err = fmt.Errorf("the store's transaction is a %T; want a pgx.Tx or a *sql.Tx", tx)
 	}
 	return err
+}
+
+// NameID is the identifier that the database has for a tenant or a runtime, and empty if it
+// doesn't have the name.
+func (db *DB) NameID(t testing.TB, kind model.NameKind, name string) string {
+	t.Helper()
+	ids, err := db.Store.NameIDs(t.Context(), kind, []string{name}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ids[name]
 }

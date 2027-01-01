@@ -90,9 +90,9 @@ func TestListPlans(t *testing.T) {
 		f.Kind = model.NameTenant
 		query, args := postgres.NamesQuery(f, "tenant5", page)
 		read(fmt.Sprintf("the names of %+v", f), page, query, args...)
-		want := `"Index Only Scan"`
+		want := `"known_names_pkey"`
 		if len(f.IDs) > 0 {
-			want = `"known_names_id"` // which doesn't have the name
+			want = `"known_names_id"`
 		}
 		if !strings.Contains(explain(query, args...), want) {
 			t.Errorf("the plan for the names of %+v has no %s:\n%s", f, want, explain(query, args...))

@@ -146,7 +146,7 @@ Short name: `bct`.
 | `active.grant` | text, required |  | Grant is a checksum of what the token may do. |
 | `active.id` | text, required |  | ID of the token, which is no secret. "botcore token list" shows it. |
 | `active.rotation` | text |  | Rotation is the one in the spec that the token was made for. |
-| `active.runtimeIDs` | list of texts |  | RuntimeIDs are the runtime_id that botcore's metrics have for the runtimes of a runner token. The operator makes them from the names with the installation key, and the pools are scaled by them. |
+| `active.runtimeIDs` | list of texts |  | RuntimeIDs are the runtime_id that botcore's metrics have for the runtimes of a runner token. botcore's database makes them, and botcore says them when it stores the token. The pools are scaled by them. |
 | `active.sha256` | text, required |  | SHA256 of the token, in hexadecimal, as botcore stores it. |
 | `active.since` | text, required |  | Since is when it was made or, for the active one, when it came into the Secret. |
 | `active.storeGeneration` | text |  | StoreGeneration is that of the database that is known to have the token. When it changes, the operator stores the same token again, because a restored database may not have it. |
@@ -169,7 +169,7 @@ Short name: `bct`.
 | `pending.grant` | text, required |  | Grant is a checksum of what the token may do. |
 | `pending.id` | text, required |  | ID of the token, which is no secret. "botcore token list" shows it. |
 | `pending.rotation` | text |  | Rotation is the one in the spec that the token was made for. |
-| `pending.runtimeIDs` | list of texts |  | RuntimeIDs are the runtime_id that botcore's metrics have for the runtimes of a runner token. The operator makes them from the names with the installation key, and the pools are scaled by them. |
+| `pending.runtimeIDs` | list of texts |  | RuntimeIDs are the runtime_id that botcore's metrics have for the runtimes of a runner token. botcore's database makes them, and botcore says them when it stores the token. The pools are scaled by them. |
 | `pending.sha256` | text, required |  | SHA256 of the token, in hexadecimal, as botcore stores it. |
 | `pending.since` | text, required |  | Since is when it was made or, for the active one, when it came into the Secret. |
 | `pending.storeGeneration` | text |  | StoreGeneration is that of the database that is known to have the token. When it changes, the operator stores the same token again, because a restored database may not have it. |

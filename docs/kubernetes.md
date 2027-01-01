@@ -187,8 +187,7 @@ kubectl -n botcore create secret generic botcore-installation-key --from-file=ke
 
 Every instance gets the key as a file that it can only read, and none starts without it. The database never has
 it. If you lose it, no thread, message or token is lost. But you then need a new one, and
-[replacing it](#another-installation-key) stops all instances, changes the identifiers in metrics and traces and
-ends the page tokens that are in use.
+[replacing it](#another-installation-key) stops all instances and ends the page tokens that are in use.
 
 Then make a Secret with the URL of the database:
 
@@ -334,8 +333,7 @@ Helm never changes the definitions of the resources, also not back. The newer on
 ### Another installation key
 
 If the key is lost, or somebody has seen it who shouldn't, give the installation a new one. That is a downtime. No
-thread, message or token is lost, but the identifiers in metrics and traces change, and page tokens that are in use
-stop working.
+thread, message or token is lost, but page tokens that are in use stop working.
 
 1. Stop all instances and wait until none runs: with the operator, `kubectl -n botcore patch botcore
    botcore --type merge -p '{"spec":{"suspend":true}}'`. Without it, scale the Deployment to 0 as
@@ -782,7 +780,7 @@ In the mode `HPA`, the adapter has to make the metric `botcore_runtime_turns_wan
 max by (runtime_id) (botcore_runtime_turns_ready) + max by (runtime_id) (botcore_runtime_turns_running)
 ```
 
-The metrics have an identifier in place of a runtime's name. The operator works out those of a pool's runtimes from their names and the installation key, and keeps them in the status of the `BotcoreToken` `NAME-runner`. They follow the key when it changes. So it has no token of its own, and a runtime needs no thread before its pool can be scaled. Until the token of the pool is stored, also in another database after a change or a restore, and while the installation key can't be read, the condition `Scaling` is false with the reason `NumbersMissing`.
+The metrics have an identifier in place of a runtime's name. The database makes the identifiers, and botcore tells the operator the ones of a pool's runtimes when it stores the token of the pool. The operator keeps them in the status of the `BotcoreToken` `NAME-runner`. So the operator has no token of its own, and a runtime needs no thread before its pool can be scaled. Another database has other identifiers, so the operator asks again after a change or a restore. Until the token of the pool is stored there, the condition `Scaling` is false with the reason `NumbersMissing`.
 
 ### The program
 

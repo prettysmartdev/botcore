@@ -301,14 +301,8 @@ func TestKeyReplace(t *testing.T) {
 		t.Errorf("a page token from before: %d %s", status, answer)
 	}
 	now := tenants(next)
-	if len(now) != 2 || len(names) != 2 || now[0].Name != names[0].Name || now[1].Name != names[1].Name || now[0].ID == names[0].ID || now[1].ID == names[1].ID {
-		t.Errorf("the tenants were %v and are %v; want the same names with other identifiers", names, now)
-	}
-	for id, want := range map[string]int{names[0].ID: 0, now[0].ID: 1} {
-		var found listed
-		if must(t, p.at(), "ListTenants", fmt.Sprintf(`{"ids": [%q]}`, id), &found); len(found.Tenants) != want {
-			t.Errorf("behind the identifier %s is %+v", id, found.Tenants)
-		}
+	if len(now) != 2 || len(names) != 2 || now[0].Name != names[0].Name || now[1].Name != names[1].Name || now[0].ID != names[0].ID || now[1].ID != names[1].ID {
+		t.Errorf("the tenants were %v and are %v; want the same names and identifiers", names, now)
 	}
 }
 
@@ -338,7 +332,6 @@ func secrets(t *testing.T, what string, key instkey.Key) map[string]string {
 	add("the key", raw)
 	add("the text of the key", []byte(text))
 	add("the key of page tokens", key.Pages())
-	add("the key of identifiers", key.IDs())
 	add("the key that seals messages", bus.Seal)
 	add("the key of labels", bus.Labels)
 	add("the key of the authority", authority)
@@ -710,7 +703,6 @@ func TestKeyStaysOutOfTheOutput(t *testing.T) {
 	}
 	const text, file = "BOTCORE_INSTALLATION_KEY", "BOTCORE_INSTALLATION_KEY_FILE"
 	said("another key", cli.ExitWrongKey, "another installation key", with(text, wrong.Reveal()), "serve")
-	said("another key", cli.ExitWrongKey, "another installation key", with(text, wrong.Reveal()), "tenants")
 	for what, e := range map[string]map[string]string{"cut off": with(text, right.Reveal()[:50]), "another version": with(text, "bck_2_"+right.Reveal()[6:]),
 		"a wrong character": with(text, right.Reveal()[:66]+"0"), "in the place of the file": with(file, right.Reveal())} {
 		said(what, 2, "installation key", e, "serve")

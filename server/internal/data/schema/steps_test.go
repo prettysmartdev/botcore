@@ -78,9 +78,6 @@ func right(t *testing.T, db, fresh *dbtest.DB) {
 		t.Error(err)
 	}
 	var names int
-	if db.Row(t, []any{&names}, `SELECT count(*) FROM known_names WHERE id IS NOT NULL`); names != 0 {
-		t.Errorf("%d names have identifiers, which a migration can't make; want 0", names)
-	}
 	if db.Row(t, []any{&names}, `SELECT count(*) FROM known_runtimes`); names != 3 {
 		t.Errorf("%d tenants have a runtime; want 3", names)
 	}
@@ -104,7 +101,7 @@ func fresh(t *testing.T, open func(testing.TB) *dbtest.DB) *dbtest.DB {
 		db.Exec(t, fmt.Sprintf(`INSERT INTO threads (id, root_id, tenant, scope, runtime, labels, created_at)
 			VALUES ('00000000-0000-0000-0000-00000000000%[1]d', '00000000-0000-0000-0000-00000000000%[1]d', 't%[1]d', 't%[1]d/', 'r', '{}', %[2]s)`, i, now))
 	}
-	if err := db.Migrate(t.Context()); err != nil { // the identifiers, on SQLite
+	if err := db.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	return db

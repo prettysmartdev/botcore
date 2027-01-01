@@ -9,7 +9,6 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/instkey"
-	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/bus/natsbus"
 )
@@ -28,8 +27,7 @@ type installation struct {
 }
 
 type installationKey struct {
-	pages cipher.AEAD    // seals page tokens
-	ids   *model.NameIDs // for the metrics, the spans and the runners
+	pages cipher.AEAD // seals page tokens
 }
 
 // newInstallation derives what the commands need of the key. The zero key gives an
@@ -42,7 +40,7 @@ func newInstallation(k instkey.Key) (*installation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &installation{key: &installationKey{pages: pages, ids: model.NewNameIDs(k.IDs())}, check: k.Check()}, nil
+	return &installation{key: &installationKey{pages: pages}, check: k.Check()}, nil
 }
 
 func (i *installation) get(context.Context) (*installationKey, error) {
@@ -87,10 +85,9 @@ func (i *installation) compared(ctx context.Context, st store.Store, store []byt
 var ErrInstancesRun = errors.New("instances of botcore are running on this database")
 
 // ReplaceKey makes the key in cfg the installation's, in place of the one that the
-// database was set up with: it stores its check value and empties the identifiers that
-// the old key made. That is for a key that was lost, or one that somebody else has seen.
-// It refuses while an instance is alive on the database. It reports false if the
-// database has this key already.
+// database was set up with: it stores its check value. That is for a key that was lost,
+// or one that somebody else has seen. It refuses while an instance is alive on the
+// database. It reports false if the database has this key already.
 func ReplaceKey(ctx context.Context, cfg config.Config) (replaced bool, err error) {
 	install, err := newInstallation(cfg.InstallationKey)
 	if err != nil {

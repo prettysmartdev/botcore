@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/names"
 	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/data/tenants"
@@ -41,6 +42,8 @@ type Options struct {
 	metrics *telemetry.Metrics
 	// installation is made if it is nil.
 	installation *installation
+	// names is made if it is nil.
+	names *names.IDs
 }
 
 // Commands runs operations.
@@ -69,6 +72,9 @@ func newCommands(st store.Store, eng *engine.Engine, o Options) (*Commands, erro
 	}
 	if o.installation == nil {
 		o.installation = &installation{}
+	}
+	if o.names == nil {
+		o.names = names.New(st, o.Logger)
 	}
 	o.metrics.TenantLimit(context.Background(), o.MaxTenant)
 	return &Commands{st: st, eng: eng, o: o, log: o.Logger, tenants: tenants.New(o.MaxTenant), install: o.installation}, nil
@@ -359,16 +365,12 @@ func (c *Commands) AcceptTurn(ctx context.Context, id Identity, l model.Lease, t
 	if e := checkCaps("the runtime", rt.Caps); e != nil {
 		return nil, nil, e
 	}
-	key, err := c.install.get(ctx) // before the turn starts, because this can fail
-	if err != nil {
-		return nil, nil, c.fail(ctx, "accept turn", err)
-	}
 	a, next, err := c.eng.Accept(ctx, l, turnID, rt)
 	if err != nil {
 		return nil, nil, c.fail(ctx, "accept turn", err)
 	}
 	if a = id.own(a); a != nil {
-		a.TenantID, a.RuntimeID = key.ids.Tenant(a.Thread.Scope.Tenant()), key.ids.Runtime(a.Thread.Runtime)
+		a.TenantID, a.RuntimeID = c.o.names.Tenant(a.Thread.Scope.Tenant()), c.o.names.Runtime(a.Thread.Runtime)
 	}
 	return a, id.ownOffer(next), nil
 }

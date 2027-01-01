@@ -10,7 +10,6 @@ import (
 	"fmt"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/instkey"
-	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
 
 // Key is the key of an installation. The zero value is no key. Printing one shows a
@@ -44,7 +43,3 @@ func (k Key) Format(f fmt.State, verb rune) { k.k.Format(f, verb) }
 
 // Reveal is the text of the key, for the program that made it to store.
 func (k Key) Reveal() string { return k.k.Reveal() }
-
-// RuntimeID is the identifier that the metrics and the traces of the installation have
-// for the runtime with this name. A runtime needs no thread for that.
-func (k Key) RuntimeID(name string) string { return model.NewNameIDs(k.k.IDs()).Runtime(name) }

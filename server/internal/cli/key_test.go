@@ -15,7 +15,6 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/internal/cli"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
-	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/instkey"
 	"github.com/prettysmartdev/botcore/server/token"
 )
@@ -200,6 +199,7 @@ func TestWithoutTheKey(t *testing.T) {
 	for _, args := range [][]string{
 		{"migrate"}, {"migrate", "--check"}, {"generation", "raise"}, {"token", "create", "admin"}, {"token", "list"},
 		{"token", "add", "runner", "--id", id, "--sha256", token.Hash(tok), "--tenant=acme", "--runtime=a", "--json"}, {"token", "revoke", id},
+		{"tenants"}, {"runtimes", "--json"},
 	} {
 		exit, out, errs := under(t, env, nil, args...)
 		if exit != 0 {
@@ -207,40 +207,16 @@ func TestWithoutTheKey(t *testing.T) {
 		}
 		if args[0] == "token" && args[1] == "add" {
 			var got map[string]any
-			if err := json.Unmarshal([]byte(out), &got); err != nil || got["result"] != "added" || got["runtime_ids"] != nil {
-				t.Errorf("a runner token without the key: %s, %v; want no identifiers", out, err)
+			if err := json.Unmarshal([]byte(out), &got); err != nil || got["result"] != "added" || got["runtime_ids"] == nil {
+				t.Errorf("a runner token without the key: %s, %v; want the identifier of its runtime", out, err)
 			}
 		}
 	}
-	for _, args := range [][]string{{"tenants"}, {"runtimes", "--json"}, {"key", "replace"}, {"serve"}} {
+	for _, args := range [][]string{{"key", "replace"}, {"serve"}} {
 		exit, out, errs := under(t, env, nil, args...)
 		if exit == 0 || out != "" || !strings.Contains(errs, "needs the installation key") || !strings.Contains(errs, "BOTCORE_INSTALLATION_KEY_FILE") {
 			t.Errorf("%q without the key: exit %d, stdout %q, stderr %q; want it to say what it needs", args, exit, out, errs)
 		}
-	}
-	// A command that makes identifiers refuses a key that isn't the database's, because it
-	// would make others than the instances do.
-	env["BOTCORE_INSTALLATION_KEY"] = dbtest.Key.Reveal()
-	if exit, out, errs := under(t, env, nil, "tenants", "--json"); exit != 0 || out != "[]\n" {
-		t.Errorf("before the first start: exit %d, %q, %q", exit, out, errs)
-	}
-	if exit, _, errs := under(t, env, nil, "serve"); exit != 1 || !strings.Contains(errs, "no whole instance") { // which has compared the key
-		t.Fatalf("serve: exit %d, %q", exit, errs)
-	}
-	other := instkey.New()
-	env["BOTCORE_INSTALLATION_KEY"] = other.Reveal()
-	id, tok = token.New()
-	for _, args := range [][]string{{"tenants"}, {"runtimes"},
-		{"token", "add", "runner", "--id", id, "--sha256", token.Hash(tok), "--tenant=acme", "--runtime=a", "--json"}} {
-		exit, out, errs := under(t, env, nil, args...)
-		// With --json, "token add" says there too how it went.
-		quiet := out == "" || args[0] == "token" && strings.Contains(out, `"result": "failed"`)
-		if exit != cli.ExitWrongKey || !quiet || !strings.Contains(errs, "BOTCORE_INSTALLATION_KEY_FILE") || shows(out+errs, other) || shows(out+errs, dbtest.Key) {
-			t.Errorf("%q with another key: exit %d, stdout %q, stderr %q", args, exit, out, errs)
-		}
-	}
-	if _, out, _ := under(t, env, nil, "token", "list"); strings.Contains(out, id) {
-		t.Errorf("a token was stored with another key: %s", out)
 	}
 }
 

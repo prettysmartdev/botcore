@@ -177,8 +177,8 @@ func TestHide(t *testing.T) {
 }
 
 // The first bytes of every derived key, for the fixed key. Whoever changes how a key is
-// made changes every identifier, every page token and what instances of two versions
-// say to each other, so this must fail then.
+// made changes every page token and what instances of two versions say to each other, so
+// this must fail then.
 func TestVectors(t *testing.T) {
 	k := fixed()
 	bus := k.Bus()
@@ -189,7 +189,6 @@ func TestVectors(t *testing.T) {
 	}{
 		{"check", k.Check(), "c18d1134c313bfb87ca36d54038dcf41"},
 		{"pages", k.Pages(), "1418ac4c345a17509af9d368c17f7966"},
-		{"ids", k.IDs(), "dcd2234230b90b0ee7c67bad6883808a"},
 		{"seal", bus.Seal, "189697bbab8c41406b649a4947dc5d7d"},
 		{"labels", bus.Labels, "2607efb6e4855f2e248d57d377f8c8be"},
 		{"authority", k.derive(forAuthority, 32), "9561fd87acd388b8497629390935fe84"},
@@ -200,7 +199,7 @@ func TestVectors(t *testing.T) {
 		}
 	}
 	// No two are the same, and none is the key.
-	all := [][]byte{k.bytes(), k.Check(), k.Pages(), k.IDs(), bus.Seal, bus.Labels, k.derive(forAuthority, 32)}
+	all := [][]byte{k.bytes(), k.Check(), k.Pages(), bus.Seal, bus.Labels, k.derive(forAuthority, 32)}
 	for i := range all {
 		for j := range all[:i] {
 			if bytes.Equal(all[i], all[j]) {

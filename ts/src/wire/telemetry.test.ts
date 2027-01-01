@@ -148,7 +148,7 @@ test("two copies of the SDK count together", async () => {
 // table is in the test for Go.
 test("what a span may have", () => {
   const id = "0000007d-0000-4000-8000-000000000001";
-  const [tenant, runtime] = ["t_lmqmuyzth33n", "r_txkeqhiinajd"];
+  const [tenant, runtime] = ["t_90210012142c0334", "r_7ed847a4b7b754c2"];
   let got: unknown;
   const span = { spanContext: () => ({ traceId, spanId, traceFlags: 1 }), isRecording: () => true, setAttributes: (a: unknown) => (got = a) };
   const t = new Telemetry({ getTracer: () => ({ startSpan: () => span }) } as unknown as TracerProvider);
@@ -162,8 +162,8 @@ test("what a span may have", () => {
     [{ tenantId: "acme", runtimeId: "echo" }, {}],
     [{ tenantId: "t_acme", runtimeId: "r_echo" }, {}],
     [{ tenantId: `${tenant}x`, runtimeId: `${runtime}\n` }, {}],
-    [{ tenantId: "t_lmqmuyzth33N", runtimeId: "r_txkeqhiinaj1" }, {}],
-    [{ tenantId: "t_lmqmuyzth3 n", runtimeId: "r_txkeqhiinajé" }, {}],
+    [{ tenantId: "t_90210012142c033F", runtimeId: "r_7ed847a4b7b754cg" }, {}],
+    [{ tenantId: "t_90210012142c0 34", runtimeId: "r_7ed847a4b7b754cé" }, {}],
     [{ tenantId: ["acme"], thread: 5, runtimeId: {} }, {}],
   ] as [Attrs, object][]) {
     t.call(ROOT_CONTEXT, "client.events", {}).set(attrs);

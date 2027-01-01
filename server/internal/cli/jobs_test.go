@@ -18,6 +18,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/cli"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/token"
 )
 
@@ -259,7 +260,6 @@ func TestWait(t *testing.T) {
 func TestTokenAdd(t *testing.T) {
 	onBoth(t, func(t *testing.T, db *dbtest.DB) {
 		job(t, db.URL, 0, "migrate")
-		names := dbtest.IDs
 		id, tok := token.New()
 		add := func(want int, result string, args ...string) {
 			t.Helper()
@@ -271,7 +271,7 @@ func TestTokenAdd(t *testing.T) {
 			var ids []any
 			for _, a := range args {
 				if name, ok := strings.CutPrefix(a, "--runtime="); ok && want == 0 {
-					ids = append(ids, names.Runtime(name))
+					ids = append(ids, db.NameID(t, model.NameRuntime, name))
 				}
 			}
 			if said, _ := got["runtime_ids"].([]any); !slices.Equal(said, ids) {

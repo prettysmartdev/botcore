@@ -94,6 +94,7 @@ type world struct {
 	loadErr   error
 	// installation is the key that the instances have, and that the Secret has at first.
 	installation installation.Key
+	names        map[string]string       // what the database calls a runtime, where it isn't r_ and the name. nil: this botcore doesn't say it
 	silent       []string                // installations whose instances never answer
 	unready      bool                    // new pods don't get ready
 	trouble      *corev1.ContainerStatus // what such a pod says about its container
@@ -145,7 +146,7 @@ func newWorld(t testing.TB) *world {
 	w := &world{t: t, c: c, ns: c.Namespace(t), clock: testclock.NewFakePassiveClock(time.Now()), events: &recorder{},
 		databases: map[string]*database{"db": {generation: 1 << 60, tokens: map[string]*stored{}}},
 		needs:     map[string]int64{"botcore:1": 100, "botcore:1.1": 100, "botcore:2": 101, "botcore:3": 102},
-		hold:      map[string]string{}, urls: map[string]*database{}, installation: installation.NewKey(), runtimes: map[string]scaling.Load{}}
+		hold:      map[string]string{}, urls: map[string]*database{}, installation: installation.NewKey(), names: map[string]string{}, runtimes: map[string]scaling.Load{}}
 	w.logger = funcr.New(w.logs.add, funcr.Options{Verbosity: 5})
 	// What the cluster refuses under the strictest rules, the operator must not make.
 	ns := &corev1.Namespace{}
@@ -164,8 +165,8 @@ func (w *world) giveKey(k installation.Key) {
 	w.secretWith("installation-key", map[string]string{"key": k.Reveal() + "\n"}) // as from a file
 }
 
-// id is what the metrics call a runtime.
-func (w *world) id(runtime string) string { return w.installation.RuntimeID(runtime) }
+// id is what the metrics call a runtime, which the database has.
+func (w *world) id(runtime string) string { return cmp.Or(w.names[runtime], "r_"+runtime) }
 
 func (w *world) ctx() context.Context { return log.IntoContext(w.t.Context(), w.logger) }
 
@@ -806,6 +807,9 @@ func (w *world) command(p corev1.Pod) (int32, string) {
 			w.t.Errorf("a Job runs %q", c.Args)
 		}
 		about := map[string]any{}
+		if w.names != nil {
+			about["runtime_ids"] = w.runtimeIDs(c.Args)
+		}
 		switch t := db.tokens[id]; {
 		case t == nil:
 			db.tokens[id] = &stored{hash: hash, args: grant}

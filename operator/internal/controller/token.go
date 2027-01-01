@@ -124,7 +124,6 @@ func (r *TokenReconciler) SetupWithManager(m ctrl.Manager) error {
 		Owns(&batchv1.Job{}).
 		Owns(&corev1.Secret{}, builder.OnlyMetadata).
 		Watches(&v1alpha1.Botcore{}, handler.EnqueueRequestsFromMapFunc(r.tokensOf)).
-		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.usersOfKey)).
 		Complete(r)
 }
 
@@ -138,22 +137,6 @@ func (r *TokenReconciler) tokensOf(ctx context.Context, o client.Object) []recon
 	for _, t := range all.Items {
 		if t.Spec.Botcore.Name == o.GetName() {
 			out = append(out, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&t)})
-		}
-	}
-	return out
-}
-
-// usersOfKey finds the tokens of the installations whose key is in a Secret.
-func (r *TokenReconciler) usersOfKey(ctx context.Context, o client.Object) []reconcile.Request {
-	all := &v1alpha1.BotcoreList{}
-	if err := r.Client.List(ctx, all, client.InNamespace(o.GetNamespace())); err != nil {
-		log.FromContext(ctx).Error(err, "can't list installations")
-		return nil
-	}
-	var out []reconcile.Request
-	for _, b := range all.Items {
-		if b.Spec.InstallationKeySecret.Name == o.GetName() {
-			out = append(out, r.tokensOf(ctx, &b)...)
 		}
 	}
 	return out
@@ -287,40 +270,7 @@ func (r *TokenReconciler) step(ctx context.Context, t *v1alpha1.BotcoreToken) (o
 	}
 	out, err := r.next(ctx, t, secret, held)
 	out.ready = out.ready || t.Status.Active != nil && t.Status.Active.SHA256 == held
-	if err != nil {
-		return out, err
-	}
-	return out, r.nameRuntimes(ctx, t, &out)
-}
-
-// nameRuntimes puts into the status what botcore's metrics call the runtimes of the active
-// token. The names and the installation key are all that it takes. It is done at each look,
-// and there is one when the Secret of the key changes, so the status follows that key.
-// Without a key there is nothing in the status, rather than what an earlier key has made.
-func (r *TokenReconciler) nameRuntimes(ctx context.Context, t *v1alpha1.BotcoreToken, out *outcome) error {
-	a := t.Status.Active
-	if t.Spec.Kind != v1alpha1.RunnerToken || a == nil || a.Grant != grantOf(t) {
-		return nil // the spec has the runtimes of a token that is still to come
-	}
-	b := &v1alpha1.Botcore{}
-	if err := r.Client.Get(ctx, client.ObjectKey{Namespace: t.Namespace, Name: t.Spec.Botcore.Name}, b); err != nil {
-		return client.IgnoreNotFound(err)
-	}
-	key, trouble, err := r.installationKey(ctx, b)
-	if err != nil {
-		return err
-	}
-	a.RuntimeIDs = nil
-	if trouble != nil {
-		if out.reason == "Active" {
-			out.message += ". It isn't known what botcore's metrics call the runtimes, so no pool can be scaled by them: " + trouble.message
-		}
-		return nil
-	}
-	for _, name := range t.Spec.Runtimes {
-		a.RuntimeIDs = append(a.RuntimeIDs, key.RuntimeID(name))
-	}
-	return nil
+	return out, err
 }
 
 // next does the next thing that there is to do. held is the SHA-256 of what is in the
@@ -398,7 +348,11 @@ func (r *TokenReconciler) next(ctx context.Context, t *v1alpha1.BotcoreToken, se
 		fine.again = again
 	}
 	if g := b.Status.StoreGeneration; g != "" && !sameGeneration(g, st.Active.StoreGeneration) {
-		return r.assure(ctx, t, *in, g, fine)
+		return r.assure(ctx, t, *in, g, "the database was restored or failed over", fine)
+	}
+	if t.Spec.Kind == v1alpha1.RunnerToken && len(st.Active.RuntimeIDs) == 0 {
+		// The operator ended before it could write them down.
+		return r.assure(ctx, t, *in, st.Active.StoreGeneration, "it isn't known what the metrics call the runtimes", fine)
 	}
 	gone, err := r.clear(ctx, t, render.TokenJob(t.Name))
 	if !gone {
@@ -477,6 +431,8 @@ func (r *TokenReconciler) issue(ctx context.Context, t *v1alpha1.BotcoreToken, b
 		}
 		return r.jobFailed(ctx, t, "TokenNotStored", "the token can't be stored and is tried again: ", s)
 	}
+
+	t.Status.Pending.RuntimeIDs = s.answer.RuntimeIDs
 
 	// Step 3. Another operator could have given this token up in the meantime.
 	now := &v1alpha1.BotcoreToken{}
@@ -611,10 +567,11 @@ func (r *TokenReconciler) retire(ctx context.Context, t *v1alpha1.BotcoreToken, 
 	return next, nil, nil
 }
 
-// assure stores the active token again after the store generation has changed. A database
-// that was restored may be from before the token. If it knows it, nothing happens there.
-func (r *TokenReconciler) assure(ctx context.Context, t *v1alpha1.BotcoreToken, in v1alpha1.Installation, generation string, fine outcome) (outcome, error) {
-	const why = "the database was restored or failed over"
+// assure stores the active token again, for example after the store generation has
+// changed. A database that was restored may be from before the token. If it knows it,
+// nothing happens there. The answer says what its metrics call the runtimes, which is
+// another thing in another database.
+func (r *TokenReconciler) assure(ctx context.Context, t *v1alpha1.BotcoreToken, in v1alpha1.Installation, generation, why string, fine outcome) (outcome, error) {
 	a := t.Status.Active
 	c := render.AddToken(t, a.ID, a.SHA256)
 	s, wait, err := r.runToken(ctx, t, in, c)
@@ -626,9 +583,20 @@ func (r *TokenReconciler) assure(ctx context.Context, t *v1alpha1.BotcoreToken, 
 		return *wait, nil
 	}
 	switch {
-	case s.answer != nil && s.answer.Code == render.ExitDone:
-		a.StoreGeneration = generation
+	case s.answer != nil && s.answer.Code == render.ExitDone && s.answer.Result == "" && t.Spec.Kind == v1alpha1.RunnerToken:
+		// Its pod went away before anybody has read what it said.
+		_, err := r.clear(ctx, t, render.TokenJob(t.Name))
 		fine.again = soon
+		fine.message += ". What botcore's metrics call the runtimes was lost with a pod, so it is asked again"
+		return fine, err
+	case s.answer != nil && s.answer.Code == render.ExitDone:
+		a.StoreGeneration, a.RuntimeIDs = generation, s.answer.RuntimeIDs
+		fine.again = soon
+		if t.Spec.Kind == v1alpha1.RunnerToken && len(a.RuntimeIDs) == 0 {
+			// The Job stays, so that there isn't one after the other.
+			fine.again = retryJob
+			fine.message += ". This botcore doesn't say what its metrics call the runtimes, so no pool can be scaled by them"
+		}
 		return fine, nil
 	case s.answer != nil && (s.answer.Code == render.ExitNewer || s.answer.Code == render.ExitNeeded):
 		// It doesn't work, so it isn't active, and the next look makes another one.

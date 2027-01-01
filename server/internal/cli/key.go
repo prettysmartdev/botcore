@@ -91,6 +91,6 @@ func keyReplace(ctx context.Context, e Env, args []string) int {
 		return 0
 	}
 	fmt.Fprintln(e.Stdout, "The installation key is replaced. Give every instance the new key before it starts: one with the old key refuses to start.")
-	fmt.Fprintln(e.Stdout, "All threads, messages and tokens are as they were. The identifiers of tenants, runtimes and runners in metrics and traces are new, and page tokens of lists that were given out don't work any more.")
+	fmt.Fprintln(e.Stdout, "All threads, messages and tokens are as they were. Page tokens of lists that were given out don't work any more.")
 	return 0
 }

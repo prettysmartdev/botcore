@@ -61,24 +61,14 @@ func (s *Store) keyCheck(ctx context.Context, check []byte, stored *[]byte) erro
 		// One that stores another value at this moment is waited for, and then this
 		// does nothing.
 		if len(check) > 0 {
-			n, err := t.Do(ctx, `INSERT INTO installation (key_check) VALUES ($1) ON CONFLICT DO NOTHING`, check)
-			if err != nil {
+			if _, err := t.Do(ctx, `INSERT INTO installation (key_check) VALUES ($1) ON CONFLICT DO NOTHING`, check); err != nil {
 				return err
-			}
-			if n > 0 {
-				if _, err := t.Do(ctx, emptyIDs); err != nil {
-					return err
-				}
 			}
 		}
 		// The lock waits for a ReplaceKeyCheck that has not committed yet.
 		return t.Each(ctx, []any{stored}, func() {}, `SELECT key_check FROM installation FOR SHARE`)
 	})
 }
-
-// emptyIDs takes the identifiers from all names. They are made again with the key that
-// the instances have, before somebody looks for one.
-const emptyIDs = `UPDATE known_names SET id = NULL WHERE id IS NOT NULL`
 
 // ReplaceKeyCheck implements store.Store.
 func (s *Store) ReplaceKeyCheck(ctx context.Context, check []byte, alive time.Duration) (running int, err error) {
@@ -98,8 +88,7 @@ func (s *Store) ReplaceKeyCheck(ctx context.Context, check []byte, alive time.Du
 		if running > 0 {
 			return errRefused
 		}
-		_, err := t.Do(ctx, emptyIDs)
-		return err
+		return nil
 	})
 	if errors.Is(err, errRefused) {
 		return running, nil

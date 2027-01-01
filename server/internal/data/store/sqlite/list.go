@@ -42,23 +42,13 @@ func (s *Store) KeyCheck(ctx context.Context, check []byte) (stored []byte, err 
 func (s *Store) keyCheck(ctx context.Context, check []byte, stored *[]byte) error {
 	return s.inTx(ctx, func(t *txn) error {
 		if len(check) > 0 {
-			n, err := t.Do(ctx, `INSERT INTO installation (one, key_check) VALUES (1, $1) ON CONFLICT DO NOTHING`, check)
-			if err != nil {
+			if _, err := t.Do(ctx, `INSERT INTO installation (one, key_check) VALUES (1, $1) ON CONFLICT DO NOTHING`, check); err != nil {
 				return err
-			}
-			if n > 0 {
-				if _, err := t.Do(ctx, emptyIDs); err != nil {
-					return err
-				}
 			}
 		}
 		return t.Each(ctx, []any{stored}, func() {}, `SELECT key_check FROM installation`)
 	})
 }
-
-// emptyIDs takes the identifiers from all names. They are made again with the key that
-// the instance has, before somebody looks for one.
-const emptyIDs = `UPDATE known_names SET id = NULL WHERE id IS NOT NULL`
 
 // ReplaceKeyCheck implements store.Store.
 func (s *Store) ReplaceKeyCheck(ctx context.Context, check []byte, alive time.Duration) (running int, err error) {
@@ -74,8 +64,7 @@ func (s *Store) ReplaceKeyCheck(ctx context.Context, check []byte, alive time.Du
 			ON CONFLICT (one) DO UPDATE SET key_check = excluded.key_check`, check); err != nil {
 			return err
 		}
-		_, err := t.Do(ctx, emptyIDs)
-		return err
+		return nil
 	})
 	return running, dbErr(ctx, err)
 }

@@ -29,9 +29,6 @@ func names(ctx context.Context, e Env, name string, args []string) int {
 		return misused(e, name, err)
 	}
 	cfg, _, err := config.Resolve(nil, e.Getenv)
-	if err == nil {
-		err = cfg.NeedKey("making the identifiers of names")
-	}
 	if err != nil {
 		return misused(e, name, err)
 	}

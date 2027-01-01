@@ -11,13 +11,24 @@ import (
 )
 
 // A trigger stores the names of each thread in known_names, and the runtime with its
-// tenant in known_runtimes. After every migration to
-// Version, whether or not there was something to migrate, the names of all threads that
-// are there are stored if they are missing.
+// tenant in known_runtimes. After every migration to Version, whether or not there was
+// something to migrate, the names of all threads that are there are stored if they are
+// missing.
 //
-// A name is stored without its identifier. Only an instance can make one, because it
-// takes the key of the installation, which a migration doesn't have and the database
-// never sees. The store fills them in before somebody looks for one.
+// A name gets its identifier when it is stored: t_ or r_ and 16 random
+// hexadecimal digits, which the database makes. So every instance reads the same one,
+// and a backup has it too.
+
+// NewIDPostgres makes an identifier for a name of the kind that an expression gives, and
+// NewIDSQLite is the same. The trigger on threads, in the migrations, has the same text.
+func NewIDPostgres(kind string) string {
+	return `left(` + kind + `, 1) || '_' || replace(substr(gen_random_uuid()::text, 20), '-', '')`
+}
+
+// NewIDSQLite is NewIDPostgres in the words of SQLite.
+func NewIDSQLite(kind string) string {
+	return `substr(` + kind + `, 1, 1) || '_' || lower(hex(randomblob(8)))`
+}
 
 // knowTenants and knowRuntimes store the missing names of so many tenants or runtimes,
 // in the order of an index on threads. They go from each name to the next one in it. So
@@ -25,7 +36,7 @@ import (
 //
 // The first argument is where to begin. They return how many names they came by, and the
 // last of them.
-const (
+var (
 	// A tenant is what stands before the first slash of a scope, and '0' is the character
 	// after the slash. So this is the first scope of each tenant.
 	knowTenants = `WITH RECURSIVE found (scope, n) AS (
@@ -41,10 +52,10 @@ const (
 			FROM found WHERE found.name IS NOT NULL AND n < $2
 		), names AS (SELECT name, n FROM found WHERE name IS NOT NULL), ` + storeFound
 	storeFound = `stored AS (
-			INSERT INTO known_names (kind, name)
-			SELECT $3, name FROM names
+			INSERT INTO known_names (kind, name, id)
+			SELECT $3, name, ` + NewIDPostgres("$3") + ` FROM names
 			WHERE NOT EXISTS (SELECT FROM known_names k WHERE k.kind = $3 AND k.name = names.name) ORDER BY n
-			ON CONFLICT DO NOTHING
+			ON CONFLICT (kind, name) DO NOTHING
 		)
 		SELECT count(*), coalesce((SELECT name FROM names ORDER BY n DESC LIMIT 1), '') FROM names`
 )
@@ -54,22 +65,22 @@ const (
 const knowAtOnce = 1000
 
 // knowThreadsSQLite does the same for all names.
-const knowThreadsSQLite = `WITH RECURSIVE found (scope) AS (
+var knowThreadsSQLite = `WITH RECURSIVE found (scope) AS (
 		SELECT min(scope) FROM threads
 		UNION ALL
 		SELECT (SELECT min(t.scope) FROM threads t WHERE t.scope >= substr(found.scope, 1, instr(found.scope, '/') - 1) || '0')
 		FROM found WHERE found.scope IS NOT NULL
 	)
-	INSERT INTO known_names (kind, name) SELECT 'tenant', substr(scope, 1, instr(scope, '/') - 1) FROM found WHERE scope IS NOT NULL
-	ON CONFLICT DO NOTHING;
+	INSERT INTO known_names (kind, name, id) SELECT 'tenant', substr(scope, 1, instr(scope, '/') - 1), ` + NewIDSQLite("'tenant'") + ` FROM found WHERE scope IS NOT NULL
+	ON CONFLICT (kind, name) DO NOTHING;
 	WITH RECURSIVE found (name) AS (
 		SELECT min(runtime) FROM threads
 		UNION ALL
 		SELECT (SELECT min(t.runtime) FROM threads t WHERE t.runtime > found.name)
 		FROM found WHERE found.name IS NOT NULL
 	)
-	INSERT INTO known_names (kind, name) SELECT 'runtime', name FROM found WHERE name IS NOT NULL
-	ON CONFLICT DO NOTHING`
+	INSERT INTO known_names (kind, name, id) SELECT 'runtime', name, ` + NewIDSQLite("'runtime'") + ` FROM found WHERE name IS NOT NULL
+	ON CONFLICT (kind, name) DO NOTHING`
 
 // runtimesVersion is the version that has known_runtimes. storeRuntimesPostgres comes
 // after the first part of its migration, and before the version is written down.

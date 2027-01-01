@@ -49,7 +49,7 @@ func TestIdentifiersAcrossInstances(t *testing.T) {
 	a.submit(thread)
 	b.submit(thread)
 	tenant := of(a, "tenant_id")
-	if other := of(b, "tenant_id"); tenant != dbtest.IDs.Tenant(markTenant) || other != tenant {
+	if other := of(b, "tenant_id"); tenant != a.ids().Tenant(markTenant) || other != tenant {
 		t.Errorf("the tenant is %s at one instance and %s at the other", tenant, other)
 	}
 	for _, r := range []*metricsRig{a, b} {
@@ -57,7 +57,7 @@ func TestIdentifiersAcrossInstances(t *testing.T) {
 		r.no(e)
 		runtimes, e := r.c.ListRuntimes(t.Context(), r.id, nil, 10, "")
 		r.no(e)
-		if got := fmt.Sprint(tenants.Names, runtimes.Names); got != fmt.Sprintf("[{%s %s}] [{%s %s}]", tenant, markTenant, dbtest.IDs.Runtime(markRuntime), markRuntime) {
+		if got := fmt.Sprint(tenants.Names, runtimes.Names); got != fmt.Sprintf("[{%s %s}] [{%s %s}]", tenant, markTenant, a.ids().Runtime(markRuntime), markRuntime) {
 			t.Errorf("an instance lists %s", got)
 		}
 	}
@@ -72,7 +72,7 @@ func TestIdentifiersAcrossInstances(t *testing.T) {
 			wg.Go(func() {
 				r := apps[(n+1+i)%2] // the other one first
 				<-start
-				found, e := r.c.ListTenants(t.Context(), r.id, []string{dbtest.IDs.Tenant(name)}, 10, "")
+				found, e := r.c.ListTenants(t.Context(), r.id, []string{a.ids().Tenant(name)}, 10, "")
 				if e != nil || len(found.Names) != 1 || found.Names[0].Name != name {
 					t.Errorf("round %d: %s is behind its identifier as %v, %v", n, name, found.Names, e)
 				}
