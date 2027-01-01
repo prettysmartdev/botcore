@@ -54,6 +54,7 @@ func TestOperationsAnnounce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.InstallationKey = dbtest.Key
 	st := &telling{Store: db.Store}
 	app, err := NewApp(st, cfg, AppOptions{Logger: slog.New(slog.DiscardHandler)})
 	if err != nil {

@@ -7,15 +7,19 @@
 // NATS, has leaders, and it stays off. Nothing is written to disk. The instances
 // find each other in the table of instances, so no address is configured.
 //
-// A connection between two servers has to know a secret made from the key of the
-// installation. NATS sends it as it is, so whoever can read the traffic between
-// instances can join. They then see what the bus carries, which is sealed, and can
-// send messages, which are dropped: see the package bus.
+// A connection between two servers is mutual TLS 1.3: each side shows a certificate
+// that the authority of the installation signed, and that authority is made from the
+// key of the installation, in memory, at every instance. So only instances with the
+// key connect, nothing of what they say can be read on the way, and nothing has to be
+// set up. So the carrier is bus.Private: the bus seals its messages only if the operator
+// asks for that.
 package natsbus
 
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -60,6 +64,16 @@ const (
 	pendingBytes = 32 << 20
 )
 
+// tlsWithin is how long the TLS handshake of a connection between instances may take.
+const tlsWithin = 5 * time.Second
+
+// clusterName is what every botcore calls its cluster, because NATS needs a name. Who may
+// join doesn't hang on it: another installation has no certificate for this one.
+const clusterName = "botcore"
+
+// clientName is how this instance calls itself at its own server.
+const clientName = "self"
+
 // restart is the wait before the server is started again after it could not be.
 var restart = pace.Backoff{First: 500 * time.Millisecond, Most: 15 * time.Second, Jitter: true}
 
@@ -78,6 +92,10 @@ type Options struct {
 	// and returns all that are alive. Leave takes it out.
 	Beat  func(ctx context.Context, address string) ([]store.Instance, error)
 	Leave func(ctx context.Context) error
+	// TLS is for every connection between instances, in both directions: each side
+	// must show a certificate that the installation's key made. instkey.Key.BusTLS
+	// makes it. There is no bus without it.
+	TLS *tls.Config
 	// Every is BeatEvery if it is 0. It is for tests.
 	Every  time.Duration
 	Logger *slog.Logger
@@ -102,6 +120,9 @@ type Carrier struct {
 func New(o Options) (*Carrier, error) {
 	if o.ID == "" || o.Beat == nil || o.Leave == nil || o.Logger == nil {
 		return nil, errors.New("the NATS bus needs a name for the instance, the table of instances and a logger")
+	}
+	if o.TLS == nil || len(o.TLS.Certificates) == 0 || o.TLS.MinVersion < tls.VersionTLS13 || o.TLS.ClientAuth < tls.RequireAnyClientCert || o.TLS.VerifyConnection == nil {
+		return nil, errors.New("the NATS bus needs the certificate of this instance, which is made from the key of the installation: instances connect over mutual TLS 1.3 only")
 	}
 	if o.Listen == "" {
 		o.Listen = DefaultListen
@@ -143,6 +164,10 @@ func hostPort(s string, listen bool) (string, int, error) {
 	}
 	return host, port, nil
 }
+
+// Private implements bus.Private: each connection is mutual TLS from instance to
+// instance, and no other server is between them.
+func (c *Carrier) Private() {}
 
 // Status implements bus.Carrier.
 func (c *Carrier) Status() bus.Status { return *c.status.Load() }
@@ -224,7 +249,7 @@ func (c *Carrier) Flush(ctx context.Context) {
 // Run implements bus.Carrier. A server that can't start, because its port is
 // taken or it may not listen there, is tried again, and the instance looks at the
 // database meanwhile. It still says that it is alive, without an address.
-func (c *Carrier) Run(ctx context.Context, j bus.Join, r bus.Receiver) {
+func (c *Carrier) Run(ctx context.Context, r bus.Receiver) {
 	c.mu.Lock()
 	c.r = r
 	c.mu.Unlock()
@@ -235,7 +260,7 @@ func (c *Carrier) Run(ctx context.Context, j bus.Join, r bus.Receiver) {
 	}()
 	for attempt := 1; ctx.Err() == nil; attempt++ {
 		began := time.Now()
-		err := pace.Caught(c.log, "running the NATS server of the bus", func() error { return c.serve(ctx, j) })
+		err := pace.Caught(c.log, "running the NATS server of the bus", func() error { return c.serve(ctx) })
 		if ctx.Err() != nil {
 			return
 		}
@@ -255,18 +280,20 @@ func (c *Carrier) Run(ctx context.Context, j bus.Join, r bus.Receiver) {
 	}
 }
 
-// serve runs a server, a connection to it and the look at the other instances,
-// until ctx ends or one of them fails.
-func (c *Carrier) serve(ctx context.Context, j bus.Join) error {
+// options are those of the server, before it knows of another instance.
+func (c *Carrier) options(password string) *server.Options {
 	host, port, _ := hostPort(c.o.Listen, true)
 	opts := &server.Options{
 		ServerName: c.o.ID,
-		// Clients are only this instance itself. NATS starts no connection to another
-		// server before it listens for clients, so it does, where nobody else is.
+		// The only client is this instance itself, which is connected within the process. But
+		// NATS starts no connection to another server before it listens for clients, so it
+		// does, on this machine alone. That port has no TLS, so what keeps other programs of
+		// the machine out is the password, which is new with each start and never leaves
+		// this process.
 		Host: "127.0.0.1", Port: server.RANDOM_PORT,
 		// A list of users and not the one user of Username: when its routes change, NATS
 		// closes every client whose name is not in a list.
-		Users:  []*server.User{{Username: j.Name, Password: j.Secret}},
+		Users:  []*server.User{{Username: clientName, Password: password}},
 		NoSigs: true, NoSystemAccount: true,
 		MaxPayload: 1 << 20,
 		// An instance that takes nothing, with its connection open, must not hold up
@@ -274,7 +301,12 @@ func (c *Carrier) serve(ctx context.Context, j bus.Join) error {
 		// is for that instance is dropped meanwhile, as all is that can't go out now.
 		NoFastProducerStall: true,
 		PingInterval:        5 * time.Second, MaxPingsOut: 2,
-		Cluster: server.ClusterOpts{Name: j.Name, Host: host, Port: port, Username: j.Name, Password: j.Secret, NoAdvertise: true,
+		// Every connection between instances is mutual TLS 1.3, with certificates that
+		// only the key of the installation makes, and nothing else is asked for. NATS would
+		// open three connections between each two servers; one carries everything here,
+		// because there is one account.
+		Cluster: server.ClusterOpts{Name: clusterName, Host: host, Port: port, NoAdvertise: true,
+			TLSConfig: c.o.TLS.Clone(), TLSTimeout: tlsWithin.Seconds(), PoolSize: 1,
 			PingInterval: 5 * time.Second, MaxPingsOut: 2},
 	}
 	if port == 0 {
@@ -286,6 +318,14 @@ func (c *Carrier) serve(ctx context.Context, j bus.Join) error {
 			opts.Cluster.Host = "::"
 		}
 	}
+	return opts
+}
+
+// serve runs a server, a connection to it and the look at the other instances,
+// until ctx ends or one of them fails.
+func (c *Carrier) serve(ctx context.Context) error {
+	password := rand.Text()
+	opts := c.options(password)
 	srv, err := server.NewServer(opts)
 	if err != nil {
 		return err
@@ -306,7 +346,7 @@ func (c *Carrier) serve(ctx context.Context, j bus.Join) error {
 	c.port.Store(int32(listens.Port))
 	address := c.address(listens)
 
-	nc, err := nats.Connect("", nats.InProcessServer(srv), nats.UserInfo(j.Name, j.Secret), nats.Name("botcore"), nats.NoEcho(),
+	nc, err := nats.Connect("", nats.InProcessServer(srv), nats.UserInfo(clientName, password), nats.Name("botcore"), nats.NoEcho(),
 		nats.MaxReconnects(-1), nats.ReconnectBufSize(-1), nats.ReconnectWait(100*time.Millisecond))
 	if err != nil {
 		return fmt.Errorf("connect to the NATS server of this instance: %w", err)
@@ -322,7 +362,7 @@ func (c *Carrier) serve(ctx context.Context, j bus.Join) error {
 	_ = wake.SetPendingLimits(pendingMsgs, pendingBytes)
 	// After the one for wake-ups: an instance tells the others what it listens to
 	// in this order, so whoever hears its name hears its wake-ups too.
-	p := &peers{c: c, srv: srv, opts: opts, join: j, address: address, missing: map[string]time.Time{}, routes: map[string]string{},
+	p := &peers{c: c, srv: srv, opts: opts, address: address, missing: map[string]time.Time{}, routes: map[string]string{},
 		heard: map[string]time.Time{}, counted: map[string]bool{}}
 	if _, err := nc.Subscribe(subjectHere, p.here); err != nil {
 		nc.Close()
@@ -390,7 +430,6 @@ type peers struct {
 	c       *Carrier
 	srv     *server.Server
 	opts    *server.Options
-	join    bus.Join
 	address string
 	// routes are the addresses that the server connects to, by instance.
 	routes map[string]string
@@ -562,7 +601,7 @@ func (p *peers) connect(listed []store.Instance) error {
 	opts := p.opts.Clone()
 	opts.Routes = nil
 	for _, address := range next {
-		opts.Routes = append(opts.Routes, &url.URL{Scheme: "nats", User: url.UserPassword(p.join.Name, p.join.Secret), Host: address})
+		opts.Routes = append(opts.Routes, &url.URL{Scheme: "nats", Host: address})
 	}
 	slices.SortFunc(opts.Routes, func(a, b *url.URL) int { return strings.Compare(a.Host, b.Host) })
 	if err := p.srv.ReloadOptions(opts); err != nil {

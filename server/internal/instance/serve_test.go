@@ -25,6 +25,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/command"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
+	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 )
 
 // serving runs an instance on a new SQLite database until stop, and returns it
@@ -35,6 +36,7 @@ func serving(t *testing.T, env map[string]string, handler http.Handler, args ...
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.InstallationKey = dbtest.Key
 	cfg.DatabaseURL = "sqlite:" + filepath.Join(t.TempDir(), "botcore.db")
 	out = &output{}
 	o := Options{App: command.AppOptions{Logger: out.log()}, Listen: true}
@@ -200,6 +202,7 @@ func TestWarnsAnEmbeddedOneOfNoToken(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		cfg.InstallationKey = dbtest.Key
 		cfg.DatabaseURL = "sqlite:" + filepath.Join(t.TempDir(), "botcore.db")
 		if err := command.Migrate(t.Context(), cfg, new(bytes.Buffer)); err != nil {
 			t.Fatal(err)

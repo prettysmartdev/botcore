@@ -111,12 +111,8 @@ func TestTelemetryOfATurn(t *testing.T) {
 	}
 	call(t, s.client.Cancel, &botcorev1.CancelRequest{Target: &botcorev1.CancelRequest_ThreadId{ThreadId: thread}})
 	// The engine ends it a little later.
-	key, err := db.Store.PageKey(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
 	// The runner gets the identifiers that the metrics have.
-	if a.GetTurn().GetTenantId() != model.NewNameIDs(key).Tenant("acme") {
+	if a.GetTurn().GetTenantId() != db.NameID(t, model.NameTenant, "acme") {
 		t.Errorf("the runner gets the tenant %q", a.GetTurn().GetTenantId())
 	}
 	tenant, echo := "tenant_id="+a.GetTurn().GetTenantId(), "runtime_id="+a.GetTurn().GetRuntimeId()

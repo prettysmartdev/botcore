@@ -164,6 +164,43 @@ func testFeedSelectors(t *suite) {
 	t.equal(types(got), []string{"new thread", "new child"})
 }
 
+// A page of large events ends before its limit, and the next ones have the rest.
+func testFeedLargeEvents(t *suite) {
+	const size, n = 4 << 20, 11
+	thread, other := t.under("acme", "eng"), t.under("acme", "eng")
+	data := json.RawMessage(`"` + strings.Repeat("x", size) + `"`)
+	t.write(other, "small")
+	t.submit(thread)
+	l := t.claim(thread, "w1", long)
+	for range n {
+		t.fenced(l, func(f store.Fenced) {
+			_, err := f.Append(t.ctx, "", "", model.NewEvent{Type: "large", Data: data})
+			t.ok(err)
+		})
+	}
+	want := append([]string{"small"}, slices.Repeat([]string{"large"}, n)...)
+	for what, read := range map[string]func(model.Position) (store.Page, error){
+		"all": t.tail(500), "the thread": t.feed(model.Selector{AnyOf: []model.Selector{{Thread: thread}, {Thread: other}}}, 500),
+		"the tenant": t.feed(model.Selector{Under: model.Scope{"acme"}}, 500), "the scope": t.feed(model.Selector{Under: model.Scope{"acme", "eng"}}, 500),
+	} {
+		pages := 0
+		got, _ := t.follow(func(after model.Position) (store.Page, error) {
+			p, err := read(after)
+			if len(p.Events) > 0 {
+				pages++
+			}
+			if n := len(p.Events); n*size > store.PageBytes+2*size {
+				t.Errorf("%s: a page has %d events of %d bytes", what, n, size)
+			}
+			return p, err
+		}, model.Position{}, len(want))
+		t.equal(types(got), want)
+		if pages < 3 {
+			t.Errorf("%s: %d pages", what, pages)
+		}
+	}
+}
+
 // A scope with little in a tenant with much is read without going through the
 // tenant's events, and one with too many threads for that is read as well.
 func testFeedNarrowScope(t *suite) {

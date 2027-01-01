@@ -176,7 +176,7 @@ func (m *Member) Listens() (tenants, roots int) {
 }
 
 // Run implements bus.Carrier.
-func (m *Member) Run(ctx context.Context, _ bus.Join, r bus.Receiver) {
+func (m *Member) Run(ctx context.Context, r bus.Receiver) {
 	m.mu.Lock()
 	m.r = r
 	m.mu.Unlock()

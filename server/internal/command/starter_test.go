@@ -90,6 +90,29 @@ func TestStarterOverwritesNothing(t *testing.T) {
 	}
 }
 
+// What the project has already need not be installed again.
+func TestStarterNamesWhatIsMissing(t *testing.T) {
+	for pkg, want := range map[string]string{
+		"{}": "npm install @botcore/sdk|npm install --save-dev @botcore/cli|npm run botcore",
+		`{"dependencies": {"@botcore/sdk": "1"}}`:                                           "npm install --save-dev @botcore/cli|npm run botcore",
+		`{"dependencies": {"@botcore/sdk": "1"}, "devDependencies": {"@botcore/cli": "1"}}`: "npm run botcore",
+	} {
+		dir, _ := project(t, map[string]string{"package.json": pkg})
+		s, err := WriteStarter(StarterOptions{Dir: dir})
+		if got := strings.Join(s.Next, "|"); err != nil || !strings.HasPrefix(got, want+"|npm run starter:runner") {
+			t.Errorf("%s: go on with %q, %v", pkg, got, err)
+		}
+	}
+}
+
+func TestModuleName(t *testing.T) {
+	for dir, want := range map[string]string{"My App": "my-app", "x_1": "x_1", "été": "t", "…": "app", "go": "app", "Go": "app", "toolchain": "app"} {
+		if got := moduleName(dir); got != want {
+			t.Errorf("%q: %q, want %q", dir, got, want)
+		}
+	}
+}
+
 func TestAddScripts(t *testing.T) {
 	for name, tc := range map[string]struct {
 		old   string
@@ -137,7 +160,7 @@ func TestAddScripts(t *testing.T) {
 	}
 }
 
-// If one file can't be written, the project is as it was, and init can be run again.
+// If one file can't be written, the project is as it was, and new can be run again.
 func TestStarterTakesBack(t *testing.T) {
 	const pkg = "{\n  \"name\": \"x\"\n}\n"
 	dir, read := project(t, map[string]string{"package.json": pkg})
@@ -167,7 +190,7 @@ func TestStarterTakesBack(t *testing.T) {
 	}
 }
 
-// An init that fails at package.json leaves no files that the next one would trip
+// A new that fails at package.json leaves no files that the next one would trip
 // over.
 func TestStarterFailsAtTheEnd(t *testing.T) {
 	dir, _ := project(t, nil)

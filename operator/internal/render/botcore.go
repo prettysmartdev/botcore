@@ -22,6 +22,9 @@ import (
 const (
 	tlsDir        = "/etc/botcore/tls"
 	databaseCADir = "/etc/botcore/database-ca"
+	// keyDir has the installation key, in the file keyFile. Only the instances get it.
+	keyDir  = "/etc/botcore/installation-key"
+	keyFile = "key"
 	// user is the one that botcore's image runs as.
 	user = 65532
 	// surge is how many instances more there are during a rolling update.
@@ -125,6 +128,8 @@ func Instances(b *v1alpha1.Botcore, replicas int32, database, state string) *app
 
 	vars := databaseEnv(b.Spec.Database.URLSecret, b.Spec.Database.CASecret, b.Spec.Database.Schema)
 	add := func(name, value string) { vars = append(vars, corev1.EnvVar{Name: name, Value: value}) }
+	// The file and never the value: the variables of a pod are easier to come by.
+	add("BOTCORE_INSTALLATION_KEY_FILE", keyDir+"/"+keyFile)
 	add("BOTCORE_DB_POOL_SIZE", fmt.Sprint(cmp.Or(b.Spec.Database.PoolSize, 8)))
 	if n := b.Spec.Database.CatchUps; n != nil {
 		add("BOTCORE_CATCH_UPS", fmt.Sprint(*n))
@@ -140,8 +145,10 @@ func Instances(b *v1alpha1.Botcore, replicas int32, database, state string) *app
 	}
 	add("BOTCORE_LISTEN", fmt.Sprintf(":%d", apiPort))
 	add("BOTCORE_OPS_LISTEN", fmt.Sprintf(":%d", OpsPort))
-	var mounts []corev1.VolumeMount
-	var volumes []corev1.Volume
+	key := file("installation-key", b.Spec.InstallationKeySecret, "key", keyFile, false)
+	key.Secret.DefaultMode = ptr.To[int32](0o440) // for the group of the pod, which botcore runs with
+	volumes := []corev1.Volume{key}
+	mounts := []corev1.VolumeMount{{Name: "installation-key", MountPath: keyDir, ReadOnly: true}}
 	if t := b.Spec.TLS; t != nil {
 		add("BOTCORE_TLS_CERT", tlsDir+"/tls.crt")
 		add("BOTCORE_TLS_KEY", tlsDir+"/tls.key")
@@ -150,7 +157,7 @@ func Instances(b *v1alpha1.Botcore, replicas int32, database, state string) *app
 		mounts = append(mounts, corev1.VolumeMount{Name: "tls", MountPath: tlsDir, ReadOnly: true})
 	}
 	if ref := b.Spec.Database.CASecret; ref != nil {
-		volumes = append(volumes, file("database-ca", *ref, "ca.crt", false))
+		volumes = append(volumes, file("database-ca", *ref, "ca.crt", "ca.crt", false))
 		mounts = append(mounts, corev1.VolumeMount{Name: "database-ca", MountPath: databaseCADir, ReadOnly: true})
 	}
 	add("BOTCORE_DRAIN_DELAY", fmt.Sprintf("%ds", drain))

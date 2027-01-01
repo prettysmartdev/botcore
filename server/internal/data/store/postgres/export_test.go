@@ -49,6 +49,14 @@ var (
 	ReadyArgs       = readyArgs
 )
 
+// The queries of the feed, for a test that asks for their plans.
+var (
+	TailPage     = tailPage
+	ScopePage    = scopePage
+	ThreadsPage  = threadsPage
+	HorizonQuery = horizonQuery
+)
+
 // InTx is for a test that looks at a transaction from the inside.
 func (s *Store) InTx(ctx context.Context, fn func(pgx.Tx) error) error {
 	return s.inTx(ctx, func(t *txn) error { return fn(t.Tx) })

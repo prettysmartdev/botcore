@@ -4,7 +4,10 @@
 import { Client, Texts } from "@botcore/sdk/client";
 
 const { BOTCORE_URL: url, BOTCORE_TOKEN: token } = process.env;
-if (!url || !token) throw new Error('start "npx botcore dev" in this directory first, or set BOTCORE_URL and BOTCORE_TOKEN');
+if (!url || !token) {
+  console.error('start "npx botcore dev" in this directory first, or set BOTCORE_URL and BOTCORE_TOKEN');
+  process.exit(1);
+}
 
 const client = new Client({ url, token });
 const thread = await client.create({ scope: ["demo"], runtime: "echo" });

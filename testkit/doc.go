@@ -14,4 +14,7 @@
 //     deployment behind the address it knows is refused there.
 //   - Start gives each process a standard input that ends with this one, so a runner
 //     can notice that, and kills what is still running on SIGINT and SIGTERM.
+//
+// Every botcore needs an installation key. Serve gives it one, the same for all on one
+// database, so a test names none.
 package testkit

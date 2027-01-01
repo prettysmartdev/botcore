@@ -8,17 +8,24 @@
 // set, runners and clients in other processes can connect there too, with the
 // token in BOTCORE_TOKEN. The model and the payment service are fakes inside the
 // process, unless EXAMPLE_SERVICES_URL says where they are.
+//
+// Every botcore needs an installation key. If the settings name none, the first
+// start makes one next to the SQLite file, as botcore.db.key.
 package main
 
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/prettysmartdev/botcore/example/agent"
@@ -26,6 +33,7 @@ import (
 	"github.com/prettysmartdev/botcore/sdk/client"
 	"github.com/prettysmartdev/botcore/sdk/runtime"
 	"github.com/prettysmartdev/botcore/server"
+	"github.com/prettysmartdev/botcore/server/installation"
 )
 
 func main() {
@@ -47,6 +55,14 @@ func run(ctx context.Context, log *slog.Logger) error {
 		Getenv:      os.Getenv,
 		Logger:      log,
 	}
+	if file, ok := strings.CutPrefix(opts.DatabaseURL, "sqlite:"); ok &&
+		os.Getenv("BOTCORE_INSTALLATION_KEY") == "" && os.Getenv("BOTCORE_INSTALLATION_KEY_FILE") == "" {
+		key, err := installationKey(file + ".key")
+		if err != nil {
+			return err
+		}
+		opts.InstallationKey = key
+	}
 	if err := server.Migrate(ctx, opts); err != nil {
 		return err
 	}
@@ -66,6 +82,36 @@ func run(ctx context.Context, log *slog.Logger) error {
 	err = work(ctx, botcore.Handler(), log)
 	stopServing()
 	return cmp.Or(err, <-served)
+}
+
+// installationKey reads the key of this installation from a file, which it makes at the
+// first start. That is enough for an example. A real program gets its key from a store
+// for secrets, and keeps it out of the backups of the database.
+func installationKey(file string) (installation.Key, error) {
+	text, err := os.ReadFile(file)
+	if err == nil {
+		key, err := installation.ParseKey(string(text))
+		if err != nil {
+			return key, fmt.Errorf("%s: %w", file, err)
+		}
+		return key, nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return installation.Key{}, err
+	}
+	// The file gets its name once the key is stored whole, in case this process is killed.
+	f, err := os.CreateTemp(filepath.Dir(file), filepath.Base(file)+".*") // with mode 0600
+	if err != nil {
+		return installation.Key{}, err
+	}
+	defer os.Remove(f.Name())
+	key := installation.NewKey()
+	_, err = f.WriteString(key.Reveal() + "\n")
+	err = cmp.Or(err, f.Sync(), f.Close())
+	if err == nil {
+		err = os.Rename(f.Name(), file)
+	}
+	return key, err
 }
 
 // work runs the runner and the app until ctx ends.

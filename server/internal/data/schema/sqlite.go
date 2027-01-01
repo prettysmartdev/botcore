@@ -16,23 +16,23 @@ import (
 // model.SchemaError and is left alone. It returns the versions that it applied, in
 // order, and none if the tables were at Version already.
 func MigrateSQLite(ctx context.Context, db *sql.DB) ([]int, error) {
-	return migrateAllSQLite(ctx, db, false)
+	return shipped.migrateSQLite(ctx, db, false)
 }
 
 // MigrateNewSQLite is to MigrateSQLite what MigrateNewPostgres is to MigratePostgres.
 func MigrateNewSQLite(ctx context.Context, db *sql.DB) ([]int, error) {
-	return migrateAllSQLite(ctx, db, true)
+	return shipped.migrateSQLite(ctx, db, true)
 }
 
-func migrateAllSQLite(ctx context.Context, db *sql.DB, onlyNew bool) ([]int, error) {
-	applied, err := migrateSQLite(ctx, db, onlyNew)
+func (s source) migrateSQLite(ctx context.Context, db *sql.DB, onlyNew bool) ([]int, error) {
+	applied, err := s.stepSQLite(ctx, db, onlyNew)
 	if err != nil {
 		return nil, fmt.Errorf("migrate the database schema: %w", err)
 	}
 	return applied, nil
 }
 
-func migrateSQLite(ctx context.Context, db *sql.DB, onlyNew bool) (applied []int, _ error) {
+func (s source) stepSQLite(ctx context.Context, db *sql.DB, onlyNew bool) (applied []int, _ error) {
 	// Closing the connection waits for a rollback that the end of ctx began in the
 	// background, so the caller can close the database.
 	c, err := db.Conn(ctx)
@@ -49,7 +49,7 @@ func migrateSQLite(ctx context.Context, db *sql.DB, onlyNew bool) (applied []int
 	if err != nil {
 		return nil, err
 	}
-	todo, err := migrations("sqlite", found, onlyNew)
+	todo, err := s.migrations("sqlite", found, onlyNew)
 	if err != nil {
 		return nil, err
 	}
@@ -70,11 +70,8 @@ func migrateSQLite(ctx context.Context, db *sql.DB, onlyNew bool) (applied []int
 		}
 		applied = append(applied, m.version)
 	}
-	if _, err := tx.ExecContext(ctx, addPageKeySQLite); err != nil {
+	if _, err := tx.ExecContext(ctx, addInstallationSQLite); err != nil {
 		return nil, err
-	}
-	if err := storeNamesSQLite(ctx, tx); err != nil {
-		return nil, fmt.Errorf("store the names of tenants and runtimes: %w", err)
 	}
 	return applied, tx.Commit()
 }

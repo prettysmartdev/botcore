@@ -3,33 +3,19 @@ package command
 import (
 	"context"
 	"errors"
-	"fmt"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/names"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/inbox"
 	"github.com/prettysmartdev/botcore/server/internal/telemetry"
 )
 
-// errInstallationKey says that no metrics or spans can be had, because the key that
-// their identifiers of tenants and runtimes are made with can't be read.
-var errInstallationKey = errors.New("read the key of the installation for the metrics and the traces")
-
-// observers makes what records the metrics and the spans. It reads the key of the
-// installation if there is any of the two.
-func observers(ctx context.Context, i *installation, cfg config.Config, o AppOptions) (*telemetry.Metrics, *telemetry.Tracer, error) {
-	if o.MeterProvider == nil && o.TracerProvider == nil {
-		return nil, nil, nil
-	}
-	ctx, cancel := store.Within(ctx)
-	defer cancel()
-	key, err := i.get(ctx)
-	if err != nil {
-		return nil, nil, fmt.Errorf("%w: %w", errInstallationKey, err)
-	}
-	metrics, err := telemetry.NewMetrics(o.MeterProvider, !cfg.NoTenantLabels, key.ids)
-	return metrics, telemetry.NewTracer(o.TracerProvider, cfg.TraceBackground, key.ids), err
+// observers makes what records the metrics and the spans.
+func observers(ids *names.IDs, cfg config.Config, o AppOptions) (*telemetry.Metrics, *telemetry.Tracer, error) {
+	metrics, err := telemetry.NewMetrics(o.MeterProvider, !cfg.NoTenantLabels, ids)
+	return metrics, telemetry.NewTracer(o.TracerProvider, cfg.TraceBackground, ids), err
 }
 
 // counted counts e, which was made of err, if it says that botcore is unavailable.

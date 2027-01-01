@@ -128,7 +128,7 @@ func command(args []string, out io.Writer, o options) error {
 		if *mode != "" || *killMachine {
 			return errors.New("-mode and -kill-machine are for one machine, and -context names a cluster")
 		}
-		co.guest = images
+		co.guest, co.botcore = images, filepath.Join(*bin, "botcore")
 		o.machine = false
 		w, err = newCluster(co)
 	} else {

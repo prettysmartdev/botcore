@@ -42,7 +42,7 @@ func bind(c *clock, query string, args []any) ([]any, error) {
 			a = list(v) // and not null
 		}
 		switch a := a.(type) {
-		case nil, bool, int, int64:
+		case nil, bool, int, int64, []byte:
 			out[i] = a
 		case ops.Ident:
 			if model.CheckText(string(a)) != nil {

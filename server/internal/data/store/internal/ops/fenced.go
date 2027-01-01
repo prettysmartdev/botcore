@@ -98,7 +98,7 @@ var (
 	startTurn = SQL(`UPDATE turns SET status = 'running', attempts = attempts + 1,
 			runtime_version = $2, can_park = $3, can_steer = $4, epoch = $5,
 			started_at = coalesce(started_at, {began})
-		WHERE id = $1 AND ` + OpenTurn + ` RETURNING attempts, started_at = {began}, created_at, started_at, ` + trace)
+		WHERE id = $1 AND ` + isOpen + ` RETURNING attempts, started_at = {began}, created_at, started_at, ` + trace)
 	// Ready, so that the thread is claimable if this runner dies.
 	startThread = SQL(`UPDATE threads SET idle = FALSE, ready_at = coalesce(ready_at, {now}) WHERE id = $1`)
 )
@@ -165,7 +165,8 @@ func (f *Fenced) UncountTurn(ctx context.Context, turn string, most int) error {
 	return err
 }
 
-var parkTurn = SQL(`UPDATE turns SET status = 'parked', attempts = 0, handbacks = 0, resume = FALSE WHERE id = $1 AND status = 'running' RETURNING ` + trace)
+var parkTurn = SQL(`UPDATE turns SET status = 'parked', attempts = 0, handbacks = 0, resume = FALSE
+	WHERE id = $1 AND coalesce(status, '') = 'running' RETURNING ` + trace)
 
 // ParkTurn implements store.Fenced.
 func (f *Fenced) ParkTurn(ctx context.Context, turn string) error {
@@ -184,7 +185,7 @@ func (f *Fenced) ParkTurn(ctx context.Context, turn string) error {
 }
 
 var endTurn = SQL(`UPDATE turns SET status = $2, result = $3, error = $4, ended_at = {now}
-	WHERE id = $1 AND ` + OpenTurn + ` RETURNING started_at, ended_at, ` + trace)
+	WHERE id = $1 AND ` + isOpen + ` RETURNING started_at, ended_at, ` + trace)
 
 // EndTurn implements store.Fenced.
 func (f *Fenced) EndTurn(ctx context.Context, turn string, status model.TurnStatus, result json.RawMessage, errMsg string) error {

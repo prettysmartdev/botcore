@@ -27,7 +27,7 @@ import (
 var threadID, turnID = wiretest.ThreadID(1), wiretest.TurnID(1)
 
 // The identifiers of the names that the turns' thread has.
-const tenantID, runtimeID = "t_lmqmuyzth33n", "r_txkeqhiinajd"
+const tenantID, runtimeID = "t_90210012142c0334", "r_7ed847a4b7b754c2"
 
 // traced has the spans of a turn below the one stored with it.
 func traced(attempt int) wire.Assignment {

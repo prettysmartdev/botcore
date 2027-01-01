@@ -59,9 +59,6 @@ func (f *Fenced) Spawn(ctx context.Context, c store.NewChild) (model.Thread, err
 		return model.Thread{}, err
 	}
 	child := row.Thread()
-	if err := nameThread(ctx, f.t, child); err != nil {
-		return model.Thread{}, err
-	}
 	var first model.Turn
 	at := home{child.ID, child.Scope.Tenant(), child.RootID, child.ParentID}
 	if err := f.t.All(ctx, newTurn(f.t.Dialect(), &first, at, "", 1, c.Input, "", c.Trace)); err != nil {
@@ -142,13 +139,16 @@ func (f *Fenced) CancelChildren(ctx context.Context, turn string) error {
 	if err != nil {
 		return err
 	}
+	if !slices.ContainsFunc(locked, func(id string) bool { return id != f.thread.ID }) {
+		return nil // no child, as for most threads
+	}
 	var children []string
 	var id, by string
 	if err := each(ctx, f.t, []any{&id, &by}, func() {
 		if by == f.own { // which is the turn, in the database's spelling
 			children = append(children, id)
 		}
-	}, SpawnedBy, locked); err != nil {
+	}, SpawnedBy, locked); err != nil || len(children) == 0 {
 		return err
 	}
 	if _, err := MarkCancelled(ctx, f.t, children, ""); err != nil {
@@ -162,8 +162,11 @@ func (f *Fenced) NotifyParent(ctx context.Context, turn string) error {
 	if f.family == nil {
 		return errors.New("NotifyParent needs FencedTree, which locks the parent")
 	}
+	if f.thread.ParentID == "" {
+		return f.Check(ctx, turn)
+	}
 	ended, err := f.Turn(ctx, turn)
-	if err != nil || f.thread.ParentID == "" {
+	if err != nil {
 		return err
 	}
 	p, err := parentOf(ctx, f.t, f.thread.ID)

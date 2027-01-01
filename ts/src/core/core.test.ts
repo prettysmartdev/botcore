@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { BotcoreError, decodeExactJSON, decodeJSON, encodeJSON, encodePlainJSON, hasCode, quote, readerDelay } from "./index.js";
+import { BotcoreError, decodeExactJSON, decodeJSON, defaultLogger, encodeJSON, encodePlainJSON, hasCode, quote, readerDelay, TransportError } from "./index.js";
 
 test("an error matches by its code, also through its causes", () => {
   const err = new Error("begin step", { cause: new BotcoreError("busy", "queue full", "retry later") });
@@ -86,4 +86,15 @@ test("readers that lost their connection at the same moment come back spread out
   for (const [attempt, limit] of [[0, 1_000], [1, 2_000], [2, 4_000], [3, 5_000], [4, 5_000], [1000, 5_000]] as const) {
     for (const random of [0, 0.25, 0.5, 0.75]) assert.equal(readerDelay(attempt, () => random), random * limit);
   }
+});
+
+test("the default logger has the stack of an error only if it isn't about botcore", (t) => {
+  const out: unknown[][] = [];
+  t.mock.method(console, "error", (...args: unknown[]) => void out.push(args));
+  const mine = new TypeError("a fault of the agent");
+  defaultLogger.warn("it broke", { runner: "r1", error: new TransportError(new Error("refused")) });
+  defaultLogger.warn("it broke", { error: new BotcoreError("denied", "no") });
+  defaultLogger.warn("it broke", { error: mine });
+  defaultLogger.info("hello");
+  assert.deepEqual(out.map((line) => line[1]), [{ runner: "r1", error: "can't reach botcore: refused" }, { error: "no" }, { error: mine }, ""]);
 });

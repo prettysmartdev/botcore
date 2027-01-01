@@ -74,7 +74,7 @@ func TestListPlans(t *testing.T) {
 	}{
 		{store.NameFilter{}, "PRIMARY KEY (kind=? AND name>?)"},
 		{store.NameFilter{Name: "a"}, "PRIMARY KEY (kind=? AND name=?)"},
-		{store.NameFilter{IDs: []string{"t_a", "t_b"}}, "COVERING INDEX known_names_id (kind=? AND id=?"},
+		{store.NameFilter{IDs: []string{"t_a", "t_b"}}, "COVERING INDEX known_names_id (id=? AND kind=?"},
 	} {
 		tc.f.Kind = model.NameTenant
 		query, args := namesQuery(tc.f, "a", 10)

@@ -5,10 +5,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -20,14 +22,18 @@ import (
 	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
 	"github.com/prettysmartdev/botcore/server"
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/installation"
 	"github.com/prettysmartdev/botcore/server/internal/await"
 	_ "modernc.org/sqlite"
 )
 
+// key is the installation key of these tests.
+var key = installation.NewKey()
+
 func open(t *testing.T, env map[string]string) *server.Server {
 	t.Helper()
 	o := server.Options{DatabaseURL: "sqlite:" + filepath.Join(t.TempDir(), "botcore.db"),
-		Getenv: func(k string) string { return env[k] }}
+		InstallationKey: key, Getenv: func(k string) string { return env[k] }}
 	if err := server.Migrate(t.Context(), o); err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +242,7 @@ func TestRunEndsOpenCalls(t *testing.T) {
 // The program's log says that its botcore started and stopped, as that of the
 // binary does, and what Run failed with isn't lost because it was told to stop.
 func TestRunLogs(t *testing.T) {
-	o := server.Options{DatabaseURL: "sqlite:" + filepath.Join(t.TempDir(), "botcore.db"), Queue: brokenQueue{}}
+	o := server.Options{DatabaseURL: "sqlite:" + filepath.Join(t.TempDir(), "botcore.db"), InstallationKey: key, Queue: brokenQueue{}}
 	if err := server.Migrate(t.Context(), o); err != nil {
 		t.Fatal(err)
 	}
@@ -258,7 +264,7 @@ func TestRunLogs(t *testing.T) {
 
 // The lines about a turn name its trace in the program's own log too.
 func TestLinesHaveTheTrace(t *testing.T) {
-	o := server.Options{DatabaseURL: "sqlite:" + filepath.Join(t.TempDir(), "botcore.db")}
+	o := server.Options{DatabaseURL: "sqlite:" + filepath.Join(t.TempDir(), "botcore.db"), InstallationKey: key}
 	if err := server.Migrate(t.Context(), o); err != nil {
 		t.Fatal(err)
 	}
@@ -332,7 +338,7 @@ func TestOptions(t *testing.T) {
 	if err := server.Migrate(t.Context(), server.Options{DatabaseURL: file}); err != nil {
 		t.Fatal(err)
 	}
-	o := server.Options{DatabaseURL: file, Bridges: []server.Bridge{{Send: []string{"out"}}}}
+	o := server.Options{DatabaseURL: file, InstallationKey: key, Bridges: []server.Bridge{{Send: []string{"out"}}}}
 	if _, err := server.New(t.Context(), o); err == nil || !strings.Contains(err.Error(), "bridge") {
 		t.Errorf("with a bridge that has no driver: %v", err)
 	}
@@ -341,7 +347,7 @@ func TestOptions(t *testing.T) {
 // A program can tell what is wrong without reading the text, and the text says
 // the right thing to do.
 func TestStartErrors(t *testing.T) {
-	kinds := []error{server.ErrNotMigrated, server.ErrSchemaTooNew, server.ErrOldLayout, server.ErrUnreachable, server.ErrConfig}
+	kinds := []error{server.ErrNotMigrated, server.ErrSchemaTooNew, server.ErrOldLayout, server.ErrUnreachable, server.ErrConfig, server.ErrWrongKey}
 	check := func(what string, err, want error, says string) {
 		t.Helper()
 		if err == nil {
@@ -382,9 +388,9 @@ func TestStartErrors(t *testing.T) {
 	if err := server.Migrate(t.Context(), o); err != nil {
 		t.Fatal(err)
 	}
-	_, err = server.New(t.Context(), server.Options{DatabaseURL: o.DatabaseURL, Getenv: setting("BOTCORE_BUS", "postgres")})
+	_, err = server.New(t.Context(), server.Options{DatabaseURL: o.DatabaseURL, InstallationKey: key, Getenv: setting("BOTCORE_BUS", "postgres")})
 	check("with a bus that the database lacks", err, server.ErrConfig, "bus")
-	_, err = server.New(t.Context(), server.Options{DatabaseURL: o.DatabaseURL, Bridges: []server.Bridge{{Send: []string{"out"}}}})
+	_, err = server.New(t.Context(), server.Options{DatabaseURL: o.DatabaseURL, InstallationKey: key, Bridges: []server.Bridge{{Send: []string{"out"}}}})
 	check("with a bridge that has no driver", err, server.ErrConfig, "bridge")
 
 	db, err := sql.Open("sqlite", file)
@@ -403,15 +409,82 @@ func TestStartErrors(t *testing.T) {
 	if _, err := server.New(t.Context(), o); !errors.As(err, &version) || version.Found != 999 {
 		t.Errorf("on a newer schema: %v; want a SchemaError that has found 999", err)
 	}
-	if _, err := db.Exec(`UPDATE botcore_schema SET version = 11 WHERE version = 100; DELETE FROM botcore_schema WHERE version > 11`); err != nil {
-		t.Fatal(err)
+	for _, layout := range []int{11, 100, 107} {
+		if _, err := db.Exec(`DELETE FROM botcore_schema; INSERT INTO botcore_schema (version, applied_at) VALUES ($1, 0)`, layout); err != nil {
+			t.Fatal(err)
+		}
+		both(fmt.Sprintf("on layout %d, from before the first release", layout), o, server.ErrOldLayout, "use a new, empty database")
 	}
-	both("on a layout from before the first release", o, server.ErrOldLayout, "use a new, empty database")
 
 	gone, cancel := context.WithCancel(t.Context())
 	cancel()
 	err = server.Migrate(gone, server.Options{DatabaseURL: "postgres://u@127.0.0.1:1/db"})
 	check("Migrate after the context ended", err, context.Canceled, "canceled")
+}
+
+// The program brings the key of the installation, as an option or among the settings.
+// Every start on a database needs the same one, and Migrate needs none.
+func TestInstallationKey(t *testing.T) {
+	o := server.Options{DatabaseURL: "sqlite:" + filepath.Join(t.TempDir(), "botcore.db")}
+	if err := server.Migrate(t.Context(), o); err != nil {
+		t.Fatalf("Migrate without a key: %v", err)
+	}
+	_, err := server.New(t.Context(), o)
+	if !errors.Is(err, server.ErrConfig) || errors.Is(err, server.ErrWrongKey) {
+		t.Fatalf("without a key: %v; want an ErrConfig", err)
+	}
+	for _, want := range []string{"botcore init", "botcore key create", "BOTCORE_INSTALLATION_KEY_FILE", "BOTCORE_INSTALLATION_KEY"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("without a key, the error doesn't name %q: %v", want, err)
+		}
+	}
+
+	mine, other := installation.NewKey(), installation.NewKey()
+	file := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(file, []byte(mine.Reveal()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	starts := func(what string, key installation.Key, env map[string]string, want error) {
+		t.Helper()
+		o := o
+		o.InstallationKey, o.Logger = key, slog.New(slog.DiscardHandler)
+		if env != nil {
+			o.Getenv = func(k string) string { return env[k] }
+		}
+		s, err := server.New(t.Context(), o)
+		if want == nil && err == nil {
+			err = run(t, s)()
+		}
+		if !errors.Is(err, want) || want != nil && s != nil {
+			t.Errorf("%s: %v; want %v", what, err, want)
+		}
+		if err != nil && (strings.Contains(err.Error(), mine.Reveal()[6:20]) || strings.Contains(err.Error(), other.Reveal()[6:20])) {
+			t.Errorf("%s: the error shows a key: %v", what, err)
+		}
+	}
+	const text, path = "BOTCORE_INSTALLATION_KEY", "BOTCORE_INSTALLATION_KEY_FILE"
+	none := installation.Key{}
+	starts("the option", mine, nil, nil)
+	starts("the setting", none, map[string]string{text: mine.Reveal()}, nil)
+	starts("the setting with a file", none, map[string]string{path: file}, nil)
+	starts("both settings", none, map[string]string{text: mine.Reveal(), path: file}, server.ErrConfig)
+	starts("a password", none, map[string]string{text: "correct horse battery staple"}, server.ErrConfig)
+	starts("another key as the option", other, nil, server.ErrWrongKey)
+	starts("another key as the setting", none, map[string]string{text: other.Reveal()}, server.ErrWrongKey)
+	// The option wins, so the settings can even be wrong.
+	starts("the option besides another key", mine, map[string]string{text: other.Reveal()}, nil)
+	starts("the option besides a wrong setting", mine, map[string]string{text: "nonsense", path: file + "x"}, nil)
+	starts("another key as the option besides the right setting", other, map[string]string{path: file}, server.ErrWrongKey)
+	if err := server.Migrate(t.Context(), o); err != nil {
+		t.Errorf("Migrate without a key after the first start: %v", err)
+	}
+
+	if back, err := installation.ParseKey(mine.Reveal()); err != nil || back != mine || mine == other || mine.IsZero() || !none.IsZero() {
+		t.Errorf("a key doesn't come back from its text: %v", err)
+	}
+	if shown := fmt.Sprintf("%v %+v %#v %s %q %x %d", mine, server.Options{InstallationKey: mine}, mine, mine, mine, mine, mine); strings.Count(shown, "[installation key]") != 7 {
+		t.Errorf("printing a key shows it: %s", shown)
+	}
 }
 
 // The program gets the two for its own probes. They follow Run, and its handler for

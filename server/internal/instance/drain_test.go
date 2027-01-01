@@ -198,6 +198,7 @@ func TestStopEndsWithoutTheDatabase(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			cfg.InstallationKey = dbtest.Key
 			out := &output{}
 			finished := make(chan struct{})
 			in, err := Open(t.Context(), cfg, Options{App: command.AppOptions{Logger: out.log()}, Listen: true, Finish: func(context.Context) { close(finished) }})

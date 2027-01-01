@@ -16,6 +16,7 @@ import (
 	"github.com/prettysmartdev/botcore/server"
 	"github.com/prettysmartdev/botcore/server/botcoretest"
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/installation"
 )
 
 // call makes a call as any program can, and returns the status and the answer.
@@ -73,17 +74,20 @@ func TestSeparate(t *testing.T) {
 	}
 }
 
-// What the program sets counts, and another botcore can go on with the database.
+// What the program sets counts, and another botcore can go on with the database if it has
+// the same key.
 func TestOptions(t *testing.T) {
 	file := "sqlite:" + filepath.Join(t.TempDir(), "mine.db")
 	const own = "a-token-of-the-test-itself"
 	var log strings.Builder // read once botcore has stopped
+	key := installation.NewKey()
 	o := server.Options{
 		Getenv: func(name string) string {
 			return map[string]string{"BOTCORE_TOKEN": own, "BOTCORE_MAX_QUEUED": "1"}[name]
 		},
-		DatabaseURL: file,
-		Logger:      slog.New(slog.NewTextHandler(&log, nil)),
+		DatabaseURL:     file,
+		InstallationKey: key,
+		Logger:          slog.New(slog.NewTextHandler(&log, nil)),
 	}
 	first := botcoretest.Start(t, o)
 	url, token := first.Listen()
@@ -106,7 +110,7 @@ func TestOptions(t *testing.T) {
 		t.Errorf("the log is %q", log.String())
 	}
 
-	url, token = botcoretest.Start(t, server.Options{DatabaseURL: file}).Listen()
+	url, token = botcoretest.Start(t, server.Options{DatabaseURL: file, InstallationKey: key}).Listen()
 	if status, events := call(t, url, token, "ListEvents", answer); status != http.StatusOK {
 		t.Errorf("the thread is gone: %d %s", status, events)
 	}

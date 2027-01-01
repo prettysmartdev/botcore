@@ -465,6 +465,7 @@ func (t *Turns) Begin(ctx context.Context, l model.Lease, turnID, key string, sp
 	var out model.Outcome
 	var refused error // which is stored too
 	var child telemetry.Span
+	var of telemetry.Attrs // whose thread the child is, which the span hears after the commit
 	n := t.notes()
 	err := t.st.Fenced(ctx, l, func(f store.Fenced) error {
 		f = n.in(f)
@@ -500,7 +501,7 @@ func (t *Turns) Begin(ctx context.Context, l model.Lease, turnID, key string, sp
 		case model.KindAsk:
 			out, err = t.beginAsk(ctx, f, l, cur, key, st, spec.Ask)
 		case model.KindSpawn:
-			out, child, refused, err = t.beginSpawn(ctx, f, l, cur, key, spec.Spawn, spawnable)
+			out, child, of, refused, err = t.beginSpawn(ctx, f, l, cur, key, spec.Spawn, spawnable)
 		case model.KindJoin:
 			out, err = t.beginJoin(ctx, f, l, cur, key, st, spec.Join)
 		case model.KindSteer:
@@ -511,6 +512,7 @@ func (t *Turns) Begin(ctx context.Context, l model.Lease, turnID, key string, sp
 		return err
 	})
 	if err == nil {
+		child.Set(of)
 		child.End()
 		n.begun(ctx, kind, spec.Effect, out, refused, child)
 	}
@@ -641,22 +643,22 @@ func (t *Turns) beginSteer(ctx context.Context, f store.Fenced, l model.Lease, c
 // of the step, and refused says so: a rerun must not get a child where this run
 // got none, however many have finished by then. submit is the first span of the child's
 // turn, which is to be ended after the commit.
-func (t *Turns) beginSpawn(ctx context.Context, f store.Fenced, l model.Lease, cur model.Turn, key string, sp *model.Spawn, spawnable func(string) bool) (out model.Outcome, submit telemetry.Span, refused, err error) {
+func (t *Turns) beginSpawn(ctx context.Context, f store.Fenced, l model.Lease, cur model.Turn, key string, sp *model.Spawn, spawnable func(string) bool) (out model.Outcome, submit telemetry.Span, of telemetry.Attrs, refused, err error) {
 	// The checks are model's. The words of both refusals are older than those there,
 	// and callers know them.
 	if model.CheckAgent(sp.Runtime, sp.Bot) != nil {
-		return model.Outcome{}, submit, nil, fmt.Errorf("%w: spawn %q needs a runtime or a bot, and not both", model.ErrInvalid, key)
+		return model.Outcome{}, submit, of, nil, fmt.Errorf("%w: spawn %q needs a runtime or a bot, and not both", model.ErrInvalid, key)
 	}
 	if k, long := model.LongRef(sp.Refs); long {
-		return model.Outcome{}, submit, nil, fmt.Errorf("%w: ref %q is %d bytes; the limit is %d", model.ErrInvalid, k, len(sp.Refs[k]), model.MaxRefBytes)
+		return model.Outcome{}, submit, of, nil, fmt.Errorf("%w: ref %q is %d bytes; the limit is %d", model.ErrInvalid, k, len(sp.Refs[k]), model.MaxRefBytes)
 	}
 	liveChildren, liveThreads, err := f.TreeSize(ctx)
 	if err != nil {
-		return model.Outcome{}, submit, nil, err
+		return model.Outcome{}, submit, of, nil, err
 	}
 	if over := tree.CheckSpawn(t.o.Tree, f.Thread().Depth, liveChildren, liveThreads); over != nil {
 		s := model.Step{TurnID: cur.ID, Key: key, Kind: model.KindSpawn, State: model.StepFailed, Attempts: 1, Epoch: l.Epoch, Error: over.Error()}
-		return model.Outcome{}, submit, overLimit(s.Error), f.PutStep(ctx, s)
+		return model.Outcome{}, submit, of, overLimit(s.Error), f.PutStep(ctx, s)
 	}
 	// The call can say in which span of the runner's it was made. If it doesn't, the
 	// child's trace leads to the turn as a whole. Without a Tracer here, the child
@@ -665,27 +667,27 @@ func (t *Turns) beginSpawn(ctx context.Context, f store.Fenced, l model.Lease, c
 	if telemetry.Stored(ctx) == "" {
 		from = telemetry.Resume(ctx, cur.Trace)
 	}
-	from, submit = t.o.Tracer.SubmitChild(from, telemetry.Attrs{Origin: telemetry.OriginChild, Tenant: f.Thread().Scope.Tenant()})
+	from, submit = t.o.Tracer.SubmitChild(from, telemetry.Attrs{Origin: telemetry.OriginChild})
 	child, err := f.Spawn(ctx, store.NewChild{Turn: cur.ID, Key: key, Runtime: sp.Runtime, Bot: sp.Bot, Input: sp.Input, Refs: sp.Refs,
 		Trace: telemetry.Stored(from)})
 	if err != nil {
-		return model.Outcome{}, submit, nil, err
+		return model.Outcome{}, submit, of, nil, err
 	}
-	submit.Set(telemetry.Attrs{Thread: child.ID, Runtime: child.Runtime})
+	of = telemetry.Attrs{Thread: child.ID, Tenant: child.Scope.Tenant(), Runtime: child.Runtime}
 	// Only now is the runtime of a bot known. The error undoes the child.
 	if spawnable != nil && !spawnable(child.Runtime) {
-		return model.Outcome{}, submit, nil, &NotSpawnable{Key: key, Runtime: sp.Runtime, Bot: sp.Bot, On: child.Runtime, Trace: cur.Trace}
+		return model.Outcome{}, submit, of, nil, &NotSpawnable{Key: key, Runtime: sp.Runtime, Bot: sp.Bot, On: child.Runtime, Trace: cur.Trace}
 	}
 	value, _ := json.Marshal(map[string]string{"thread_id": child.ID})
 	s := model.Step{TurnID: cur.ID, Key: key, Kind: model.KindSpawn, State: model.StepDone, Attempts: 1, Epoch: l.Epoch, Value: value}
 	if err := f.PutStep(ctx, s); err != nil {
-		return model.Outcome{}, submit, nil, err
+		return model.Outcome{}, submit, of, nil, err
 	}
 	ev := event(model.EventChildSpawned, map[string]any{"key": key, "thread_id": child.ID})
 	if _, err := f.Append(ctx, cur.ID, key, ev); err != nil {
-		return model.Outcome{}, submit, nil, err
+		return model.Outcome{}, submit, of, nil, err
 	}
-	return model.Outcome{Done: &s}, submit, nil, nil
+	return model.Outcome{Done: &s}, submit, of, nil, nil
 }
 
 // overLimit is the refusal of a spawn from what its step has stored.
@@ -784,6 +786,10 @@ func (t *Turns) Commit(ctx context.Context, l model.Lease, turnID, key string, v
 	err := t.st.Fenced(ctx, l, func(f store.Fenced) error {
 		f = n.in(f)
 		last = f.Thread().LastSeq
+		cur, err := f.Turn(ctx, turnID) // first, because Step needs to know whose it is
+		if err != nil {
+			return err
+		}
 		st, err := f.Step(ctx, turnID, key)
 		if err != nil {
 			return err
@@ -796,10 +802,6 @@ func (t *Turns) Commit(ctx context.Context, l model.Lease, turnID, key string, v
 		}
 		// The lease outlives a turn, so the fence alone would let a late
 		// commit for an ended turn through.
-		cur, err := f.Turn(ctx, turnID)
-		if err != nil {
-			return err
-		}
 		if !accepted(&cur, l) {
 			return notRunning(cur)
 		}

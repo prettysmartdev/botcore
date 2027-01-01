@@ -32,7 +32,7 @@ type Instance struct {
 type Database struct {
 	// Unfinished are the turns that haven't ended, and Ready is how long the oldest
 	// ready thread has waited. No tenant is there twice, and an empty one stands for
-	// all that have no entry of their own.
+	// all that have no entry of their own. These are identifiers already and not names.
 	Unfinished []TenantTurns
 	Ready      []TenantAge
 	// Runtimes is what each runtime has to do. An empty one is as an empty tenant.
@@ -132,13 +132,13 @@ func (m *Metrics) observeInstance(o metric.Observer, i Instance) {
 
 func (m *Metrics) observeDatabase(o metric.Observer, d *Database) {
 	for _, t := range d.Unfinished {
-		o.ObserveInt64(m.unfinished, int64(t.Turns), m.labels(t.Tenant, attribute.String(LabelStatus, t.Status)))
+		o.ObserveInt64(m.unfinished, int64(t.Turns), m.labelsOf(t.Tenant, attribute.String(LabelStatus, t.Status)))
 	}
 	for _, t := range d.Ready {
-		o.ObserveFloat64(m.oldestReady, t.Age.Seconds(), m.labels(t.Tenant))
+		o.ObserveFloat64(m.oldestReady, t.Age.Seconds(), m.labelsOf(t.Tenant))
 	}
 	for _, l := range d.Runtimes {
-		of := metric.WithAttributes(m.runtime(l.Runtime))
+		of := metric.WithAttributes(runtimeID(l.Runtime))
 		o.ObserveInt64(m.runtimeReady, int64(l.Ready), of)
 		o.ObserveFloat64(m.runtimeOldest, l.Oldest.Seconds(), of)
 		o.ObserveInt64(m.runtimeRunning, int64(l.Running), of)

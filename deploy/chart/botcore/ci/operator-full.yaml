@@ -1,4 +1,7 @@
 # With the operator for all namespaces, its metrics, the pooler and more.
+installationKey:
+  existingSecret:
+    name: botcore-installation-key
 database:
   existingSecret:
     name: botcore-database

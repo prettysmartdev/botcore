@@ -83,7 +83,7 @@ bus: postgres
 		t.Run(name, func(t *testing.T) {
 			template := func(operator string) map[string]map[string]any {
 				cmd := exec.Command(helm, "template", "botcore", chart, "--namespace", "ns", "--kube-version", "1.34.0", "--values", "-",
-					"--set", "database.existingSecret.name=db", "--set", "operator.enabled="+operator)
+					"--set", "installationKey.existingSecret.name=key,database.existingSecret.name=db", "--set", "operator.enabled="+operator)
 				var out, errs bytes.Buffer
 				cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(values), &out, &errs
 				if err := cmd.Run(); err != nil {

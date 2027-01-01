@@ -2,10 +2,10 @@ package natsbus
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
-	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats-server/v2/server"
+	"github.com/nats-io/nats.go"
 
 	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -76,8 +77,6 @@ func (g *got) has(text string) bool {
 	return false
 }
 
-var join = bus.Join{Name: "botcore-test", Secret: "a-secret-of-this-installation"}
-
 type node struct {
 	*Carrier
 	got  *got
@@ -104,6 +103,9 @@ func startWith(t *testing.T, id string, o Options, r bus.Receiver, beat func(con
 	if o.Every == 0 {
 		o.Every = 100 * time.Millisecond
 	}
+	if o.TLS == nil {
+		o.TLS = busTLS(t, testKey, 0)
+	}
 	c, err := New(o)
 	if err != nil {
 		t.Fatal(err)
@@ -111,7 +113,7 @@ func startWith(t *testing.T, id string, o Options, r bus.Receiver, beat func(con
 	n := &node{Carrier: c, r: r}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { defer close(done); c.Run(ctx, join, r) }()
+	go func() { defer close(done); c.Run(ctx, r) }()
 	var once sync.Once
 	n.stop = func() { once.Do(func() { cancel(); <-done }) }
 	t.Cleanup(n.stop)
@@ -287,47 +289,45 @@ func TestBlockedPort(t *testing.T) {
 	}
 }
 
-// A NATS server that doesn't know the secret can't join, whatever it calls itself,
-// and a client can't connect.
-func TestStrangerCannotJoin(t *testing.T) {
-	tab := newTable()
-	a := start(t, tab, "a", Options{})
-	await.Until(t, "a to run", func() bool { return a.Status().State == bus.Listening })
-	tab.mu.Lock()
-	address := tab.rows["a"].Address
-	tab.mu.Unlock()
-	for name, secret := range map[string]string{"without-a-secret": "", "with-another-secret": "guess"} {
-		route := &url.URL{Scheme: "nats", Host: address}
-		if secret != "" {
-			route.User = url.UserPassword(join.Name, secret)
-		}
-		opts := &server.Options{ServerName: "stranger", Host: "127.0.0.1", Port: server.RANDOM_PORT, NoSigs: true, NoLog: true,
-			Cluster: server.ClusterOpts{Name: join.Name, Host: "127.0.0.1", Port: server.RANDOM_PORT, Username: join.Name, Password: secret},
-			Routes:  []*url.URL{route}}
-		srv, err := server.NewServer(opts)
-		if err != nil {
-			t.Fatal(err)
-		}
-		srv.Start()
-		if !srv.ReadyForConnections(5 * time.Second) {
-			t.Fatal("the stranger did not start")
-		}
-		// It tries every second. A friend would be in by then.
-		friend := start(t, tab, "friend-"+name, Options{})
-		await.Until(t, "a friend to join", func() bool { return a.Status().Connected == 2 && friend.Status().Connected == 2 })
-		time.Sleep(1200 * time.Millisecond)
-		if n := srv.NumRoutes(); n != 0 {
-			t.Errorf("a server %s has %d connections to the instance", name, n)
-		}
-		friend.stop()
-		srv.Shutdown()
-		srv.WaitForShutdown()
+// The port for clients is on this machine alone and takes nobody but the instance itself:
+// not without a password, not with another one, and not with the one of another start.
+func TestClientPort(t *testing.T) {
+	c, err := New(Options{ID: "a", Listen: "127.0.0.1:0", Beat: newTable().beat("a"), Leave: newTable().leave("a"), Logger: slog.New(slog.DiscardHandler), TLS: busTLS(t, testKey, 0)})
+	if err != nil {
+		t.Fatal(err)
 	}
-	await.Until(t, "a to be alone after the strangers", func() bool { return a.Status().Connected == 1 })
+	srv, err := server.NewServer(c.options("this-start"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.Start()
+	defer srv.Shutdown()
+	if !srv.ReadyForConnections(5 * time.Second) {
+		t.Fatal("the server did not start")
+	}
+	if at := srv.Addr().(*net.TCPAddr); !at.IP.IsLoopback() {
+		t.Errorf("clients can connect at %s", at)
+	}
+	for name, login := range map[string]nats.Option{
+		"nobody": nats.Name(""), "no password": nats.UserInfo(clientName, ""), "another password": nats.UserInfo(clientName, "last-start"),
+		"another user": nats.UserInfo("admin", "this-start"), "a token": nats.Token("this-start"),
+	} {
+		if nc, err := nats.Connect(srv.ClientURL(), login, nats.MaxReconnects(0)); !errors.Is(err, nats.ErrAuthorization) {
+			t.Errorf("%s: %v; want it refused", name, err)
+			if err == nil {
+				nc.Close()
+			}
+		}
+	}
+	nc, err := nats.Connect("", nats.InProcessServer(srv), nats.UserInfo(clientName, "this-start"))
+	if err != nil {
+		t.Fatalf("the instance itself: %v", err)
+	}
+	nc.Close()
 }
 
 func TestAddresses(t *testing.T) {
-	ok := Options{ID: "a", Beat: newTable().beat("a"), Leave: newTable().leave("a"), Logger: slog.New(slog.DiscardHandler)}
+	ok := Options{ID: "a", Beat: newTable().beat("a"), Leave: newTable().leave("a"), Logger: slog.New(slog.DiscardHandler), TLS: busTLS(t, testKey, 0)}
 	for _, tc := range []struct {
 		listen, advertise string
 		bad               string
@@ -342,6 +342,11 @@ func TestAddresses(t *testing.T) {
 		if (err == nil) != (tc.bad == "") || err != nil && !strings.Contains(err.Error(), tc.bad) {
 			t.Errorf("listen %q, advertise %q: %v", tc.listen, tc.advertise, err)
 		}
+	}
+	plain := ok
+	plain.TLS = nil
+	if _, err := New(plain); err == nil || !strings.Contains(err.Error(), "mutual TLS") {
+		t.Errorf("New without a certificate: %v", err)
 	}
 	if _, err := New(Options{}); err == nil {
 		t.Error("New without options worked")

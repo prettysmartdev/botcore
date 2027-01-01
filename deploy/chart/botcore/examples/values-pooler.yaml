@@ -1,5 +1,5 @@
 # PgBouncer in front of Postgres, for more pods than Postgres has connections for. The
-# Secret has three keys: the URL of Postgres itself for the migrations, the same with the
+# Secret of the database has three keys: the URL of Postgres itself for the migrations, the same with the
 # pooler as the host for botcore, and PgBouncer's list of users. The connection to the
 # pooler stays in the cluster and has no TLS.
 #
@@ -7,6 +7,9 @@
 #     --from-literal=url='postgres://botcore:PASSWORD@db.example.com:5432/botcore?sslmode=verify-full' \
 #     --from-literal=poolerUrl='postgres://botcore:PASSWORD@botcore-pooler:6432/botcore?sslmode=disable' \
 #     --from-literal=userlist.txt='"botcore" "PASSWORD"'
+installationKey:
+  existingSecret:
+    name: botcore-installation-key
 database:
   existingSecret:
     name: botcore-database

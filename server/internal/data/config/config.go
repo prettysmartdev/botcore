@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/prettysmartdev/botcore/server/internal/data/instkey"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
 
@@ -26,12 +28,18 @@ type Config struct {
 	// TLSCert and TLSKey are files. Both are set, or neither.
 	TLSCert, TLSKey string
 	// Token is an admin token besides those in the database. Empty means none.
-	Token         string
-	LeaseTTL      time.Duration
-	SweepInterval time.Duration
-	Workers       int
-	MaxAttempts   int
-	MaxQueued     int
+	Token string
+	// InstallationKey is the key of the installation, from which every other key is
+	// made. It is the zero value if the settings name none: commands that need none
+	// work without it, and an instance refuses to start. NeedKey says which.
+	InstallationKey instkey.Key
+	// InstallationKeyFile is the file that the key came from, if it came from one.
+	InstallationKeyFile string
+	LeaseTTL            time.Duration
+	SweepInterval       time.Duration
+	Workers             int
+	MaxAttempts         int
+	MaxQueued           int
 	// MaxTenantTurns is how many unfinished turns one tenant may have.
 	MaxTenantTurns int
 	Tree           model.TreeLimits
@@ -48,6 +56,8 @@ type Config struct {
 	// BusListen is where the bus "nats" takes the connections of the other
 	// instances, and BusAdvertise where they reach it, if that differs.
 	BusListen, BusAdvertise string
+	// BusEncrypt has the bus "nats" seal its messages inside of its mutual TLS.
+	BusEncrypt bool
 	// PollInterval is how often to look for events for live readers without
 	// being told.
 	PollInterval time.Duration
@@ -95,6 +105,15 @@ const DatabaseEnv = "BOTCORE_DATABASE_URL"
 // MinToken is how long the admin token in the environment must be at least.
 const MinToken = 16
 
+// storedToken is how a token of "botcore token" begins.
+const storedToken = "bct_"
+
+// ForClients reports whether a token in BOTCORE_TOKEN is there for a runner or a client,
+// which read the same variable, and not as an admin token for an instance.
+func ForClients(token string) bool {
+	return token == DevToken || strings.HasPrefix(token, storedToken)
+}
+
 // Setting is one setting. A secret is read from the environment only, so
 // it doesn't show up in a process list.
 type Setting struct {
@@ -115,6 +134,22 @@ func Settings() []Setting {
 		{Name: "database-url", Env: DatabaseEnv, Secret: true,
 			Help: "Postgres URL, or a SQLite file as sqlite:PATH",
 			set:  func(c *Config, v string) error { c.DatabaseURL = v; return nil }},
+		{Name: "installation-key-file", Env: instkey.EnvFile,
+			Help: "file with the installation key, which \"botcore init\" or \"botcore key create\" makes; every instance of an installation needs the same key",
+			set: func(c *Config, v string) (err error) {
+				c.InstallationKeyFile = v
+				c.InstallationKey, err = instkey.FromSettings("", v)
+				return unnamed(err)
+			}},
+		{Name: "installation-key", Env: instkey.Env, Secret: true,
+			Help: "the installation key itself, in place of the file",
+			set: func(c *Config, v string) (err error) {
+				if c.InstallationKeyFile != "" {
+					return errors.New(instkey.EnvFile + " is set too: set one of the two")
+				}
+				c.InstallationKey, err = instkey.FromSettings(v, "")
+				return unnamed(err)
+			}},
 		{Name: "wait", Env: "BOTCORE_WAIT", Default: "0s",
 			Help: "if the database can't be reached at the start, try again every second for this long, such as 30s",
 			set:  duration(func(c *Config) *time.Duration { return &c.Wait }, 0)},
@@ -132,6 +167,9 @@ func Settings() []Setting {
 			set: func(c *Config, v string) error {
 				if v == DevToken {
 					return errors.New("this is the token of \"botcore dev\", which everybody knows; use a long random one, such as \"openssl rand -hex 24\" prints, or none")
+				}
+				if ForClients(v) {
+					return errors.New("this is a token that \"botcore token\" made, for a runner or a client; here it would be an admin token that nobody can revoke, whatever it allows now. Leave it out: the database has it already")
 				}
 				if len(v) < MinToken {
 					return fmt.Errorf("the token is shorter than %d bytes, so it could be guessed; use a long random one, such as \"openssl rand -hex 24\" prints, or none", MinToken)
@@ -203,6 +241,15 @@ func Settings() []Setting {
 		{Name: "bus-advertise", Env: "BOTCORE_BUS_ADVERTISE",
 			Help: "host:port where the other instances reach the bus of this one; by default the host of bus-listen, or else an address of this machine, and the port of bus-listen",
 			set:  func(c *Config, v string) error { c.BusAdvertise = v; return nil }},
+		{Name: "bus-encrypt", Env: "BOTCORE_BUS_ENCRYPT", Default: "false",
+			Help: "whether the bus nats seals each message once more inside of the mutual TLS between the instances; they hear each other whatever each one has here",
+			set: func(c *Config, v string) error {
+				if v != "true" && v != "false" {
+					return errors.New("must be true or false")
+				}
+				c.BusEncrypt = v == "true"
+				return nil
+			}},
 		{Name: "poll-interval", Env: "BOTCORE_POLL_INTERVAL", Default: "1s",
 			Help: "how often to look for events for live readers without being told",
 			set:  duration(func(c *Config) *time.Duration { return &c.PollInterval }, 10*time.Millisecond)},
@@ -283,9 +330,44 @@ func positive(field func(*Config) *int) func(*Config, string) error {
 // Invalid makes err a model.ErrConfig. Its text stays the same.
 func Invalid(err error) error { return invalid{err} }
 
+// NeedKey is the error of a command that needs the installation key and has none. what
+// says what it needs it for.
+func (c Config) NeedKey(what string) error {
+	if !c.InstallationKey.IsZero() {
+		return nil
+	}
+	return Invalid(fmt.Errorf("%s needs the installation key, and none is set: %s", what, instkey.HowToMake))
+}
+
+// unnamed takes the name of the setting from the front of an error of instkey, because
+// the caller puts it there.
+func unnamed(err error) error {
+	if err == nil {
+		return nil
+	}
+	for _, name := range []string{instkey.EnvFile, instkey.Env} {
+		if rest, ok := strings.CutPrefix(err.Error(), name+": "); ok {
+			return errors.New(rest)
+		}
+	}
+	return err
+}
+
 type invalid struct{ error }
 
 func (e invalid) Unwrap() []error { return []error{e.error, model.ErrConfig} }
+
+// oneDash is a flag in an error of the package flag, after the words before it.
+var oneDash = regexp.MustCompile(`^(flag provided but not defined: |flag needs an argument: |invalid (?:boolean )?value ".*" for (?:flag )?)-`)
+
+// FlagError is an error of the package flag with the name of the flag as botcore has it:
+// that package writes it with one dash, and botcore with two.
+func FlagError(err error) error {
+	if text := oneDash.ReplaceAllString(err.Error(), "$1--"); text != err.Error() {
+		return errors.New(text)
+	}
+	return err
+}
 
 // Resolve reads the settings from flags, then the environment, then the
 // defaults. A flag wins over the environment. It returns the arguments
@@ -324,7 +406,7 @@ func resolve(args []string, getenv func(string) string) (Config, []string, error
 		}
 	}
 	if err := fs.Parse(args); err != nil {
-		return c, nil, err
+		return c, nil, FlagError(err)
 	}
 	given := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
@@ -343,7 +425,7 @@ func resolve(args []string, getenv func(string) string) (Config, []string, error
 			continue
 		}
 		if err := s.set(&c, v); err != nil {
-			if s.Secret {
+			if s.Secret || instkey.IsText(v) {
 				return c, nil, fmt.Errorf("%s: %v", from, err)
 			}
 			return c, nil, fmt.Errorf("%s: %q: %v", from, v, err)

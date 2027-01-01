@@ -14,6 +14,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/internal/command"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
+	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 )
 
 // The binary listens where it is told to, and stops the way an instance does.
@@ -24,6 +25,7 @@ func TestServe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.InstallationKey = dbtest.Key
 	if err := serve(t.Context(), cfg, slog.New(slog.DiscardHandler)); !errors.Is(err, command.ErrNotMigrated) {
 		t.Errorf("before migrate: %v", err)
 	}

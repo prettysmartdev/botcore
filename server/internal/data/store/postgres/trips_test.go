@@ -189,12 +189,12 @@ func TestRoundTrips(t *testing.T) {
 	count("Accept", 12, func() (err error) { turn, err = accept(l); return err })
 	step := model.Step{TurnID: turn, Key: "s", Kind: model.KindStep, Effect: model.EffectPure, State: model.StepBegun, Attempts: 1, Epoch: l.Epoch}
 	count("BeginStep", 6, func() error { return begin(l, step) })
-	count("Commit", 11, func() error {
+	count("Commit", 10, func() error {
 		return st.Fenced(ctx, l, func(f store.Fenced) error {
-			if _, err := f.Step(ctx, turn, "s"); err != nil {
+			if _, err := f.Turn(ctx, turn); err != nil {
 				return err
 			}
-			if _, err := f.Turn(ctx, turn); err != nil {
+			if _, err := f.Step(ctx, turn, "s"); err != nil {
 				return err
 			}
 			step.State, step.Value = model.StepDone, json.RawMessage(`1`)
@@ -286,11 +286,18 @@ func TestRoundTrips(t *testing.T) {
 	cl := claim(children[0])
 	childTurn, err := accept(cl)
 	ok(err)
-	count("End of a child's turn", 19, func() error { return end(cl, childTurn) })
+	count("End of a child's turn", 17, func() error { return end(cl, childTurn) })
 	count("Cancel of a turn", 8, func() error { _, err := st.Cancel(ctx, model.CancelTarget{Turn: turn}); return err })
 	count("Cancel of a thread", 5, func() error { _, err := st.Cancel(ctx, model.CancelTarget{Thread: root}); return err })
 	count("Cancel of a tree", 6, func() error { _, err := st.Cancel(ctx, model.CancelTarget{Tree: root}); return err })
 	count("Delete of a child", 12, func() error { return st.Delete(ctx, children[1], false) })
-	count("End with a child", 15, func() error { return end(l, turn) })
+	count("End with a child", 14, func() error { return end(l, turn) })
 	count("Delete of a tree", 9, func() error { return st.Delete(ctx, root, true) })
+
+	alone := thread()
+	submit(alone)
+	l = claim(alone)
+	turn, err = accept(l)
+	ok(err)
+	count("End without children", 11, func() error { return end(l, turn) })
 }

@@ -75,6 +75,12 @@ type BotcoreSpec struct {
 	// +optional
 	Suspend bool `json:"suspend,omitempty"`
 
+	// InstallationKeySecret names the key of a Secret that has the installation key, which
+	// "botcore init" makes. The key is key by default. Every instance gets it as a file, and
+	// none starts without it. The operator never makes one. If another one is there, the
+	// instances are replaced one after the other, and those with a key that isn't the
+	// database's don't start.
+	InstallationKeySecret KeyRef `json:"installationKeySecret"`
 	// Database says where the threads are.
 	Database Database `json:"database"`
 	// Migration bounds the Job that changes the tables.
@@ -101,7 +107,7 @@ type BotcoreSpec struct {
 	// Env has more settings, such as BOTCORE_LEASE_TTL. Those that the operator sets
 	// from other fields are refused. A secret belongs into a Secret, with valueFrom.
 	// +kubebuilder:validation:MaxItems=100
-	// +kubebuilder:validation:XValidation:rule="self.all(e, !(e.name in ['BOTCORE_DATABASE_URL', 'BOTCORE_BUS', 'BOTCORE_BUS_ADVERTISE', 'BOTCORE_BUS_LISTEN', 'BOTCORE_LISTEN', 'BOTCORE_OPS_LISTEN', 'BOTCORE_TLS_CERT', 'BOTCORE_TLS_KEY', 'BOTCORE_DB_POOL_SIZE', 'BOTCORE_CATCH_UPS', 'BOTCORE_DRAIN_DELAY', 'BOTCORE_STOP_TIMEOUT', 'PGOPTIONS', 'POD_IP']))",message="a variable that another field sets can't be in env: the database, its pool, the bus, the addresses, TLS and the stop"
+	// +kubebuilder:validation:XValidation:rule="self.all(e, !(e.name in ['BOTCORE_DATABASE_URL', 'BOTCORE_BUS', 'BOTCORE_BUS_ADVERTISE', 'BOTCORE_BUS_LISTEN', 'BOTCORE_INSTALLATION_KEY', 'BOTCORE_INSTALLATION_KEY_FILE', 'BOTCORE_LISTEN', 'BOTCORE_OPS_LISTEN', 'BOTCORE_TLS_CERT', 'BOTCORE_TLS_KEY', 'BOTCORE_DB_POOL_SIZE', 'BOTCORE_CATCH_UPS', 'BOTCORE_DRAIN_DELAY', 'BOTCORE_STOP_TIMEOUT', 'PGOPTIONS', 'POD_IP']))",message="a variable that another field sets can't be in env: the database, its pool, the installation key, the bus, the addresses, TLS and the stop"
 	// +optional
 	// +listType=map
 	// +listMapKey=name
@@ -226,8 +232,7 @@ type Database struct {
 type Migration struct {
 	// ActiveDeadlineSeconds is how long the Job may take before it is stopped and tried
 	// again. No instance runs meanwhile. The versions of the tables that it has finished
-	// stay, and of the one that it was at, only the transaction that was going on is
-	// undone. So one transaction alone must take less.
+	// stay, and the one that it was at is undone. So one version alone must take less.
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:default=1800
 	// +optional

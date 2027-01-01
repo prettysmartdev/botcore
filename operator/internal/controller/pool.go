@@ -224,6 +224,11 @@ func (r *PoolReconciler) step(ctx context.Context, p *v1alpha1.RunnerPool) (outc
 			fmt.Sprintf("%d pods in place of %d: %s", replicas, ptr.Deref(d.Spec.Replicas, 1), load)})
 	}
 	out.again = calm
+	if out.progressing && settled {
+		if err := r.gettingOn(ctx, &out, p.Namespace, render.PoolSelector(p.Name), false); err != nil {
+			return outcome{}, err
+		}
+	}
 	switch p.Spec.Scaling.Mode {
 	case v1alpha1.ScaleByOperator, "":
 		out.again = pollEvery

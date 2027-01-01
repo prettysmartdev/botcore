@@ -74,7 +74,7 @@ func startLogged(t *testing.T, name string, cmd *exec.Cmd) *testkit.Process {
 	return p
 }
 
-// The files that "botcore init" writes compile, and work with a "botcore dev" in the
+// The files that "botcore new" writes compile, and work with a "botcore dev" in the
 // same directory. The modules are the ones of this repository, not released ones.
 func TestStarter(t *testing.T) {
 	botcore, _ := binaries(t)
@@ -88,7 +88,7 @@ func TestStarter(t *testing.T) {
 		c.Env = append(os.Environ(), "BOTCORE_URL=", "BOTCORE_TOKEN=")
 		return c
 	}
-	if out, err := command(botcore, "init", "--lang", "go").CombinedOutput(); err != nil {
+	if out, err := command(botcore, "new", "--lang", "go").CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	repository := must(filepath.Abs(".."))(t)
@@ -174,6 +174,22 @@ func TestStarter(t *testing.T) {
 	for _, want := range []string{"turn started   echo  thread ", "turn done      echo  thread "} {
 		if !strings.Contains(d.Said(), want) {
 			t.Errorf("the log has no %q", want)
+		}
+	}
+
+	// The other way round: botcore is gone first. The runner can't give its thread back then, and
+	// tries for a while, but a second Ctrl-C ends it.
+	runner = run("runner")
+	if asked = run("client", "bye"); !asked.Wait(time.Minute) {
+		t.Fatal("the client got no reply at the end")
+	}
+	d.Kill()
+	runner.Signal(syscall.SIGINT)
+	if !runner.Wait(time.Second) {
+		runner.Signal(syscall.SIGINT)
+		// It gives up by itself once the lease has run out, and then ends well.
+		if !runner.Wait(5*time.Second) || runner.Code() == 0 {
+			t.Error("the runner goes on after a second Ctrl-C")
 		}
 	}
 }

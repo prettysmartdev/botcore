@@ -42,7 +42,7 @@ import (
 //
 // Instances only work on the tables that they were built for, and old and new ones may
 // run together only on the same tables. So what is about to run is identified by a key:
-// a checksum of the image and of what the Secrets of the database say. The
+// a checksum of the image and of what the Secrets of the installation say. The
 // Deployment has an annotation with the state, which is written in one request
 // together with its pods and their number:
 //
@@ -55,6 +55,13 @@ import (
 // before anything else happens. A container that starts again reads its Secret again, so
 // waiting for a check first could leave instances of two databases beside each other. Even
 // a new password counts: that it leads to the same database can't be seen from here.
+//
+// The same annotation changes with the installation key, but another one stops nothing. The
+// instances are replaced one after the other, as for a new certificate. A new instance
+// compares its key with what the database has before it serves or joins the others, and
+// ends if it is another one. So a wrong key in the Secret stops the update at its first
+// pod, and the instances that run go on. To replace the key for good, people have to stop
+// all instances anyway, with suspend.
 //
 // While the state is checked:KEY and KEY is what the resource says, the operator just
 // keeps everything as it should be. Otherwise it goes through these steps. At each, all
@@ -206,7 +213,7 @@ func (r *BotcoreReconciler) SetupWithManager(m ctrl.Manager) error {
 		Complete(r)
 }
 
-// usersOfSecret finds the installations that read their database URL from a Secret.
+// usersOfSecret finds the installations that read something from a Secret at their start.
 func (r *BotcoreReconciler) usersOfSecret(ctx context.Context, o client.Object) []reconcile.Request {
 	all := &v1alpha1.BotcoreList{}
 	if err := r.Client.List(ctx, all, client.InNamespace(o.GetNamespace())); err != nil {
@@ -215,16 +222,16 @@ func (r *BotcoreReconciler) usersOfSecret(ctx context.Context, o client.Object) 
 	}
 	var out []reconcile.Request
 	for _, b := range all.Items {
-		if slices.ContainsFunc(databaseSecrets(&b), func(ref v1alpha1.KeyRef) bool { return ref.Name == o.GetName() }) {
+		if slices.ContainsFunc(secretsOf(&b), func(ref v1alpha1.KeyRef) bool { return ref.Name == o.GetName() }) {
 			out = append(out, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&b)})
 		}
 	}
 	return out
 }
 
-func databaseSecrets(b *v1alpha1.Botcore) []v1alpha1.KeyRef {
+func secretsOf(b *v1alpha1.Botcore) []v1alpha1.KeyRef {
 	d := b.Spec.Database
-	out := []v1alpha1.KeyRef{d.URLSecret}
+	out := []v1alpha1.KeyRef{b.Spec.InstallationKeySecret, d.URLSecret}
 	for _, ref := range []*v1alpha1.KeyRef{d.DirectURLSecret, d.CASecret} {
 		if ref != nil {
 			out = append(out, *ref)
@@ -294,7 +301,11 @@ func (r *BotcoreReconciler) step(ctx context.Context, b *v1alpha1.Botcore) (outc
 	if b.Spec.Suspend {
 		return r.suspend(ctx, b, d)
 	}
-	db, err := r.identify(ctx, b, true)
+	installationKey, trouble, err := r.installationKey(ctx, b)
+	if err != nil {
+		return outcome{}, err
+	}
+	db, err := r.identify(ctx, b, trouble == nil)
 	if err != nil {
 		return outcome{}, err
 	}
@@ -304,10 +315,15 @@ func (r *BotcoreReconciler) step(ctx context.Context, b *v1alpha1.Botcore) (outc
 			return ptr.Deref(gone, outcome{}), err
 		}
 	}
+	if trouble != nil {
+		return outcome{phase: phaseFailed, reason: trouble.reason, degraded: true, again: calm, message: trouble.message + ". " + leftAlone(d)}, nil
+	}
 	if db.missing != "" {
 		return outcome{phase: phaseFailed, reason: "SecretMissing", degraded: true, again: calm,
 			message: db.missing + ", which the database is reached with. " + leftAlone(d)}, nil
 	}
+	// Never the key itself, nor a checksum that anybody could compare with that of a key.
+	db.key = db.sum("installation key", installationKey.Reveal())
 	database, key := db.annotation(), checksum(b.Spec.Image, db.annotation())
 	if bound, ok := render.Bound(b); ok {
 		if _, most := render.Wanted(b); bound < 1 && most > 0 {
@@ -443,7 +459,7 @@ func trouble(s jobState) string {
 	if s.trouble == "" {
 		return ""
 	}
-	return ". It isn't getting on: " + s.trouble
+	return notGettingOn + s.trouble
 }
 
 // again deletes a Job that has failed, once it has been there for long enough, so that
@@ -785,6 +801,12 @@ func (r *BotcoreReconciler) keep(ctx context.Context, b *v1alpha1.Botcore, d *ap
 	case d.Status.ReadyReplicas < wanted:
 		out.reason, out.progressing = "WaitingForInstances", true
 		out.message = fmt.Sprintf("%d of %d instances are ready", d.Status.ReadyReplicas, wanted)
+	}
+	if out.progressing {
+		// Kubernetes itself only says after 10 minutes that a Deployment isn't getting on.
+		if err := r.gettingOn(ctx, &out, b.Namespace, render.ServerSelector(b.Name), true); err != nil {
+			return outcome{}, err
+		}
 	}
 	for _, c := range d.Status.Conditions {
 		if c.Type == appsv1.DeploymentProgressing && c.Status == corev1.ConditionFalse || c.Type == appsv1.DeploymentReplicaFailure && c.Status == corev1.ConditionTrue {

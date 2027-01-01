@@ -38,13 +38,26 @@ func newSession(t *testing.T, c daemon.API) string {
 // submit runs a prompt with a profile, unless profile is empty.
 func submit(t *testing.T, c daemon.API, session, profile, prompt string) string {
 	t.Helper()
-	cmd, err := c.Submit(t.Context(), newID("key"), daemon.NewCommand{
-		Session: session, Agent: "claude", Profile: profile, Prompt: prompt,
+	var cmd daemon.Command
+	key := newID("key")
+	wait(t, "awman to take a command", func() bool {
+		var err error
+		cmd, err = c.Submit(t.Context(), key, daemon.NewCommand{
+			Session: session, Agent: "claude", Profile: profile, Prompt: prompt,
+		})
+		return answered(t, err)
 	})
-	if err != nil {
+	return cmd.ID
+}
+
+// answered is false if nobody answered, as while the stand-in is being started again. Any
+// other error ends the test.
+func answered(t *testing.T, err error) bool {
+	t.Helper()
+	if err != nil && (daemon.Code(err) != "" || t.Context().Err() != nil) {
 		t.Fatal(err)
 	}
-	return cmd.ID
+	return err == nil
 }
 
 func ended(t *testing.T, c daemon.API, id string) daemon.Command {
@@ -52,10 +65,8 @@ func ended(t *testing.T, c daemon.API, id string) daemon.Command {
 	var cmd daemon.Command
 	wait(t, "the end of a command", func() bool {
 		var err error
-		if cmd, err = c.Command(t.Context(), id); err != nil {
-			t.Fatal(err)
-		}
-		return cmd.Ended()
+		cmd, err = c.Command(t.Context(), id)
+		return answered(t, err) && cmd.Ended()
 	})
 	return cmd
 }

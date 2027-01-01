@@ -97,7 +97,7 @@ test("it passes the settings of the option env on, and no others", async () => {
 test("it refuses settings that are its own, or not botcore's", async () => {
   const mark = join(dir, "refused");
   const binary = fake("refused", `fs.writeFileSync(${JSON.stringify(mark)}, ""); process.exit(1);`);
-  for (const name of ["BOTCORE_DATABASE_URL", "BOTCORE_LISTEN", "BOTCORE_TLS_CERT", "BOTCORE_TLS_KEY", "BOTCORE_TOKEN"]) {
+  for (const name of ["BOTCORE_DATABASE_URL", "BOTCORE_LISTEN", "BOTCORE_TLS_CERT", "BOTCORE_TLS_KEY", "BOTCORE_TOKEN", "BOTCORE_INSTALLATION_KEY", "BOTCORE_INSTALLATION_KEY_FILE"]) {
     await assert.rejects(startBotcore({ binary, env: { [name]: "a-secret" } }), (err: Error) => err.message.includes(`can't set ${name}`) && !err.message.includes("a-secret"));
   }
   await assert.rejects(startBotcore({ binary, env: { PATH: "/tmp" } }), /env has PATH, but takes only settings of botcore/);

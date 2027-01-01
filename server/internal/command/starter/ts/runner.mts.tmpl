@@ -5,7 +5,10 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { custom, run } from "@botcore/sdk/runtime";
 
 const { BOTCORE_URL: url, BOTCORE_TOKEN: token } = process.env;
-if (!url || !token) throw new Error('start "npx botcore dev" in this directory first, or set BOTCORE_URL and BOTCORE_TOKEN');
+if (!url || !token) {
+  console.error('start "npx botcore dev" in this directory first, or set BOTCORE_URL and BOTCORE_TOKEN');
+  process.exit(1);
+}
 
 // The agent. It repeats what it is told, one word after the other, as a model would write it.
 const echo = custom("echo", { replay: true }, async (turn) => {

@@ -1,10 +1,14 @@
-# With a managed Postgres, such as Amazon RDS, Cloud SQL or Azure Database. Make two
-# Secrets first. The second is the provider's certificate authority; leave caSecret out
-# if a public authority has signed the server's certificate.
+# With a managed Postgres, such as Amazon RDS, Cloud SQL or Azure Database. Make three
+# Secrets first. "botcore init" makes the one with the installation key. The last one is the
+# provider's certificate authority; leave caSecret out if a public authority has signed the
+# server's certificate.
 #
 #   kubectl -n botcore create secret generic botcore-database \
 #     --from-literal=url='postgres://botcore:PASSWORD@db.example.com:5432/botcore?sslmode=verify-full'
 #   kubectl -n botcore create secret generic botcore-database-ca --from-file=ca.crt=global-bundle.pem
+installationKey:
+  existingSecret:
+    name: botcore-installation-key
 database:
   existingSecret:
     name: botcore-database

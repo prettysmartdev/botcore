@@ -87,7 +87,7 @@ func TestLongTraceState(t *testing.T) {
 func TestTelemetryThatIsOffCostsNothing(t *testing.T) {
 	tel := wire.New(wire.Options{URL: "http://localhost"}).Telemetry()
 	ctx := context.Background()
-	attrs := wire.Attrs{Thread: "th", Turn: "u", TenantID: "t_lmqmuyzth33n", RuntimeID: "r_txkeqhiinajd", Effect: "pure"}
+	attrs := wire.Attrs{Thread: "th", Turn: "u", TenantID: "t_90210012142c0334", RuntimeID: "r_7ed847a4b7b754c2", Effect: "pure"}
 	got := testing.AllocsPerRun(100, func() {
 		_, s := tel.Step(ctx, wire.SpanStep, attrs)
 		s.Set(wire.Attrs{Attempt: 1})
@@ -143,7 +143,7 @@ func TestWhatASpanMayHave(t *testing.T) {
 	tel := &wiretest.Telemetry{}
 	w := wire.New(wire.Options{URL: "http://localhost", TracerProvider: tel}).Telemetry()
 	id := string(wiretest.ThreadID(1))
-	const tenant, runtime = "t_lmqmuyzth33n", "r_txkeqhiinajd"
+	const tenant, runtime = "t_90210012142c0334", "r_7ed847a4b7b754c2"
 	for _, c := range []struct {
 		a    wire.Attrs
 		want map[string]any
@@ -157,8 +157,8 @@ func TestWhatASpanMayHave(t *testing.T) {
 		{wire.Attrs{TenantID: "acme", RuntimeID: "echo"}, nil},
 		{wire.Attrs{TenantID: "t_acme", RuntimeID: "r_echo"}, nil},
 		{wire.Attrs{TenantID: tenant + "x", RuntimeID: runtime + "\n"}, nil},
-		{wire.Attrs{TenantID: "t_lmqmuyzth33N", RuntimeID: "r_txkeqhiinaj1"}, nil},
-		{wire.Attrs{TenantID: "t_lmqmuyzth3 n", RuntimeID: "r_txkeqhiinaé"}, nil},
+		{wire.Attrs{TenantID: "t_90210012142c033F", RuntimeID: "r_7ed847a4b7b754cg"}, nil},
+		{wire.Attrs{TenantID: "t_90210012142c0 34", RuntimeID: "r_7ed847a4b7b754é"}, nil},
 	} {
 		_, s := w.Call(t.Context(), wire.SpanEvents, wire.Attrs{})
 		s.Set(c.a)

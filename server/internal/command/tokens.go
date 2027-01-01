@@ -130,7 +130,8 @@ func (t *Tokens) Add(ctx context.Context, id Identity, n NewToken, tokenID, hash
 }
 
 // RuntimeIDs returns the identifiers that the metrics and the traces have for runtimes
-// with these names, in the same order. A runtime needs no thread for that.
+// with these names, in the same order. A runtime that has none yet gets one, so it needs no
+// thread for that.
 func (t *Tokens) RuntimeIDs(ctx context.Context, id Identity, names []string) ([]string, *Error) {
 	if e := id.admin("asking for the identifiers of any runtime"); e != nil {
 		return nil, e
@@ -138,13 +139,13 @@ func (t *Tokens) RuntimeIDs(ctx context.Context, id Identity, names []string) ([
 	if len(names) == 0 {
 		return nil, nil
 	}
-	key, err := t.st.PageKey(ctx)
+	ids, err := t.st.NameIDs(ctx, model.NameRuntime, slices.Compact(slices.Sorted(slices.Values(names))), true)
 	if err != nil {
 		return nil, errorFrom(ctx, t.log, "read the identifiers of runtimes", err)
 	}
-	ids, out := model.NewNameIDs(key), make([]string, len(names))
+	out := make([]string, len(names))
 	for i, name := range names {
-		out[i] = ids.Runtime(name)
+		out[i] = ids[name]
 	}
 	return out, nil
 }

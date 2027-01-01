@@ -11,6 +11,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
+	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
@@ -80,6 +81,7 @@ func TestCloseWaitsForWhatCallsBegan(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				cfg.InstallationKey = dbtest.Key
 				st := &lingering{}
 				app, err := NewApp(st, cfg, AppOptions{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 				if err != nil {
@@ -148,6 +150,7 @@ func TestBridgesEndAfterTheirJobs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		cfg.InstallationKey = dbtest.Key
 		st := &storing{}
 		app, err := NewApp(st, cfg, AppOptions{Logger: slog.New(slog.DiscardHandler),
 			Bridges: []BridgeOptions{{Bridge: hasty{}, Receive: []string{"in"}}}})

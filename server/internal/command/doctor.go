@@ -3,6 +3,7 @@ package command
 import (
 	"cmp"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/devdir"
+	"github.com/prettysmartdev/botcore/server/internal/data/instkey"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
 
@@ -68,6 +70,10 @@ type doctor struct {
 	getenv func(string) string
 	cfg    config.Config
 	checks []Check
+	// key is the installation key, if the settings have a right one, and keyErr what
+	// is wrong with them.
+	key    instkey.Key
+	keyErr error
 }
 
 func (d *doctor) add(name, status, message, fix string) {
@@ -79,8 +85,10 @@ func (d *doctor) add(name, status, message, fix string) {
 func Doctor(ctx context.Context, o DoctorOptions, getenv func(string) string) (checks []Check, well bool, err error) {
 	o.Dir = cmp.Or(o.Dir, config.DevDir)
 	// BOTCORE_TOKEN is the one to connect with here, and can be that of botcore dev.
+	// The installation key is a check of its own, so a wrong one is no mistake in the
+	// command line here.
 	cfg, _, err := config.Resolve(nil, func(name string) string {
-		if name == "BOTCORE_TOKEN" {
+		if name == "BOTCORE_TOKEN" || name == instkey.Env || name == instkey.EnvFile {
 			return ""
 		}
 		return getenv(name)
@@ -89,6 +97,11 @@ func Doctor(ctx context.Context, o DoctorOptions, getenv func(string) string) (c
 		return nil, false, err
 	}
 	d := &doctor{o: o, getenv: getenv, cfg: cfg}
+	text, file := getenv(instkey.Env), getenv(instkey.EnvFile)
+	if text == "" && file == "" && cfg.DatabaseURL == "" {
+		file = devdir.KeyFile(o.Dir) // that of botcore dev
+	}
+	d.key, d.keyErr = instkey.FromSettings(text, file)
 	d.database(ctx)
 	if err := d.address(ctx); err != nil {
 		return nil, false, err
@@ -109,6 +122,9 @@ func (d *doctor) database(ctx context.Context) {
 	}
 	skip := func(names ...string) {
 		for _, name := range names {
+			if name == "bus" {
+				d.installationKey(ctx, nil) // before it, in every list
+			}
 			d.add(name, CheckSkipped, "it needs the database", "")
 		}
 	}
@@ -127,13 +143,16 @@ func (d *doctor) database(ctx context.Context) {
 		d.add("database", CheckOK, what+" can be reached", "")
 		fix := versionFix(version)
 		if d.getenv(config.DatabaseEnv) == "" {
-			fix = "start \"botcore dev\", which brings it to this version"
-			if !errors.Is(err, model.ErrNotMigrated) {
-				fix = "use a newer botcore, or start \"botcore dev --reset\", which deletes the database with all its threads"
+			fix = "start \"botcore dev --reset\", which deletes the database with all its threads"
+			if errors.Is(err, model.ErrNotMigrated) {
+				fix = "start \"botcore dev\", which brings it to this version"
+			} else if errors.Is(err, model.ErrSchemaTooNew) {
+				fix = "use a newer botcore, or " + fix
 			}
 		}
 		d.add("schema", CheckFailed, version.Error(), fix)
 		d.add("clock", CheckSkipped, "it needs the schema", "")
+		d.installationKey(ctx, nil)
 		d.add("bus", CheckSkipped, "it needs the schema", "")
 		return
 	case err != nil:
@@ -150,7 +169,51 @@ func (d *doctor) database(ctx context.Context) {
 	d.add("schema", CheckOK, fmt.Sprintf("the schema is at version %d, as this botcore needs it", model.SchemaVersion), "")
 
 	d.clock(ctx, db.Store)
+	d.installationKey(ctx, db.Store)
 	d.bus(ctx, db.Store)
+}
+
+// installationKey says whether the installation key is there, has the right form and
+// is the one that the database was set up with. Without a store it can't compare. No
+// message has a part of the key.
+func (d *doctor) installationKey(ctx context.Context, st store.Store) {
+	const name = "key"
+	how := "set " + instkey.EnvFile + " to the file with the installation key, or " + instkey.Env + " to the key; \"botcore init\" makes one for a new installation"
+	if d.keyErr != nil {
+		msg := d.keyErr.Error()
+		if errors.Is(d.keyErr, instkey.ErrMissing) {
+			msg = "no installation key is set, and no instance starts without one"
+		} else if errors.Is(d.keyErr, fs.ErrNotExist) {
+			msg = "the file of the installation key isn't there"
+			if d.getenv(instkey.EnvFile) == "" {
+				how = "start \"botcore dev\", which makes the key of its project, or " + how
+			}
+		}
+		d.add(name, CheckFailed, msg, how)
+		return
+	}
+	if st == nil {
+		d.add(name, CheckOK, "the installation key is there and has the right form; whether it is the database's can't be told without the database", "")
+		return
+	}
+	install, err := newInstallation(d.key)
+	if err == nil {
+		err = install.compare(ctx, st)
+	}
+	switch {
+	case errors.Is(err, ErrWrongKey):
+		d.add(name, CheckFailed, "the installation key has the right form, but it is not the one that the database was set up with",
+			"give this botcore the key that the other instances have; if that key is lost, stop all instances and run \"botcore key replace\" with a new one")
+	case err != nil:
+		d.add(name, CheckFailed, err.Error(), "look whether the database is still there")
+	default:
+		stored, _ := st.KeyCheck(ctx, nil)
+		if stored == nil {
+			d.add(name, CheckOK, "the installation key is there and has the right form; the database has none to compare with yet, and the first instance that starts decides", "")
+			return
+		}
+		d.add(name, CheckOK, "the installation key is there, has the right form and is the one that the database was set up with", "")
+	}
 }
 
 // clock compares the clock of the database with that of this host.
@@ -175,11 +238,20 @@ func (d *doctor) clock(ctx context.Context, st store.Store) {
 const busWithin = 3 * time.Second
 
 // bus looks which instances are alive on the database, and tries the address of
-// each one's bus. It joins nothing: it reads what a NATS server says first to
-// whoever connects.
+// each one's bus. It joins nothing: it does the TLS handshake as an instance of this
+// installation, and reads what a NATS server says first.
 func (d *doctor) bus(ctx context.Context, st store.Store) {
 	if st.Notifier() == nil {
 		d.add("bus", CheckSkipped, "a SQLite database has one instance", "")
+		return
+	}
+	if d.keyErr != nil || d.key.IsZero() {
+		d.add("bus", CheckSkipped, "instances speak to each other with certificates made from the installation key, and there is none here", "")
+		return
+	}
+	certified, err := d.key.BusTLS(nil)
+	if err != nil {
+		d.add("bus", CheckFailed, err.Error(), "")
 		return
 	}
 	alive, err := st.Instances(ctx, natsbus.Alive)
@@ -203,7 +275,7 @@ func (d *doctor) bus(ctx context.Context, st store.Store) {
 			continue
 		}
 		asked++
-		go func() { answers <- answer{i.Address, natsThere(ctx, i.Address)} }()
+		go func() { answers <- answer{i.Address, natsThere(ctx, i.Address, certified)} }()
 	}
 	var away []string
 	for range asked {
@@ -225,11 +297,14 @@ func (d *doctor) bus(ctx context.Context, st store.Store) {
 	d.add("bus", CheckOK, fmt.Sprintf("the %d instances that are alive and say where their bus is answer there%s", asked, others), "")
 }
 
-// natsThere reports whether a NATS server answers at the address.
-func natsThere(ctx context.Context, address string) error {
+// natsThere reports whether an instance of this installation answers at the address.
+// Instances speak mutual TLS 1.3 there before anything else, so it does that
+// handshake with a certificate made from the key, and only then reads what a NATS
+// server says first.
+func natsThere(ctx context.Context, address string, certified *tls.Config) error {
 	ctx, cancel := context.WithTimeout(ctx, busWithin)
 	defer cancel()
-	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
+	raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
 	if err != nil {
 		var op *net.OpError
 		if errors.As(err, &op) && op.Err != nil {
@@ -237,10 +312,25 @@ func natsThere(ctx context.Context, address string) error {
 		}
 		return err
 	}
-	defer func() { _ = conn.Close() }()
-	_ = conn.SetReadDeadline(time.Now().Add(busWithin))
+	defer func() { _ = raw.Close() }()
+	_ = raw.SetDeadline(time.Now().Add(busWithin))
+	conn := tls.Client(raw, certified)
+	if err := conn.HandshakeContext(ctx); err != nil {
+		if errors.Is(err, instkey.ErrNotOurs) {
+			return errors.New("an instance with another installation key answers there")
+		}
+		return errors.New("something else than a botcore answers there")
+	}
 	first := make([]byte, 5)
-	if _, err := io.ReadFull(conn, first); err != nil || string(first) != "INFO " {
+	if _, err := io.ReadFull(conn, first); err != nil {
+		// In TLS 1.3 the other side refuses a certificate after the handshake.
+		var alert tls.AlertError
+		if errors.As(err, &alert) {
+			return errors.New("an instance with another installation key answers there")
+		}
+		return errors.New("something else than a botcore answers there")
+	}
+	if string(first) != "INFO " {
 		return errors.New("something else than a botcore answers there")
 	}
 	return nil

@@ -29,21 +29,21 @@ func version(e Env, args []string) int {
 	return 0
 }
 
-// initialize runs "botcore init".
-func initialize(e Env, args []string) int {
+// newProject runs "botcore new".
+func newProject(e Env, args []string) int {
 	var o command.StarterOptions
-	if err := parse("init", args, map[string]any{"lang": &o.Lang, "dir": &o.Dir, "force": &o.Force}); err != nil {
-		return misused(e, "init", err)
+	if err := parse("new", args, map[string]any{"lang": &o.Lang, "dir": &o.Dir, "force": &o.Force}); err != nil {
+		return misused(e, "new", err)
 	}
 	s, err := command.WriteStarter(o)
 	if errors.Is(err, command.ErrConfig) {
-		return misused(e, "init", err)
+		return misused(e, "new", err)
 	}
 	for _, f := range s.Files {
 		fmt.Fprintf(e.Stdout, "wrote %s\n", f)
 	}
 	if err != nil {
-		return failed(e, "init", err)
+		return failed(e, "new", err)
 	}
 	for _, n := range s.Notes {
 		fmt.Fprintln(e.Stdout, n)

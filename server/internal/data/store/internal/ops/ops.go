@@ -90,9 +90,6 @@ type Dialect struct {
 	// LeaveDeletions adds a deletion for each of the threads $1, deepest first, with
 	// the thread's refs over those of its bot.
 	LeaveDeletions string
-	// NameThread gives the names of a new thread their identifiers. It is nil if the
-	// database does that itself.
-	NameThread func(ctx context.Context, t Tx, th model.Thread) error
 
 	texts []string
 }

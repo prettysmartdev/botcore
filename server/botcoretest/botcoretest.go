@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server"
+	"github.com/prettysmartdev/botcore/server/installation"
 )
 
 // Botcore is one botcore that runs until the test is over.
@@ -60,6 +61,8 @@ type Botcore struct {
 //     Getenv, a test would migrate and fill whatever database the shell names.
 //   - Without Logger, the log goes to the test's output.
 //   - Without a BOTCORE_TOKEN from Getenv, Listen makes a token.
+//   - Without an InstallationKey, and without one in Getenv, it makes a key. A test
+//     that starts several on one database gives all of them the same one.
 //
 // The settings have the defaults of "botcore serve". So a turn whose runner was
 // killed waits for up to 30 seconds. A test that kills runners can set
@@ -87,6 +90,9 @@ func Start(t testing.TB, o server.Options) *Botcore {
 	}
 	if o.Logger == nil {
 		o.Logger = slog.New(slog.NewTextHandler(b.log, nil))
+	}
+	if o.InstallationKey.IsZero() && given("BOTCORE_INSTALLATION_KEY") == "" && given("BOTCORE_INSTALLATION_KEY_FILE") == "" {
+		o.InstallationKey = installation.NewKey()
 	}
 	if err := server.Migrate(t.Context(), o); err != nil {
 		t.Fatalf("botcoretest: migrate: %v", err)

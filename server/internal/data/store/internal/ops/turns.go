@@ -10,6 +10,12 @@ import (
 // of the turns_open index.
 const OpenTurn = `status IN ('queued', 'running', 'parked')`
 
+// isOpen is OpenTurn for a turn that is looked for by its id. It has another form, so
+// that Postgres doesn't take an index of the open turns for it: as long as its
+// statistics are from a moment without any, it believes that those are empty, and
+// reads all that there are.
+const isOpen = `coalesce(status, '') IN ('queued', 'running', 'parked')`
+
 // HeadOrder picks the turn a thread should work on: the running or parked one, else
 // the oldest queued. The turns_one_active index allows only one running or parked
 // turn.

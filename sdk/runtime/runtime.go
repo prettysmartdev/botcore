@@ -218,8 +218,8 @@ type Turn interface {
 	Send(queue, kind string, data any)
 }
 
-// Question is what Ask asks. Clients see it as a JSON object with the fields
-// "text" and "data".
+// Question is what Ask asks. Clients get it in an event of the type "question", whose data
+// is {"key": the key of Ask, "question": {"text", "data"}}.
 type Question struct {
 	Text string `json:"text"`
 	// Data is optional JSON for the client, such as the choices.

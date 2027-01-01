@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -208,6 +209,12 @@ func tryEnv(t *testing.T, o envOptions) (*env, error) {
 	default:
 		testkit.Migrate(t, botcore, append(os.Environ(), "BOTCORE_DATABASE_URL="+e.dsn))
 	}
+	// All instances get the key of their database. The embedded example makes its own
+	// next to a SQLite file.
+	var key []string
+	if !o.embedded || !strings.HasPrefix(dsn, "sqlite:") {
+		key = []string{"BOTCORE_INSTALLATION_KEY=" + testkit.Key(t, botcore, dsn)}
+	}
 	if o.instances < 1 {
 		o.instances = 1
 	}
@@ -237,7 +244,7 @@ func tryEnv(t *testing.T, o envOptions) (*env, error) {
 		p := &proc{name: fmt.Sprintf("botcore-%d", i), path: path, args: args, addr: addr, log: filepath.Join(e.dir, fmt.Sprintf("botcore-%d.log", i)),
 			env: append([]string{"BOTCORE_DATABASE_URL=" + e.dsn, "BOTCORE_TOKEN=" + e.token,
 				"BOTCORE_LEASE_TTL=" + o.leaseTTL.String(), "BOTCORE_SWEEP_INTERVAL=100ms",
-				"BOTCORE_MAX_ATTEMPTS=" + fmt.Sprint(o.attempts), "EXAMPLE_SERVICES_URL=" + e.svcURL}, o.env...)}
+				"BOTCORE_MAX_ATTEMPTS=" + fmt.Sprint(o.attempts), "EXAMPLE_SERVICES_URL=" + e.svcURL}, slices.Concat(key, o.env)...)}
 		if i < len(o.each) {
 			p.env = append(p.env, o.each[i]...)
 		}

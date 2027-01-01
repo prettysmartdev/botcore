@@ -6,11 +6,11 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
-	"strings"
 	"testing"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
+	"github.com/prettysmartdev/botcore/server/internal/data/instkey"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
 
@@ -72,7 +72,7 @@ func TestPageTokensAreSealed(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused("one that the caller made up", base64.RawURLEncoding.EncodeToString(plain))
-	refused("one of another installation", sealed(t, newAccessRig(t).app.Commands, place))
+	refused("one of another installation", sealed(t, newRigOf(t, "30s", instkey.New()).app.Commands, place))
 	if a, b := sealed(t, c, place), sealed(t, c, place); a == b {
 		t.Error("two tokens for one place are the same")
 	}
@@ -94,6 +94,7 @@ func (r *accessRig) cfg(t *testing.T) config.Config {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.InstallationKey = dbtest.Key
 	return cfg
 }
 
@@ -129,34 +130,47 @@ func TestNobodyChoosesThePlace(t *testing.T) {
 	}
 }
 
-// A database at this version that has no key gets one, by a start and by a migration,
-// and keeps it.
-func TestPageKeyComesIntoBeing(t *testing.T) {
-	for what, bring := range map[string]func(config.Config) error{
-		"a start": func(cfg config.Config) error {
-			app, err := OpenApp(t.Context(), cfg, AppOptions{Logger: slog.New(slog.DiscardHandler)})
-			if err == nil {
-				app.Close()
-			}
-			return err
-		},
-		"a migration": func(cfg config.Config) error { return Migrate(t.Context(), cfg, io.Discard) },
-	} {
-		db := dbtest.Open(t)
-		cfg := (&accessRig{}).cfg(t)
-		cfg.DatabaseURL = db.URL
-		db.Exec(t, `DROP TABLE installation`)
-		var keys []string
-		for range 2 {
-			if err := bring(cfg); err != nil {
-				t.Fatalf("%s: %v", what, err)
-			}
-			var key []byte
-			db.Row(t, []any{&key}, `SELECT page_key FROM installation`)
-			keys = append(keys, string(key))
+// The check value of the installation key comes into being at the first start, and not
+// by a migration, which has no key. It stays the same at every start after that, and a
+// row that was lost is stored again.
+func TestCheckValueComesIntoBeing(t *testing.T) {
+	db := dbtest.Open(t)
+	cfg := (&accessRig{}).cfg(t)
+	cfg.DatabaseURL = db.URL
+	stored := func() (rows int, check []byte) {
+		t.Helper()
+		if db.Row(t, []any{&rows}, `SELECT count(*) FROM installation`); rows == 1 {
+			db.Row(t, []any{&check}, `SELECT key_check FROM installation`)
 		}
-		if len(keys[0]) != 32 || keys[0] != keys[1] || strings.Count(keys[0], "\x00") > 16 {
-			t.Errorf("%s: the keys have %d and %d bytes, and are the same: %v", what, len(keys[0]), len(keys[1]), keys[0] == keys[1])
+		return rows, check
+	}
+	started := func(what string) {
+		t.Helper()
+		app, err := OpenApp(t.Context(), cfg, AppOptions{Logger: slog.New(slog.DiscardHandler)})
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		_ = app.Close()
+		if rows, check := stored(); rows != 1 || !bytes.Equal(check, dbtest.Key.Check()) {
+			t.Errorf("%s: %d rows with a check value of %d bytes, which is not that of the key", what, rows, len(check))
 		}
 	}
+	migrated := func(what string, want int) {
+		t.Helper()
+		if err := Migrate(t.Context(), cfg, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		if rows, _ := stored(); rows != want {
+			t.Errorf("%s: %d rows; want %d", what, rows, want)
+		}
+	}
+	migrated("a migration", 0)
+	started("the first start")
+	started("the next start")
+	migrated("a migration after that", 1)
+	db.Exec(t, `DELETE FROM installation`)
+	migrated("a migration after the row was lost", 0)
+	started("a start after the row was lost")
+	db.Exec(t, `DROP TABLE installation`)
+	started("a start after the table was lost")
 }

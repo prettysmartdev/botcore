@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/names"
 	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/data/tenants"
@@ -41,6 +42,8 @@ type Options struct {
 	metrics *telemetry.Metrics
 	// installation is made if it is nil.
 	installation *installation
+	// names is made if it is nil.
+	names *names.IDs
 }
 
 // Commands runs operations.
@@ -68,7 +71,10 @@ func newCommands(st store.Store, eng *engine.Engine, o Options) (*Commands, erro
 		return nil, errors.New("the operations need a logger")
 	}
 	if o.installation == nil {
-		o.installation = &installation{st: st}
+		o.installation = &installation{}
+	}
+	if o.names == nil {
+		o.names = names.New(st, o.Logger)
 	}
 	o.metrics.TenantLimit(context.Background(), o.MaxTenant)
 	return &Commands{st: st, eng: eng, o: o, log: o.Logger, tenants: tenants.New(o.MaxTenant), install: o.installation}, nil
@@ -264,6 +270,8 @@ type RunnerHello struct {
 	RunnerID string
 	Runtimes map[string]model.RuntimeInfo
 	MaxTurns int
+	// Connected is called once the runner isn't refused any more. It may be nil.
+	Connected func()
 }
 
 // Work registers a connected runner until ctx ends or its token is revoked.
@@ -324,6 +332,9 @@ func (c *Commands) work(ctx context.Context, id Identity, h RunnerHello, conn Ru
 	remove := c.eng.Connect(ctx, &dispatch.Runner{ID: id.owner(h.RunnerID), Runtimes: h.Runtimes, Tenants: tenants,
 		MaxTurns: h.MaxTurns, Conn: ownConn{conn, id}, Name: h.RunnerID, Token: id.token, Protocol: ProtocolVersion, Drop: drop})
 	defer remove()
+	if h.Connected != nil {
+		h.Connected()
+	}
 	log := c.log.With("runner", h.RunnerID, "token", id.tokenName())
 	began := time.Now()
 	log.InfoContext(ctx, "a runner has connected", "runtimes", slices.Sorted(maps.Keys(h.Runtimes)), "tenants", tenants, "max_turns", h.MaxTurns)
@@ -354,16 +365,12 @@ func (c *Commands) AcceptTurn(ctx context.Context, id Identity, l model.Lease, t
 	if e := checkCaps("the runtime", rt.Caps); e != nil {
 		return nil, nil, e
 	}
-	key, err := c.install.get(ctx) // before the turn starts, because this can fail
-	if err != nil {
-		return nil, nil, c.fail(ctx, "accept turn", err)
-	}
 	a, next, err := c.eng.Accept(ctx, l, turnID, rt)
 	if err != nil {
 		return nil, nil, c.fail(ctx, "accept turn", err)
 	}
 	if a = id.own(a); a != nil {
-		a.TenantID, a.RuntimeID = key.ids.Tenant(a.Thread.Scope.Tenant()), key.ids.Runtime(a.Thread.Runtime)
+		a.TenantID, a.RuntimeID = c.o.names.Tenant(a.Thread.Scope.Tenant()), c.o.names.Runtime(a.Thread.Runtime)
 	}
 	return a, id.ownOffer(next), nil
 }

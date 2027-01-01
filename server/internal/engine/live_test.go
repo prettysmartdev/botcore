@@ -36,7 +36,7 @@ func several(t *testing.T, n int) ([]*rig, *bustest.Hub, []*bustest.Member) {
 		}
 		members[i] = hub.Join()
 		e, err := engine.New(db.Store, engine.Filled(engine.Options{LeaseTTL: time.Hour, SweepInterval: time.Hour, PollInterval: time.Second, Workers: 4,
-			Bus: "nats", Carrier: members[i], MaxAttempts: 3, Tree: model.DefaultTreeLimits, Logger: slog.New(slog.DiscardHandler)}))
+			Bus: "nats", Carrier: members[i], Key: dbtest.Key, MaxAttempts: 3, Tree: model.DefaultTreeLimits, Logger: slog.New(slog.DiscardHandler)}))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -4,10 +4,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+
+	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/names"
+	"github.com/prettysmartdev/botcore/server/internal/data/store/postgres"
+	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
+	"github.com/prettysmartdev/botcore/server/internal/telemetry"
 )
 
 func effect(e model.Effect) model.StepSpec { return model.StepSpec{Effect: e} }
@@ -346,6 +356,41 @@ func TestSpawn(t *testing.T) {
 	a := r.advance(r.claim(child, "c"), full)
 	r.equal(a.Turn.Input, input)
 	r.equal(a.Refs["doc"].Value, "d1")
+}
+
+// The first span of a child's turn says whose it is. The identifiers are read from the
+// database, which needs a connection, so nobody may ask for them while the spawn has its
+// transaction open: with a pool of one connection, they couldn't be read then.
+func TestSpanOfAChildWithOneConnection(t *testing.T) {
+	t.Parallel()
+	db := dbtest.Postgres(t)
+	r := rigOn(t, db, db.Store, turn.Options{})
+	r.ok(db.Migrate(r.ctx))
+	l, id := r.running(full)
+
+	cfg := db.Pool().Config()
+	cfg.MaxConns, cfg.MinConns, cfg.MinIdleConns = 1, 0, 0
+	pool, err := pgxpool.NewWithConfig(r.ctx, cfg)
+	r.ok(err)
+	t.Cleanup(pool.Close)
+	st := postgres.New(pool)
+	t.Cleanup(st.Close)
+	spans := tracetest.NewSpanRecorder()
+	// Nothing was asked for yet, neither the tenant nor the runtime.
+	tracer := telemetry.NewTracer(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans)), 0, names.New(st, slog.Default()))
+	r.turns = rigOn(t, db, st, turn.Options{Tracer: tracer}).turns
+
+	child := r.spawned(r.begin(l, id, "k", model.StepSpec{Spawn: &model.Spawn{Runtime: "helper"}}))
+	ended := spans.Ended()
+	if len(ended) != 1 {
+		t.Fatalf("there are %d spans; want that of the child's submit", len(ended))
+	}
+	got := map[string]string{}
+	for _, kv := range ended[0].Attributes() {
+		got[string(kv.Key)] = kv.Value.Emit()
+	}
+	r.equal(got, map[string]string{"botcore.origin": telemetry.OriginChild, "botcore.thread.id": child,
+		"botcore.tenant.id": db.NameID(t, model.NameTenant, "acme"), "botcore.runtime.id": db.NameID(t, model.NameRuntime, "helper")})
 }
 
 func TestSpawnLimits(t *testing.T) {

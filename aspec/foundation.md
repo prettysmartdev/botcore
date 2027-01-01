@@ -70,7 +70,7 @@ Guidance:
 | Path | Holds |
 |---|---|
 | `proto/` | The Protobuf schema, the one contract between server and SDKs, and the Go module generated from it |
-| `server/` | Go module: the service, stores, queue drivers, buses, `botcoretest` and `cmd/botcore` |
+| `server/` | Go module: the service, stores, queue drivers, buses, `installation`, `botcoretest` and `cmd/botcore` |
 | `sdk/` | Go module: `core`, `runtime`, `runtime/runtimetest`, `acp`, `openresponses`, `client`, `bff` |
 | `ts/` | npm package `@botcore/sdk`: `/runtime`, `/runtimetest`, `/testing`, `/acp`, `/openresponses`, `/client`, `/bff`, `/browser` |
 | `rust/` | The Rust SDK (planned) |

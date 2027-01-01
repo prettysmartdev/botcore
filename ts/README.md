@@ -2,7 +2,7 @@
 
 The SDK for TypeScript of [botcore](https://github.com/prettysmartdev/botcore), a persistent runtime for agents. botcore keeps conversation threads and the turns in them in a database, and sends each turn to a runner, which is your program with your agent in it. If a runner is stopped or killed, another one goes on with the turn.
 
-The quickest start is `npx botcore init --lang ts`, with the [`@botcore/cli`](https://www.npmjs.com/package/@botcore/cli) package. The [quickstart](https://github.com/prettysmartdev/botcore/blob/main/docs/quickstart-typescript.md) goes from nothing to a first reply.
+The quickest start is `npx botcore new --lang ts`, with the [`@botcore/cli`](https://www.npmjs.com/package/@botcore/cli) package. The [quickstart](https://github.com/prettysmartdev/botcore/blob/main/docs/quickstart-typescript.md) goes from nothing to a first reply.
 
 ```ts
 import { custom, run } from "@botcore/sdk/runtime";

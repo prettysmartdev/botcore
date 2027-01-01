@@ -293,7 +293,7 @@ async function find(binary: string | undefined, deadline: number): Promise<Comma
 }
 
 // What the helper decides itself. `botcore dev` would pass over these with a warning.
-const fixed = ["BOTCORE_DATABASE_URL", "BOTCORE_LISTEN", "BOTCORE_TLS_CERT", "BOTCORE_TLS_KEY", "BOTCORE_TOKEN"];
+const fixed = ["BOTCORE_DATABASE_URL", "BOTCORE_LISTEN", "BOTCORE_TLS_CERT", "BOTCORE_TLS_KEY", "BOTCORE_TOKEN", "BOTCORE_INSTALLATION_KEY", "BOTCORE_INSTALLATION_KEY_FILE"];
 
 /** This process's environment without settings for some other botcore, and with these. */
 function environment(settings: Record<string, string> = {}): NodeJS.ProcessEnv {

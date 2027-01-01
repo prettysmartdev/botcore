@@ -556,3 +556,62 @@ func TestCounts(t *testing.T) {
 	refused(5, epoch(5, lease.MaxCount), nil) // all are used up
 	refused(-1, daemon.NoLease, nil)
 }
+
+// awman comes back when most of its lease is over. The runner renews the lease before it
+// starts the agent again: with what was left of it, the next renewal came too late, awman
+// ended the agent, and that took one of the turn's starts.
+func TestAwmanReturnsLateInItsLease(t *testing.T) {
+	var mu sync.Mutex
+	var last time.Time
+	var ttl time.Duration
+	cut := false
+	x := startHosted(t, setup{api: func(_ *fixture, p *process) {
+		p.claim = func(_ context.Context, l daemon.Lease) error {
+			mu.Lock()
+			defer mu.Unlock()
+			if cut {
+				return errors.New("no answer")
+			}
+			last, ttl = time.Now(), l.TTL
+			return nil
+		}
+	}})
+	x.says("one", "act:a:first")
+	var starts atomic.Int32
+	x.d.Agent(func(ctx context.Context, run *daemontest.Run) error {
+		switch starts.Add(1) {
+		case 1:
+			return &daemontest.Failure{Code: "agent_turn_failed", Message: "the agent exited with status 137"}
+		case 2:
+			go func() {
+				mu.Lock()
+				cut = true
+				back := last.Add(ttl * 8 / 10)
+				mu.Unlock()
+				time.Sleep(time.Until(back))
+				mu.Lock()
+				cut = false
+				mu.Unlock()
+				x.d.Restart()
+			}()
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		mu.Lock()
+		works := ttl / 2
+		mu.Unlock()
+		select {
+		case <-time.After(works):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		return x.aw(ctx, run)
+	})
+	turn := x.Submit("one")
+	x.until("the turn to end", func() bool { return starts.Load() >= 3 && len(x.d.Alive()) == 0 })
+	time.Sleep(200 * time.Millisecond)
+	for _, c := range x.d.Commands() {
+		t.Logf("command %s %s %s", c.ID, c.Status, c.Code)
+	}
+	x.end(turn, runtimetest.Done)
+}

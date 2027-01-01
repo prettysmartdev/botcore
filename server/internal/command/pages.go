@@ -2,6 +2,7 @@ package command
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -30,7 +31,9 @@ func (c *Commands) pageToken(ctx context.Context, p pagePlace) (string, *Error) 
 		return "", c.fail(ctx, "make a page token", err)
 	}
 	raw, _ := json.Marshal(p) // strings and bytes only
-	return base.EncodeToString(key.pages.Seal(nil, nil, raw, nil)), nil
+	nonce := make([]byte, key.pages.NonceSize(), key.pages.NonceSize()+len(raw)+key.pages.Overhead())
+	rand.Read(nonce) // it never fails
+	return base.EncodeToString(key.pages.Seal(nonce, nonce, raw, nil)), nil
 }
 
 func (c *Commands) readPage(ctx context.Context, token, of string) (p pagePlace, _ *Error) {
@@ -45,7 +48,11 @@ func (c *Commands) readPage(ctx context.Context, token, of string) (p pagePlace,
 	if err != nil {
 		return p, notAPage()
 	}
-	raw, err := key.pages.Open(nil, nil, sealed, nil)
+	n := key.pages.NonceSize()
+	if len(sealed) < n {
+		return p, notAPage()
+	}
+	raw, err := key.pages.Open(nil, sealed[:n], sealed[n:], nil)
 	if err != nil || json.Unmarshal(raw, &p) != nil || model.CheckText(string(p.Key)) != nil {
 		return pagePlace{}, notAPage()
 	}

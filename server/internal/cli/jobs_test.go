@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -99,23 +100,33 @@ func TestMigrateCheck(t *testing.T) {
 		is(job(t, db.URL, 4, "migrate"), "newer", needs+1)
 
 		// As if the tables were older. They aren't, so migrating them would fail: only
-		// what must not migrate runs.
-		db.Exec(t, `DELETE FROM botcore_schema WHERE version >= $1`, int(needs))
-		is(job(t, db.URL, 3, "migrate", "--check"), "migration_needed", needs-1)
-		refused := job(t, db.URL, 3, "migrate", "--only-new")
-		is(refused, "migration_needed", needs-1)
-		if message, _ := refused["message"].(string); strings.Contains(message, "migrate") {
-			t.Errorf("it says to migrate, although instances may still run: %q", message)
+		// what must not migrate runs. Before the second version there are no older ones
+		// that could be migrated.
+		if needs > model.FirstSchemaVersion {
+			db.Exec(t, `DELETE FROM botcore_schema WHERE version >= $1`, int(needs))
+			is(job(t, db.URL, 3, "migrate", "--check"), "migration_needed", needs-1)
+			refused := job(t, db.URL, 3, "migrate", "--only-new")
+			is(refused, "migration_needed", needs-1)
+			if message, _ := refused["message"].(string); strings.Contains(message, "migrate") {
+				t.Errorf("it says to migrate, although instances may still run: %q", message)
+			}
+			if fix, _ := refused["fix"].(string); !strings.HasPrefix(fix, "stop every instance") {
+				t.Errorf("the fix is %q", fix)
+			}
+			is(job(t, db.URL, 3, "migrate", "--check"), "migration_needed", needs-1)
 		}
-		if fix, _ := refused["fix"].(string); !strings.HasPrefix(fix, "stop every instance") {
-			t.Errorf("the fix is %q", fix)
-		}
-		is(job(t, db.URL, 3, "migrate", "--check"), "migration_needed", needs-1)
 
-		db.Exec(t, `DELETE FROM botcore_schema`)
-		db.Exec(t, `INSERT INTO botcore_schema (version, applied_at) SELECT 7, created_at FROM (SELECT `+now(db)+` AS created_at) t`)
-		is(job(t, db.URL, 6, "migrate", "--check"), "old_layout", 7.)
-		is(job(t, db.URL, 6, "migrate"), "old_layout", 7.)
+		for _, layout := range []int{7, 100, 107} {
+			db.Exec(t, `DELETE FROM botcore_schema`)
+			db.Exec(t, fmt.Sprintf(`INSERT INTO botcore_schema (version, applied_at) VALUES (%d, %s)`, layout, now(db)))
+			for _, args := range [][]string{{"migrate", "--check"}, {"migrate"}, {"migrate", "--only-new"}} {
+				old := job(t, db.URL, 6, args...)
+				is(old, "old_layout", float64(layout))
+				if fix := fmt.Sprint(old["message"], old["fix"]); !strings.Contains(fix, "use a new, empty database") {
+					t.Errorf("%v on layout %d says %q", args, layout, fix)
+				}
+			}
+		}
 	})
 }
 
@@ -135,7 +146,7 @@ func TestJobsWithoutDatabase(t *testing.T) {
 		if got["result"] != "unreachable" || strings.Contains(got["message"].(string), "hunter22") {
 			t.Errorf("%q: %v", args, got)
 		}
-		if got := job(t, "", 1, args...); got["result"] != "failed" {
+		if got := job(t, "", 2, args...); got["result"] != "failed" {
 			t.Errorf("%q without a URL: %v", args, got)
 		}
 	}
@@ -244,7 +255,7 @@ func TestWait(t *testing.T) {
 		want int
 		url  string
 		args []string
-	}{{1, wrong.String(), []string{"migrate"}}, {4, db.URL, []string{"migrate"}}, {4, db.URL, []string{"migrate", "--check"}}, {1, "", []string{"migrate"}},
+	}{{1, wrong.String(), []string{"migrate"}}, {4, db.URL, []string{"migrate"}}, {4, db.URL, []string{"migrate", "--check"}}, {2, "", []string{"migrate"}},
 		{2, db.URL, []string{"migrate", "--wait", "-1s"}}, {2, db.URL, []string{"migrate", "--wait", "soon"}}, {2, db.URL, append(add, "--wait", "-1s")}} {
 		began := time.Now()
 		args := tc.args
@@ -260,11 +271,6 @@ func TestWait(t *testing.T) {
 func TestTokenAdd(t *testing.T) {
 	onBoth(t, func(t *testing.T, db *dbtest.DB) {
 		job(t, db.URL, 0, "migrate")
-		key, err := db.Store.PageKey(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		names := model.NewNameIDs(key)
 		id, tok := token.New()
 		add := func(want int, result string, args ...string) {
 			t.Helper()
@@ -276,7 +282,7 @@ func TestTokenAdd(t *testing.T) {
 			var ids []any
 			for _, a := range args {
 				if name, ok := strings.CutPrefix(a, "--runtime="); ok && want == 0 {
-					ids = append(ids, names.Runtime(name))
+					ids = append(ids, db.NameID(t, model.NameRuntime, name))
 				}
 			}
 			if said, _ := got["runtime_ids"].([]any); !slices.Equal(said, ids) {
@@ -339,7 +345,7 @@ func (served) Run(context.Context) error { return nil }
 // the instance once, and leaves everything else to it.
 func TestServeWait(t *testing.T) {
 	db := dbtest.Postgres(t)
-	env := map[string]string{} // besides the database's
+	env := map[string]string{"BOTCORE_INSTALLATION_KEY": dbtest.Key.Reveal()} // besides the database's
 	serve := func(ctx context.Context, url string, args ...string) (exit int, opened []time.Duration, stderr string) {
 		var errs bytes.Buffer
 		began := time.Now()
