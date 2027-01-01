@@ -54,6 +54,7 @@ Nothing is released yet, so for now you build from a clone. The quickstarts say 
 | I want to | Read |
 |---|---|
 | Get a first reply from an agent | Quickstart for [Go](docs/quickstart-go.md) or [TypeScript](docs/quickstart-typescript.md) |
+| Talk to Claude Code, Codex or aw through botcore | [Local agents](examples/local/): `botcore dev --run examples/local` in a clone |
 | Install botcore or run it as a service | [Install and run](docs/install.md) |
 | Connect my own agent | [Write a runner](docs/runners.md) |
 | Connect an app or a web front end | [Connect your app](docs/apps.md) |

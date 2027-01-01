@@ -8,6 +8,7 @@ use (
 	./conformance/runners/go
 	./e2e
 	./example
+	./examples/local
 	./operator
 	./proto
 	./sdk

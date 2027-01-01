@@ -1,0 +1,70 @@
+# Local agents: Claude Code, Codex and aw
+
+Three real agents on botcore, each with a real model, on your own machine. Claude Code and Codex run behind their adapters for the Agent Client Protocol, with the runtime [`sdk/acp`](../../sdk/acp). [aw](https://github.com/prettysmartdev/aw) runs as `aw -s`, with a small runtime of its own in [`aw.go`](aw.go).
+
+> **The agents run on your machine, with your rights, and in no sandbox.** They read and write files and run commands as you. They ask before they change a file or run a command, and that question is the only guard. Read it before you answer, and don't use this on a machine with data that you can't afford to lose or leak.
+
+## Run it
+
+In the root of a clone of botcore:
+
+```sh
+make botcore
+bin/botcore dev --run examples/local
+```
+
+The first command builds botcore. The second one starts it, and beside it the runner of this directory: it installs the adapters and fetches aw's components the first time, and then says which agents can run and what the others miss. An agent that misses something is left out, and the others run. `Ctrl-C`, or `q` in the view, stops botcore and the runner. The next start takes a few seconds and has the threads of the last one.
+
+Talk to an agent in the view: `N` begins a thread with the runtime that you choose, `i` sends the next message, and `a` answers a question. Or from a second terminal, in the same directory:
+
+```sh
+bin/botcore dev send --runtime claude "What is in this directory?"    # or codex, or aw
+```
+
+It prints the thread's id and the reply, and the command that goes on with that thread: `bin/botcore dev send --thread ID "..."`. When the agent asks whether it may do something, it shows the choices and takes your answer.
+
+## What you need
+
+| For | You need |
+|---|---|
+| All | Go 1.27 or newer, and make. Linux or macOS |
+| Claude Code and Codex | Node 22 or newer, with npm |
+| Claude Code | A login: install [Claude Code](https://claude.com/claude-code), run `claude`, and then `/login` |
+| Codex | A login: `npx codex login` in this directory, after the first start. Or a key in `CODEX_API_KEY` or `OPENAI_API_KEY` |
+| aw | aw 0.3.0 or newer on the `PATH`, and a key for the Anthropic API in `AW_ANTHROPIC_API_KEY` |
+
+`make check` in this directory says what is missing without starting anything. It can see that a program or a key is missing. It can only guess whether a login is there: if a turn fails for the lack of one, the thread says so.
+
+aw's key has a name of its own on purpose. Claude Code uses `ANTHROPIC_API_KEY` if it finds one, and bills that key in place of your login. So leave `ANTHROPIC_API_KEY` unset, unless that is what you want.
+
+## A new thread
+
+Each `botcore dev send` without `--thread` begins a new thread, and so does `N` in the view. Each thread has a directory of its own in `work/` here, which is where its agent works.
+
+To start from nothing, stop botcore and remove `.botcore/` in the directory that you started it in, and `work/` here.
+
+## With a botcore of your own
+
+The runner is also a command by itself, for the botcore that `BOTCORE_URL` and `BOTCORE_TOKEN` name:
+
+```sh
+make botcore/run            # sets up what is not set up yet, and starts the runner
+go run . runner             # only the runner
+```
+
+`botcore dev send` and `botcore tui` talk to that botcore with the same two variables.
+
+The agents are not given the `BOTCORE_*` variables. That keeps a token of your own botcore from them. The token of `botcore dev` is the same everywhere and no secret.
+
+## What is here
+
+| File | Holds |
+|---|---|
+| `Makefile` | The target `botcore/run`, which `botcore dev --run` makes: the set-up, and then the runner |
+| `main.go` | The runner |
+| `agents.go` | What each agent needs, and how the runner starts it |
+| `aw.go`, `aw.toml`, `aw.lock` | The runtime for aw, its agent, and the checksums of its components |
+| `package.json`, `package-lock.json` | The adapters and their exact versions |
+| `main_test.go` | Tests with stand-ins for the agents. They call no model |
+
+aw's runtime here has no journal. So a turn of aw that loses its runner fails, and the next turn goes on with the conversation.

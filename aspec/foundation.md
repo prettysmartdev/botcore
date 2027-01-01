@@ -80,6 +80,7 @@ Guidance:
 | `conformance/` | The suite that drives each SDK as a separate process, on Postgres and on SQLite |
 | `e2e/` | Go module: the suites that run botcore, and the agent hosts, in a cluster of Kubernetes, with their load generators and test runners |
 | `example/` | A custom agent, a program that embeds botcore, and the failure tests |
+| `examples/local/` | Go module: Claude Code, Codex and aw as real agents on your machine, started with `botcore dev --run examples/local` |
 | `npm/cli/` | npm package `@botcore/cli`, which fetches and starts the binary |
 | `deploy/observability/` | A Grafana dashboard and Prometheus alerts for the server's metrics |
 | `deploy/chart/botcore/` | The Helm chart |
