@@ -11,8 +11,8 @@ import (
 // paths relative to it.
 const root = "github.com/prettysmartdev/botcore"
 
-// A rule says what the packages matching pkgs may import from botcore. Imports
-// from outside botcore are never checked, and a package may always be imported
+// A rule says what the packages matching pkgs may import from botcore. Of
+// imports from outside botcore only those in weak are refused, and a package may always be imported
 // by its own external tests.
 //
 // A pattern is a path relative to root. One ending in "/..." matches that path
@@ -305,6 +305,18 @@ type pkg struct {
 	testImports []string // from its test files, in the package or beside it
 }
 
+// weak are packages for algorithms that NIST has deprecated or disallows, or that it never
+// approved: csrc.nist.gov/projects/crypto-transitions/timelines. Only tests may import one,
+// for example to make a certificate such as a caller can have. What is hidden in a choice
+// of crypto/tls is in the tests of the two configurations that botcore makes.
+var weak = []string{"crypto/des", "crypto/dsa", "crypto/ecdh", "crypto/ecdsa", "crypto/ed25519", "crypto/elliptic", "crypto/md5", "crypto/rc4", "crypto/rsa", "crypto/sha1"}
+
+// isWeak reports whether an import is one of these. All of golang.org/x/crypto counts:
+// what NIST approves is in the standard library.
+func isWeak(full string) bool {
+	return slices.Contains(weak, full) || strings.HasPrefix(full, "golang.org/x/crypto/")
+}
+
 // check returns one message for each import of p that breaks a rule.
 func check(p pkg) []string {
 	from, ok := relative(p.path)
@@ -324,6 +336,8 @@ func check(p pkg) []string {
 	for _, full := range p.imports {
 		imp, ok := relative(full)
 		switch {
+		case isWeak(full):
+			report(full, "", "NIST has deprecated what is in it, or never approved it")
 		case !ok:
 		case isSuite(imp) && !slices.Contains(r.may, imp):
 			report(imp, "", "only test files may import a shared suite")

@@ -135,6 +135,8 @@ has the numbers.
 | `certificate.dnsNames` | `[]` | Besides the names in the cluster. |
 | `certificate.duration` | `"2160h"` | |
 | `certificate.renewBefore` | `"720h"` | |
+| `certificate.privateKey.algorithm` | `"ECDSA"` | Or `RSA`. |
+| `certificate.privateKey.size` | `384` | Or `521`, and for RSA `3072`, `4096` or `8192`. |
 | `service.type` | `"ClusterIP"` | `ClusterIP`, `NodePort` or `LoadBalancer`. |
 | `service.port` | `8080` | |
 | `service.annotations` | `{}` | |

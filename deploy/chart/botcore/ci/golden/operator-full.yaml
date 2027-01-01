@@ -894,7 +894,7 @@ spec:
   usages: [server auth]
   privateKey:
     algorithm: ECDSA
-    size: 256
+    size: 384
     rotationPolicy: Always
 ---
 # Source: botcore/templates/operator/remove.yaml

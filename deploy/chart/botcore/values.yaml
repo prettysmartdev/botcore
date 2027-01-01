@@ -72,6 +72,7 @@ database:
 # "postgres" (LISTEN and NOTIFY) or "poll" (they look every BOTCORE_POLL_INTERVAL). Empty is
 # nats. Only that brings live text from another pod at once, and with the others it comes
 # about a second later. postgres can't work behind a pooler whose mode is "transaction".
+# The setting BOTCORE_BUS_ENCRYPT has nats seal each message inside of its mutual TLS too.
 bus: ""
 
 # PgBouncer between botcore and Postgres. It lets many pods share few connections.
@@ -151,6 +152,11 @@ certificate:
   dnsNames: []
   duration: 2160h
   renewBefore: 720h
+  # ECDSA with 384 or 521, or RSA with 3072 or more. Browsers and public authorities don't
+  # take ML-DSA yet, which is to replace both.
+  privateKey:
+    algorithm: ECDSA
+    size: 384
 
 service:
   type: ClusterIP

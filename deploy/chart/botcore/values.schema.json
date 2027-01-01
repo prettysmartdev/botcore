@@ -339,6 +339,14 @@
           ],
           "minLength": 1
         },
+        "BOTCORE_BUS_ENCRYPT": {
+          "type": [
+            "string",
+            "number",
+            "boolean"
+          ],
+          "minLength": 1
+        },
         "BOTCORE_DB_IDLE_TIMEOUT": {
           "type": [
             "string",
@@ -680,6 +688,18 @@
         "renewBefore": {
           "type": "string",
           "pattern": "^[0-9hms.]+$"
+        },
+        "privateKey": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "algorithm": {
+              "enum": ["ECDSA", "RSA"]
+            },
+            "size": {
+              "enum": [384, 521, 3072, 4096, 8192]
+            }
+          }
         }
       }
     },

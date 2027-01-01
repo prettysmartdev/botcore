@@ -17,6 +17,11 @@ func TestCheck(t *testing.T) {
 		{"outside botcore", "server/driver", "!github.com/jackc/pgx/v5", true, true},
 		{"similar prefix is outside botcore", "server/driver", "!github.com/prettysmartdev/botcorex", true, true},
 
+		{"no curve of NIST's old ones", "server/internal/data/instkey", "!crypto/ed25519", false, true},
+		{"no MD5", "sdk/runtime", "!crypto/md5", false, true},
+		{"nothing beside the standard library", "server/internal/engine/bus", "!golang.org/x/crypto/chacha20poly1305", false, true},
+		{"what NIST recommends", "server/internal/data/instkey", "!crypto/mldsa", true, true},
+
 		{"driver imports nothing", "server/driver", "server/internal/data/model", false, false},
 		{"token imports nothing", "server/token", "server/internal/data/model", false, false},
 		{"command uses token", "server/internal/command", "server/token", true, true},
@@ -224,7 +229,7 @@ func TestCheck(t *testing.T) {
 				}
 				// A message is only useful if it names both ends.
 				for _, m := range got {
-					if !strings.Contains(m, tt.from) || !strings.Contains(m, tt.imp) {
+					if !strings.Contains(m, tt.from) || !strings.Contains(m, strings.TrimPrefix(tt.imp, "!")) {
 						t.Errorf("message doesn't name the package and the import: %s", m)
 					}
 				}
