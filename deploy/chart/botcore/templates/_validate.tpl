@@ -40,7 +40,7 @@ says what is wrong and what to change.
 {{- fail "database.schema can't be used with the pooler, because not every PgBouncer passes it on, and botcore would then look for its tables elsewhere. Give the installation a role of its own, and set the schema on that in Postgres: ALTER ROLE … IN DATABASE … SET search_path = …" -}}
 {{- end -}}
 {{- if and (eq $v.pooler.mode "transaction") (eq (include "botcore.bus" .) "postgres") -}}
-{{- fail "the bus \"postgres\" needs a session of its own in Postgres, which a pooler in the mode \"transaction\" doesn't give. Set bus to poll or leave it out, or set pooler.mode to session" -}}
+{{- fail "the bus \"postgres\" needs a session of its own in Postgres, which a pooler in the mode \"transaction\" doesn't give. Set bus to nats or leave it out, or set pooler.mode to session" -}}
 {{- end -}}
 {{- end -}}
 {{- if $v.operator.enabled -}}

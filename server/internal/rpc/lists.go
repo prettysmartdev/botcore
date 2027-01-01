@@ -3,7 +3,6 @@ package rpc
 import (
 	"context"
 
-	"connectrpc.com/connect"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
@@ -29,9 +28,8 @@ func threadStatusIn(s botcorev1.ThreadStatus) model.ThreadStatus {
 	return model.ThreadStatus(s.String()) // which the command refuses
 }
 
-func (s *clientServer) ListThreads(ctx context.Context, req *connect.Request[botcorev1.ListThreadsRequest]) (*connect.Response[botcorev1.ListThreadsResponse], error) {
+func (s *clientServer) ListThreads(ctx context.Context, m *botcorev1.ListThreadsRequest) (*botcorev1.ListThreadsResponse, error) {
 	id := caller(ctx)
-	m := req.Msg
 	f := model.ThreadFilter{Runtime: m.GetRuntime(), Status: threadStatusIn(m.GetStatus()), IDPrefix: m.GetIdPrefix()}
 	if m.GetUnder() != nil { // one without tiers is a mistake, and not no filter
 		f.Under = append(model.Scope{}, m.GetUnder().GetTiers()...)
@@ -47,12 +45,12 @@ func (s *clientServer) ListThreads(ctx context.Context, req *connect.Request[bot
 			RuntimeVersion: t.RuntimeVersion, QuestionOpen: t.QuestionOpen, RunnerId: t.Owner, LeaseExpired: t.LeaseExpired,
 			CreatedAt: timestamppb.New(t.CreatedAt), ActiveAt: timestamppb.New(t.ActiveAt)})
 	}
-	return connect.NewResponse(out), nil
+	return out, nil
 }
 
-func (s *clientServer) ListRunners(ctx context.Context, req *connect.Request[botcorev1.ListRunnersRequest]) (*connect.Response[botcorev1.ListRunnersResponse], error) {
+func (s *clientServer) ListRunners(ctx context.Context, req *botcorev1.ListRunnersRequest) (*botcorev1.ListRunnersResponse, error) {
 	id := caller(ctx)
-	list, cerr := s.cmds.ListRunners(ctx, id, int(req.Msg.GetLimit()), req.Msg.GetPageToken())
+	list, cerr := s.cmds.ListRunners(ctx, id, int(req.GetLimit()), req.GetPageToken())
 	if cerr != nil {
 		return nil, toConnect(cerr)
 	}
@@ -67,5 +65,5 @@ func (s *clientServer) ListRunners(ctx context.Context, req *connect.Request[bot
 		}
 		out.Runners = append(out.Runners, runner)
 	}
-	return connect.NewResponse(out), nil
+	return out, nil
 }

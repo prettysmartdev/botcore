@@ -1,6 +1,6 @@
 # Quickstart: Go
 
-From nothing to a first reply from an agent of your own. You need Go 1.26.
+From nothing to a first reply from an agent of your own. You need Go 1.27, for botcore itself. The SDK alone needs 1.26.
 
 > Nothing is released yet. The commands that fetch botcore (`go install`, and `go mod tidy` in the starter) work from the first tag on. Until then, see [Before the first release](#before-the-first-release).
 
@@ -10,7 +10,7 @@ From nothing to a first reply from an agent of your own. You need Go 1.26.
 go install github.com/prettysmartdev/botcore/server/cmd/botcore@latest
 ```
 
-That puts `botcore` into `$(go env GOPATH)/bin`, which has to be on your `PATH`. The [README](../README.md#install) has other ways: a binary, a container and npm.
+That puts `botcore` into `$(go env GOPATH)/bin`, which has to be on your `PATH`. [Install and run botcore](install.md) has other ways: a binary, a container and npm.
 
 ## 2. Start a project
 

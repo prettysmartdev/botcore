@@ -52,14 +52,14 @@ A pod has at most
 database.poolSize + catchUps + 1, and 2 more with the bus "postgres"
 ```
 
-connections, which is 8 + 4 + 1 + 2 = 15. During a rolling update there are two pods more
+connections, which is 8 + 4 + 1 = 13 by default. During a rolling update there are two pods more
 than `maxReplicas`: a new one, and one that stops. So the chart needs
 
 ```
-(maxReplicas + 2) × 15 + 2 + reservedConnections ≤ maxConnections
+(maxReplicas + 2) × 13 + 2 + reservedConnections ≤ maxConnections
 ```
 
-(4 + 2) × 15 + 2 + 5 = 97 of 100 by default. It refuses other values with a message that
+(4 + 2) × 13 + 2 + 5 = 85 of 100 by default. It refuses other values with a message that
 has the numbers.
 
 ## Values
@@ -89,7 +89,7 @@ has the numbers.
 | `database.catchUps` | `null` | Connections for live readers that are behind. `null` is half of `poolSize`. |
 | `database.maxConnections` | `100` | `max_connections` of Postgres, or botcore's part of it. |
 | `database.reservedConnections` | `5` | What is left of them for others. |
-| `bus` | `""` | `postgres` or `poll`. Empty is `postgres`, or `poll` behind a pooler in the mode `transaction`. |
+| `bus` | `""` | `nats`, `postgres` or `poll`. Empty is `nats`, with which the pods connect to each other at port 6222. With the others, live text from another pod comes about a second later. |
 | `pooler.enabled` | `false` | PgBouncer in front of Postgres. |
 | `pooler.image.repository` | `"edoburu/pgbouncer"` | |
 | `pooler.image.tag` | `"v1.26.2-p0"` | |

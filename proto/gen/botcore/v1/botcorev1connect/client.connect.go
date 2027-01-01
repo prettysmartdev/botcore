@@ -5,502 +5,620 @@
 package botcorev1connect
 
 import (
-	connect "connectrpc.com/connect"
+	connect "connectrpc.com/connect/v2"
 	context "context"
-	errors "errors"
 	v1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
-	http "net/http"
-	strings "strings"
+	sync "sync"
 )
-
-// This is a compile-time assertion to ensure that this generated file and the connect package are
-// compatible. If you get a compiler error that this constant is not defined, this code was
-// generated with a version of connect newer than the one compiled into your binary. You can fix the
-// problem by either regenerating this code with an older version of connect or updating the connect
-// version compiled into your binary.
-const _ = connect.IsAtLeastVersion1_13_0
 
 const (
 	// ClientServiceName is the fully-qualified name of the ClientService service.
 	ClientServiceName = "botcore.v1.ClientService"
 )
 
-// These constants are the fully-qualified names of the RPCs defined in this package. They're
-// exposed at runtime as Spec.Procedure and as the final two segments of the HTTP route.
+// These constants are the procedure names of the RPCs defined in this package. They're exposed at
+// runtime as Spec.Procedure and as the final two segments of the HTTP route.
 //
 // Note that these are different from the fully-qualified method names used by
 // google.golang.org/protobuf/reflect/protoreflect. To convert from these constants to
 // reflection-formatted method names, remove the leading slash and convert the remaining slash to a
 // period.
 const (
-	// ClientServiceCreateThreadProcedure is the fully-qualified name of the ClientService's
-	// CreateThread RPC.
+	// ClientServiceCreateThreadProcedure is the procedure name of the ClientService's CreateThread RPC.
 	ClientServiceCreateThreadProcedure = "/botcore.v1.ClientService/CreateThread"
-	// ClientServiceSubmitProcedure is the fully-qualified name of the ClientService's Submit RPC.
+	// ClientServiceSubmitProcedure is the procedure name of the ClientService's Submit RPC.
 	ClientServiceSubmitProcedure = "/botcore.v1.ClientService/Submit"
-	// ClientServiceAnswerProcedure is the fully-qualified name of the ClientService's Answer RPC.
+	// ClientServiceAnswerProcedure is the procedure name of the ClientService's Answer RPC.
 	ClientServiceAnswerProcedure = "/botcore.v1.ClientService/Answer"
-	// ClientServiceCancelProcedure is the fully-qualified name of the ClientService's Cancel RPC.
+	// ClientServiceCancelProcedure is the procedure name of the ClientService's Cancel RPC.
 	ClientServiceCancelProcedure = "/botcore.v1.ClientService/Cancel"
-	// ClientServiceDeleteProcedure is the fully-qualified name of the ClientService's Delete RPC.
+	// ClientServiceDeleteProcedure is the procedure name of the ClientService's Delete RPC.
 	ClientServiceDeleteProcedure = "/botcore.v1.ClientService/Delete"
-	// ClientServiceListEventsProcedure is the fully-qualified name of the ClientService's ListEvents
-	// RPC.
+	// ClientServiceListEventsProcedure is the procedure name of the ClientService's ListEvents RPC.
 	ClientServiceListEventsProcedure = "/botcore.v1.ClientService/ListEvents"
-	// ClientServicePutBotProcedure is the fully-qualified name of the ClientService's PutBot RPC.
+	// ClientServicePutBotProcedure is the procedure name of the ClientService's PutBot RPC.
 	ClientServicePutBotProcedure = "/botcore.v1.ClientService/PutBot"
-	// ClientServiceGetBotProcedure is the fully-qualified name of the ClientService's GetBot RPC.
+	// ClientServiceGetBotProcedure is the procedure name of the ClientService's GetBot RPC.
 	ClientServiceGetBotProcedure = "/botcore.v1.ClientService/GetBot"
-	// ClientServiceSubscribeProcedure is the fully-qualified name of the ClientService's Subscribe RPC.
+	// ClientServiceSubscribeProcedure is the procedure name of the ClientService's Subscribe RPC.
 	ClientServiceSubscribeProcedure = "/botcore.v1.ClientService/Subscribe"
-	// ClientServiceListThreadsProcedure is the fully-qualified name of the ClientService's ListThreads
-	// RPC.
+	// ClientServiceListThreadsProcedure is the procedure name of the ClientService's ListThreads RPC.
 	ClientServiceListThreadsProcedure = "/botcore.v1.ClientService/ListThreads"
-	// ClientServiceListRunnersProcedure is the fully-qualified name of the ClientService's ListRunners
-	// RPC.
+	// ClientServiceListRunnersProcedure is the procedure name of the ClientService's ListRunners RPC.
 	ClientServiceListRunnersProcedure = "/botcore.v1.ClientService/ListRunners"
-	// ClientServiceListTurnsProcedure is the fully-qualified name of the ClientService's ListTurns RPC.
+	// ClientServiceListTurnsProcedure is the procedure name of the ClientService's ListTurns RPC.
 	ClientServiceListTurnsProcedure = "/botcore.v1.ClientService/ListTurns"
-	// ClientServiceListTenantsProcedure is the fully-qualified name of the ClientService's ListTenants
-	// RPC.
+	// ClientServiceListTenantsProcedure is the procedure name of the ClientService's ListTenants RPC.
 	ClientServiceListTenantsProcedure = "/botcore.v1.ClientService/ListTenants"
-	// ClientServiceListRuntimesProcedure is the fully-qualified name of the ClientService's
-	// ListRuntimes RPC.
+	// ClientServiceListRuntimesProcedure is the procedure name of the ClientService's ListRuntimes RPC.
 	ClientServiceListRuntimesProcedure = "/botcore.v1.ClientService/ListRuntimes"
+)
+
+var (
+	clientServiceCreateThreadSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_botcore_v1_client_proto.Services().ByName("ClientService").Methods().ByName("CreateThread"),
+			Procedure:  ClientServiceCreateThreadProcedure,
+		}
+	})
+	clientServiceSubmitSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_botcore_v1_client_proto.Services().ByName("ClientService").Methods().ByName("Submit"),
+			Procedure:  ClientServiceSubmitProcedure,
+		}
+	})
+	clientServiceAnswerSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_botcore_v1_client_proto.Services().ByName("ClientService").Methods().ByName("Answer"),
+			Procedure:  ClientServiceAnswerProcedure,
+		}
+	})
+	clientServiceCancelSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_botcore_v1_client_proto.Services().ByName("ClientService").Methods().ByName("Cancel"),
+			Procedure:  ClientServiceCancelProcedure,
+		}
+	})
+	clientServiceDeleteSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_botcore_v1_client_proto.Services().ByName("ClientService").Methods().ByName("Delete"),
+			Procedure:  ClientServiceDeleteProcedure,
+		}
+	})
+	clientServiceListEventsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_botcore_v1_client_proto.Services().ByName("ClientService").Methods().ByName("ListEvents"),
+			Procedure:  ClientServiceListEventsProcedure,
+		}
+	})
+	clientServicePutBotSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_botcore_v1_client_proto.Services().ByName("ClientService").Methods().ByName("PutBot"),
+			Procedure:  ClientServicePutBotProcedure,
+		}
+	})
+	clientServiceGetBotSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_botcore_v1_client_proto.Services().ByName("ClientService").Methods().ByName("GetBot"),
+			Procedure:  ClientServiceGetBotProcedure,
+		}
+	})
+	clientServiceSubscribeSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeServer,
+			Schema:     v1.File_botcore_v1_client_proto.Services().ByName("ClientService").Methods().ByName("Subscribe"),
+			Procedure:  ClientServiceSubscribeProcedure,
+		}
+	})
+	clientServiceListThreadsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_botcore_v1_client_proto.Services().ByName("ClientService").Methods().ByName("ListThreads"),
+			Procedure:  ClientServiceListThreadsProcedure,
+		}
+	})
+	clientServiceListRunnersSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_botcore_v1_client_proto.Services().ByName("ClientService").Methods().ByName("ListRunners"),
+			Procedure:  ClientServiceListRunnersProcedure,
+		}
+	})
+	clientServiceListTurnsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_botcore_v1_client_proto.Services().ByName("ClientService").Methods().ByName("ListTurns"),
+			Procedure:  ClientServiceListTurnsProcedure,
+		}
+	})
+	clientServiceListTenantsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_botcore_v1_client_proto.Services().ByName("ClientService").Methods().ByName("ListTenants"),
+			Procedure:  ClientServiceListTenantsProcedure,
+		}
+	})
+	clientServiceListRuntimesSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_botcore_v1_client_proto.Services().ByName("ClientService").Methods().ByName("ListRuntimes"),
+			Procedure:  ClientServiceListRuntimesProcedure,
+		}
+	})
 )
 
 // ClientServiceClient is a client for the botcore.v1.ClientService service.
 type ClientServiceClient interface {
-	CreateThread(context.Context, *connect.Request[v1.CreateThreadRequest]) (*connect.Response[v1.CreateThreadResponse], error)
-	Submit(context.Context, *connect.Request[v1.SubmitRequest]) (*connect.Response[v1.SubmitResponse], error)
-	Answer(context.Context, *connect.Request[v1.AnswerRequest]) (*connect.Response[v1.AnswerResponse], error)
-	Cancel(context.Context, *connect.Request[v1.CancelRequest]) (*connect.Response[v1.CancelResponse], error)
-	Delete(context.Context, *connect.Request[v1.DeleteRequest]) (*connect.Response[v1.DeleteResponse], error)
-	ListEvents(context.Context, *connect.Request[v1.ListEventsRequest]) (*connect.Response[v1.ListEventsResponse], error)
-	PutBot(context.Context, *connect.Request[v1.PutBotRequest]) (*connect.Response[v1.PutBotResponse], error)
-	GetBot(context.Context, *connect.Request[v1.GetBotRequest]) (*connect.Response[v1.GetBotResponse], error)
+	CreateThread(context.Context, *v1.CreateThreadRequest) (*v1.CreateThreadResponse, error)
+	Submit(context.Context, *v1.SubmitRequest) (*v1.SubmitResponse, error)
+	Answer(context.Context, *v1.AnswerRequest) (*v1.AnswerResponse, error)
+	Cancel(context.Context, *v1.CancelRequest) (*v1.CancelResponse, error)
+	Delete(context.Context, *v1.DeleteRequest) (*v1.DeleteResponse, error)
+	ListEvents(context.Context, *v1.ListEventsRequest) (*v1.ListEventsResponse, error)
+	PutBot(context.Context, *v1.PutBotRequest) (*v1.PutBotResponse, error)
+	GetBot(context.Context, *v1.GetBotRequest) (*v1.GetBotResponse, error)
 	// Follows the threads that a selector covers, live. All of the selector must
 	// be within the grant. A scope that is wider, or outside, is
 	// ERROR_CODE_DENIED. When the token is revoked, the stream ends with that too.
-	Subscribe(context.Context, *connect.Request[v1.SubscribeRequest]) (*connect.ServerStreamForClient[v1.SubscribeResponse], error)
+	Subscribe(context.Context, *v1.SubscribeRequest) (ClientServiceSubscribeClientStream, error)
 	// Lists threads and what they are doing, a page at a time. It needs the verb
 	// read.
-	ListThreads(context.Context, *connect.Request[v1.ListThreadsRequest]) (*connect.Response[v1.ListThreadsResponse], error)
+	ListThreads(context.Context, *v1.ListThreadsRequest) (*v1.ListThreadsResponse, error)
 	// Lists the runners that are connected, to any instance. Only an administrator
 	// can.
-	ListRunners(context.Context, *connect.Request[v1.ListRunnersRequest]) (*connect.Response[v1.ListRunnersResponse], error)
+	ListRunners(context.Context, *v1.ListRunnersRequest) (*v1.ListRunnersResponse, error)
 	// Lists the turns of a thread with their steps, the newest turn first, a page
 	// at a time. It needs the verb read.
-	ListTurns(context.Context, *connect.Request[v1.ListTurnsRequest]) (*connect.Response[v1.ListTurnsResponse], error)
+	ListTurns(context.Context, *v1.ListTurnsRequest) (*v1.ListTurnsResponse, error)
 	// Lists the names of tenants, with the identifiers that they have in botcore's
 	// metrics, a page at a time. It needs the verb read. A grant covers one tenant,
 	// that of its scope, and the list has no other. Only an administrator gets all.
-	ListTenants(context.Context, *connect.Request[v1.ListTenantsRequest]) (*connect.Response[v1.ListTenantsResponse], error)
+	ListTenants(context.Context, *v1.ListTenantsRequest) (*v1.ListTenantsResponse, error)
 	// The same for runtimes. It needs the verb read. A grant gets those that a thread
 	// of its tenant has or had, and only an administrator gets all.
-	ListRuntimes(context.Context, *connect.Request[v1.ListRuntimesRequest]) (*connect.Response[v1.ListRuntimesResponse], error)
+	ListRuntimes(context.Context, *v1.ListRuntimesRequest) (*v1.ListRuntimesResponse, error)
 }
 
-// NewClientServiceClient constructs a client for the botcore.v1.ClientService service. By default,
-// it uses the Connect protocol with the binary Protobuf Codec, asks for gzipped responses, and
-// sends uncompressed requests. To use the gRPC or gRPC-Web protocols, supply the connect.WithGRPC()
-// or connect.WithGRPCWeb() options.
-//
-// The URL supplied here should be the base URL for the Connect or gRPC server (for example,
-// http://api.acme.com or https://acme.com/grpc).
-func NewClientServiceClient(httpClient connect.HTTPClient, baseURL string, opts ...connect.ClientOption) ClientServiceClient {
-	baseURL = strings.TrimRight(baseURL, "/")
-	clientServiceMethods := v1.File_botcore_v1_client_proto.Services().ByName("ClientService").Methods()
-	return &clientServiceClient{
-		createThread: connect.NewClient[v1.CreateThreadRequest, v1.CreateThreadResponse](
-			httpClient,
-			baseURL+ClientServiceCreateThreadProcedure,
-			connect.WithSchema(clientServiceMethods.ByName("CreateThread")),
-			connect.WithClientOptions(opts...),
-		),
-		submit: connect.NewClient[v1.SubmitRequest, v1.SubmitResponse](
-			httpClient,
-			baseURL+ClientServiceSubmitProcedure,
-			connect.WithSchema(clientServiceMethods.ByName("Submit")),
-			connect.WithClientOptions(opts...),
-		),
-		answer: connect.NewClient[v1.AnswerRequest, v1.AnswerResponse](
-			httpClient,
-			baseURL+ClientServiceAnswerProcedure,
-			connect.WithSchema(clientServiceMethods.ByName("Answer")),
-			connect.WithClientOptions(opts...),
-		),
-		cancel: connect.NewClient[v1.CancelRequest, v1.CancelResponse](
-			httpClient,
-			baseURL+ClientServiceCancelProcedure,
-			connect.WithSchema(clientServiceMethods.ByName("Cancel")),
-			connect.WithClientOptions(opts...),
-		),
-		delete: connect.NewClient[v1.DeleteRequest, v1.DeleteResponse](
-			httpClient,
-			baseURL+ClientServiceDeleteProcedure,
-			connect.WithSchema(clientServiceMethods.ByName("Delete")),
-			connect.WithClientOptions(opts...),
-		),
-		listEvents: connect.NewClient[v1.ListEventsRequest, v1.ListEventsResponse](
-			httpClient,
-			baseURL+ClientServiceListEventsProcedure,
-			connect.WithSchema(clientServiceMethods.ByName("ListEvents")),
-			connect.WithClientOptions(opts...),
-		),
-		putBot: connect.NewClient[v1.PutBotRequest, v1.PutBotResponse](
-			httpClient,
-			baseURL+ClientServicePutBotProcedure,
-			connect.WithSchema(clientServiceMethods.ByName("PutBot")),
-			connect.WithClientOptions(opts...),
-		),
-		getBot: connect.NewClient[v1.GetBotRequest, v1.GetBotResponse](
-			httpClient,
-			baseURL+ClientServiceGetBotProcedure,
-			connect.WithSchema(clientServiceMethods.ByName("GetBot")),
-			connect.WithClientOptions(opts...),
-		),
-		subscribe: connect.NewClient[v1.SubscribeRequest, v1.SubscribeResponse](
-			httpClient,
-			baseURL+ClientServiceSubscribeProcedure,
-			connect.WithSchema(clientServiceMethods.ByName("Subscribe")),
-			connect.WithClientOptions(opts...),
-		),
-		listThreads: connect.NewClient[v1.ListThreadsRequest, v1.ListThreadsResponse](
-			httpClient,
-			baseURL+ClientServiceListThreadsProcedure,
-			connect.WithSchema(clientServiceMethods.ByName("ListThreads")),
-			connect.WithClientOptions(opts...),
-		),
-		listRunners: connect.NewClient[v1.ListRunnersRequest, v1.ListRunnersResponse](
-			httpClient,
-			baseURL+ClientServiceListRunnersProcedure,
-			connect.WithSchema(clientServiceMethods.ByName("ListRunners")),
-			connect.WithClientOptions(opts...),
-		),
-		listTurns: connect.NewClient[v1.ListTurnsRequest, v1.ListTurnsResponse](
-			httpClient,
-			baseURL+ClientServiceListTurnsProcedure,
-			connect.WithSchema(clientServiceMethods.ByName("ListTurns")),
-			connect.WithClientOptions(opts...),
-		),
-		listTenants: connect.NewClient[v1.ListTenantsRequest, v1.ListTenantsResponse](
-			httpClient,
-			baseURL+ClientServiceListTenantsProcedure,
-			connect.WithSchema(clientServiceMethods.ByName("ListTenants")),
-			connect.WithClientOptions(opts...),
-		),
-		listRuntimes: connect.NewClient[v1.ListRuntimesRequest, v1.ListRuntimesResponse](
-			httpClient,
-			baseURL+ClientServiceListRuntimesProcedure,
-			connect.WithSchema(clientServiceMethods.ByName("ListRuntimes")),
-			connect.WithClientOptions(opts...),
-		),
+// NewClientServiceClient constructs a client for the botcore.v1.ClientService service. Multiple
+// service clients may share a single connect.Client.
+func NewClientServiceClient(client *connect.Client) ClientServiceClient {
+	return &clientServiceClient{client: client}
+}
+
+// ClientServiceSubscribeClientStream is the client stream for the ClientService's Subscribe RPC.
+type ClientServiceSubscribeClientStream struct {
+	stream connect.ClientStream
+}
+
+// Receive returns the next response message from the server.
+func (s ClientServiceSubscribeClientStream) Receive() (*v1.SubscribeResponse, error) {
+	var res v1.SubscribeResponse
+	if err := s.stream.Receive(&res); err != nil {
+		return nil, err
 	}
+	return &res, nil
 }
 
-// clientServiceClient implements ClientServiceClient.
-type clientServiceClient struct {
-	createThread *connect.Client[v1.CreateThreadRequest, v1.CreateThreadResponse]
-	submit       *connect.Client[v1.SubmitRequest, v1.SubmitResponse]
-	answer       *connect.Client[v1.AnswerRequest, v1.AnswerResponse]
-	cancel       *connect.Client[v1.CancelRequest, v1.CancelResponse]
-	delete       *connect.Client[v1.DeleteRequest, v1.DeleteResponse]
-	listEvents   *connect.Client[v1.ListEventsRequest, v1.ListEventsResponse]
-	putBot       *connect.Client[v1.PutBotRequest, v1.PutBotResponse]
-	getBot       *connect.Client[v1.GetBotRequest, v1.GetBotResponse]
-	subscribe    *connect.Client[v1.SubscribeRequest, v1.SubscribeResponse]
-	listThreads  *connect.Client[v1.ListThreadsRequest, v1.ListThreadsResponse]
-	listRunners  *connect.Client[v1.ListRunnersRequest, v1.ListRunnersResponse]
-	listTurns    *connect.Client[v1.ListTurnsRequest, v1.ListTurnsResponse]
-	listTenants  *connect.Client[v1.ListTenantsRequest, v1.ListTenantsResponse]
-	listRuntimes *connect.Client[v1.ListRuntimesRequest, v1.ListRuntimesResponse]
-}
-
-// CreateThread calls botcore.v1.ClientService.CreateThread.
-func (c *clientServiceClient) CreateThread(ctx context.Context, req *connect.Request[v1.CreateThreadRequest]) (*connect.Response[v1.CreateThreadResponse], error) {
-	return c.createThread.CallUnary(ctx, req)
-}
-
-// Submit calls botcore.v1.ClientService.Submit.
-func (c *clientServiceClient) Submit(ctx context.Context, req *connect.Request[v1.SubmitRequest]) (*connect.Response[v1.SubmitResponse], error) {
-	return c.submit.CallUnary(ctx, req)
-}
-
-// Answer calls botcore.v1.ClientService.Answer.
-func (c *clientServiceClient) Answer(ctx context.Context, req *connect.Request[v1.AnswerRequest]) (*connect.Response[v1.AnswerResponse], error) {
-	return c.answer.CallUnary(ctx, req)
-}
-
-// Cancel calls botcore.v1.ClientService.Cancel.
-func (c *clientServiceClient) Cancel(ctx context.Context, req *connect.Request[v1.CancelRequest]) (*connect.Response[v1.CancelResponse], error) {
-	return c.cancel.CallUnary(ctx, req)
-}
-
-// Delete calls botcore.v1.ClientService.Delete.
-func (c *clientServiceClient) Delete(ctx context.Context, req *connect.Request[v1.DeleteRequest]) (*connect.Response[v1.DeleteResponse], error) {
-	return c.delete.CallUnary(ctx, req)
-}
-
-// ListEvents calls botcore.v1.ClientService.ListEvents.
-func (c *clientServiceClient) ListEvents(ctx context.Context, req *connect.Request[v1.ListEventsRequest]) (*connect.Response[v1.ListEventsResponse], error) {
-	return c.listEvents.CallUnary(ctx, req)
-}
-
-// PutBot calls botcore.v1.ClientService.PutBot.
-func (c *clientServiceClient) PutBot(ctx context.Context, req *connect.Request[v1.PutBotRequest]) (*connect.Response[v1.PutBotResponse], error) {
-	return c.putBot.CallUnary(ctx, req)
-}
-
-// GetBot calls botcore.v1.ClientService.GetBot.
-func (c *clientServiceClient) GetBot(ctx context.Context, req *connect.Request[v1.GetBotRequest]) (*connect.Response[v1.GetBotResponse], error) {
-	return c.getBot.CallUnary(ctx, req)
-}
-
-// Subscribe calls botcore.v1.ClientService.Subscribe.
-func (c *clientServiceClient) Subscribe(ctx context.Context, req *connect.Request[v1.SubscribeRequest]) (*connect.ServerStreamForClient[v1.SubscribeResponse], error) {
-	return c.subscribe.CallServerStream(ctx, req)
-}
-
-// ListThreads calls botcore.v1.ClientService.ListThreads.
-func (c *clientServiceClient) ListThreads(ctx context.Context, req *connect.Request[v1.ListThreadsRequest]) (*connect.Response[v1.ListThreadsResponse], error) {
-	return c.listThreads.CallUnary(ctx, req)
-}
-
-// ListRunners calls botcore.v1.ClientService.ListRunners.
-func (c *clientServiceClient) ListRunners(ctx context.Context, req *connect.Request[v1.ListRunnersRequest]) (*connect.Response[v1.ListRunnersResponse], error) {
-	return c.listRunners.CallUnary(ctx, req)
-}
-
-// ListTurns calls botcore.v1.ClientService.ListTurns.
-func (c *clientServiceClient) ListTurns(ctx context.Context, req *connect.Request[v1.ListTurnsRequest]) (*connect.Response[v1.ListTurnsResponse], error) {
-	return c.listTurns.CallUnary(ctx, req)
-}
-
-// ListTenants calls botcore.v1.ClientService.ListTenants.
-func (c *clientServiceClient) ListTenants(ctx context.Context, req *connect.Request[v1.ListTenantsRequest]) (*connect.Response[v1.ListTenantsResponse], error) {
-	return c.listTenants.CallUnary(ctx, req)
-}
-
-// ListRuntimes calls botcore.v1.ClientService.ListRuntimes.
-func (c *clientServiceClient) ListRuntimes(ctx context.Context, req *connect.Request[v1.ListRuntimesRequest]) (*connect.Response[v1.ListRuntimesResponse], error) {
-	return c.listRuntimes.CallUnary(ctx, req)
+// Close releases the stream's resources. It is idempotent and is typically deferred to clean up a
+// stream abandoned before io.EOF.
+func (s ClientServiceSubscribeClientStream) Close() error {
+	return s.stream.Close()
 }
 
 // ClientServiceHandler is an implementation of the botcore.v1.ClientService service.
 type ClientServiceHandler interface {
-	CreateThread(context.Context, *connect.Request[v1.CreateThreadRequest]) (*connect.Response[v1.CreateThreadResponse], error)
-	Submit(context.Context, *connect.Request[v1.SubmitRequest]) (*connect.Response[v1.SubmitResponse], error)
-	Answer(context.Context, *connect.Request[v1.AnswerRequest]) (*connect.Response[v1.AnswerResponse], error)
-	Cancel(context.Context, *connect.Request[v1.CancelRequest]) (*connect.Response[v1.CancelResponse], error)
-	Delete(context.Context, *connect.Request[v1.DeleteRequest]) (*connect.Response[v1.DeleteResponse], error)
-	ListEvents(context.Context, *connect.Request[v1.ListEventsRequest]) (*connect.Response[v1.ListEventsResponse], error)
-	PutBot(context.Context, *connect.Request[v1.PutBotRequest]) (*connect.Response[v1.PutBotResponse], error)
-	GetBot(context.Context, *connect.Request[v1.GetBotRequest]) (*connect.Response[v1.GetBotResponse], error)
+	CreateThread(context.Context, *v1.CreateThreadRequest) (*v1.CreateThreadResponse, error)
+	Submit(context.Context, *v1.SubmitRequest) (*v1.SubmitResponse, error)
+	Answer(context.Context, *v1.AnswerRequest) (*v1.AnswerResponse, error)
+	Cancel(context.Context, *v1.CancelRequest) (*v1.CancelResponse, error)
+	Delete(context.Context, *v1.DeleteRequest) (*v1.DeleteResponse, error)
+	ListEvents(context.Context, *v1.ListEventsRequest) (*v1.ListEventsResponse, error)
+	PutBot(context.Context, *v1.PutBotRequest) (*v1.PutBotResponse, error)
+	GetBot(context.Context, *v1.GetBotRequest) (*v1.GetBotResponse, error)
 	// Follows the threads that a selector covers, live. All of the selector must
 	// be within the grant. A scope that is wider, or outside, is
 	// ERROR_CODE_DENIED. When the token is revoked, the stream ends with that too.
-	Subscribe(context.Context, *connect.Request[v1.SubscribeRequest], *connect.ServerStream[v1.SubscribeResponse]) error
+	Subscribe(context.Context, *v1.SubscribeRequest, ClientServiceSubscribeServerStream) error
 	// Lists threads and what they are doing, a page at a time. It needs the verb
 	// read.
-	ListThreads(context.Context, *connect.Request[v1.ListThreadsRequest]) (*connect.Response[v1.ListThreadsResponse], error)
+	ListThreads(context.Context, *v1.ListThreadsRequest) (*v1.ListThreadsResponse, error)
 	// Lists the runners that are connected, to any instance. Only an administrator
 	// can.
-	ListRunners(context.Context, *connect.Request[v1.ListRunnersRequest]) (*connect.Response[v1.ListRunnersResponse], error)
+	ListRunners(context.Context, *v1.ListRunnersRequest) (*v1.ListRunnersResponse, error)
 	// Lists the turns of a thread with their steps, the newest turn first, a page
 	// at a time. It needs the verb read.
-	ListTurns(context.Context, *connect.Request[v1.ListTurnsRequest]) (*connect.Response[v1.ListTurnsResponse], error)
+	ListTurns(context.Context, *v1.ListTurnsRequest) (*v1.ListTurnsResponse, error)
 	// Lists the names of tenants, with the identifiers that they have in botcore's
 	// metrics, a page at a time. It needs the verb read. A grant covers one tenant,
 	// that of its scope, and the list has no other. Only an administrator gets all.
-	ListTenants(context.Context, *connect.Request[v1.ListTenantsRequest]) (*connect.Response[v1.ListTenantsResponse], error)
+	ListTenants(context.Context, *v1.ListTenantsRequest) (*v1.ListTenantsResponse, error)
 	// The same for runtimes. It needs the verb read. A grant gets those that a thread
 	// of its tenant has or had, and only an administrator gets all.
-	ListRuntimes(context.Context, *connect.Request[v1.ListRuntimesRequest]) (*connect.Response[v1.ListRuntimesResponse], error)
+	ListRuntimes(context.Context, *v1.ListRuntimesRequest) (*v1.ListRuntimesResponse, error)
 }
 
-// NewClientServiceHandler builds an HTTP handler from the service implementation. It returns the
-// path on which to mount the handler and the handler itself.
-//
-// By default, handlers support the Connect, gRPC, and gRPC-Web protocols with the binary Protobuf
-// and JSON codecs. They also support gzip compression.
-func NewClientServiceHandler(svc ClientServiceHandler, opts ...connect.HandlerOption) (string, http.Handler) {
-	clientServiceMethods := v1.File_botcore_v1_client_proto.Services().ByName("ClientService").Methods()
-	clientServiceCreateThreadHandler := connect.NewUnaryHandler(
-		ClientServiceCreateThreadProcedure,
-		svc.CreateThread,
-		connect.WithSchema(clientServiceMethods.ByName("CreateThread")),
-		connect.WithHandlerOptions(opts...),
+// RegisterClientServiceHandler registers svc as the botcore.v1.ClientService implementation on
+// server.
+func RegisterClientServiceHandler(server *connect.Server, svc ClientServiceHandler) {
+	adapter := clientServiceHandler{svc: svc}
+	server.Register(
+		connect.Method{Spec: clientServiceCreateThreadSpec(), Handler: adapter.createThread},
+		connect.Method{Spec: clientServiceSubmitSpec(), Handler: adapter.submit},
+		connect.Method{Spec: clientServiceAnswerSpec(), Handler: adapter.answer},
+		connect.Method{Spec: clientServiceCancelSpec(), Handler: adapter.cancel},
+		connect.Method{Spec: clientServiceDeleteSpec(), Handler: adapter.delete},
+		connect.Method{Spec: clientServiceListEventsSpec(), Handler: adapter.listEvents},
+		connect.Method{Spec: clientServicePutBotSpec(), Handler: adapter.putBot},
+		connect.Method{Spec: clientServiceGetBotSpec(), Handler: adapter.getBot},
+		connect.Method{Spec: clientServiceSubscribeSpec(), Handler: adapter.subscribe},
+		connect.Method{Spec: clientServiceListThreadsSpec(), Handler: adapter.listThreads},
+		connect.Method{Spec: clientServiceListRunnersSpec(), Handler: adapter.listRunners},
+		connect.Method{Spec: clientServiceListTurnsSpec(), Handler: adapter.listTurns},
+		connect.Method{Spec: clientServiceListTenantsSpec(), Handler: adapter.listTenants},
+		connect.Method{Spec: clientServiceListRuntimesSpec(), Handler: adapter.listRuntimes},
 	)
-	clientServiceSubmitHandler := connect.NewUnaryHandler(
-		ClientServiceSubmitProcedure,
-		svc.Submit,
-		connect.WithSchema(clientServiceMethods.ByName("Submit")),
-		connect.WithHandlerOptions(opts...),
-	)
-	clientServiceAnswerHandler := connect.NewUnaryHandler(
-		ClientServiceAnswerProcedure,
-		svc.Answer,
-		connect.WithSchema(clientServiceMethods.ByName("Answer")),
-		connect.WithHandlerOptions(opts...),
-	)
-	clientServiceCancelHandler := connect.NewUnaryHandler(
-		ClientServiceCancelProcedure,
-		svc.Cancel,
-		connect.WithSchema(clientServiceMethods.ByName("Cancel")),
-		connect.WithHandlerOptions(opts...),
-	)
-	clientServiceDeleteHandler := connect.NewUnaryHandler(
-		ClientServiceDeleteProcedure,
-		svc.Delete,
-		connect.WithSchema(clientServiceMethods.ByName("Delete")),
-		connect.WithHandlerOptions(opts...),
-	)
-	clientServiceListEventsHandler := connect.NewUnaryHandler(
-		ClientServiceListEventsProcedure,
-		svc.ListEvents,
-		connect.WithSchema(clientServiceMethods.ByName("ListEvents")),
-		connect.WithHandlerOptions(opts...),
-	)
-	clientServicePutBotHandler := connect.NewUnaryHandler(
-		ClientServicePutBotProcedure,
-		svc.PutBot,
-		connect.WithSchema(clientServiceMethods.ByName("PutBot")),
-		connect.WithHandlerOptions(opts...),
-	)
-	clientServiceGetBotHandler := connect.NewUnaryHandler(
-		ClientServiceGetBotProcedure,
-		svc.GetBot,
-		connect.WithSchema(clientServiceMethods.ByName("GetBot")),
-		connect.WithHandlerOptions(opts...),
-	)
-	clientServiceSubscribeHandler := connect.NewServerStreamHandler(
-		ClientServiceSubscribeProcedure,
-		svc.Subscribe,
-		connect.WithSchema(clientServiceMethods.ByName("Subscribe")),
-		connect.WithHandlerOptions(opts...),
-	)
-	clientServiceListThreadsHandler := connect.NewUnaryHandler(
-		ClientServiceListThreadsProcedure,
-		svc.ListThreads,
-		connect.WithSchema(clientServiceMethods.ByName("ListThreads")),
-		connect.WithHandlerOptions(opts...),
-	)
-	clientServiceListRunnersHandler := connect.NewUnaryHandler(
-		ClientServiceListRunnersProcedure,
-		svc.ListRunners,
-		connect.WithSchema(clientServiceMethods.ByName("ListRunners")),
-		connect.WithHandlerOptions(opts...),
-	)
-	clientServiceListTurnsHandler := connect.NewUnaryHandler(
-		ClientServiceListTurnsProcedure,
-		svc.ListTurns,
-		connect.WithSchema(clientServiceMethods.ByName("ListTurns")),
-		connect.WithHandlerOptions(opts...),
-	)
-	clientServiceListTenantsHandler := connect.NewUnaryHandler(
-		ClientServiceListTenantsProcedure,
-		svc.ListTenants,
-		connect.WithSchema(clientServiceMethods.ByName("ListTenants")),
-		connect.WithHandlerOptions(opts...),
-	)
-	clientServiceListRuntimesHandler := connect.NewUnaryHandler(
-		ClientServiceListRuntimesProcedure,
-		svc.ListRuntimes,
-		connect.WithSchema(clientServiceMethods.ByName("ListRuntimes")),
-		connect.WithHandlerOptions(opts...),
-	)
-	return "/botcore.v1.ClientService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case ClientServiceCreateThreadProcedure:
-			clientServiceCreateThreadHandler.ServeHTTP(w, r)
-		case ClientServiceSubmitProcedure:
-			clientServiceSubmitHandler.ServeHTTP(w, r)
-		case ClientServiceAnswerProcedure:
-			clientServiceAnswerHandler.ServeHTTP(w, r)
-		case ClientServiceCancelProcedure:
-			clientServiceCancelHandler.ServeHTTP(w, r)
-		case ClientServiceDeleteProcedure:
-			clientServiceDeleteHandler.ServeHTTP(w, r)
-		case ClientServiceListEventsProcedure:
-			clientServiceListEventsHandler.ServeHTTP(w, r)
-		case ClientServicePutBotProcedure:
-			clientServicePutBotHandler.ServeHTTP(w, r)
-		case ClientServiceGetBotProcedure:
-			clientServiceGetBotHandler.ServeHTTP(w, r)
-		case ClientServiceSubscribeProcedure:
-			clientServiceSubscribeHandler.ServeHTTP(w, r)
-		case ClientServiceListThreadsProcedure:
-			clientServiceListThreadsHandler.ServeHTTP(w, r)
-		case ClientServiceListRunnersProcedure:
-			clientServiceListRunnersHandler.ServeHTTP(w, r)
-		case ClientServiceListTurnsProcedure:
-			clientServiceListTurnsHandler.ServeHTTP(w, r)
-		case ClientServiceListTenantsProcedure:
-			clientServiceListTenantsHandler.ServeHTTP(w, r)
-		case ClientServiceListRuntimesProcedure:
-			clientServiceListRuntimesHandler.ServeHTTP(w, r)
-		default:
-			http.NotFound(w, r)
-		}
-	})
+}
+
+// ClientServiceSubscribeServerStream is the server stream for the ClientService's Subscribe RPC.
+type ClientServiceSubscribeServerStream struct {
+	stream connect.ServerStream
+}
+
+// SendHeaders flushes the response headers without a message. The first Send does this implicitly.
+func (s ClientServiceSubscribeServerStream) SendHeaders() error {
+	return s.stream.SendHeaders()
+}
+
+// Send sends a response message to the client.
+func (s ClientServiceSubscribeServerStream) Send(res *v1.SubscribeResponse) error {
+	return s.stream.Send(res)
 }
 
 // UnimplementedClientServiceHandler returns CodeUnimplemented from all methods.
 type UnimplementedClientServiceHandler struct{}
 
-func (UnimplementedClientServiceHandler) CreateThread(context.Context, *connect.Request[v1.CreateThreadRequest]) (*connect.Response[v1.CreateThreadResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("botcore.v1.ClientService.CreateThread is not implemented"))
+func (UnimplementedClientServiceHandler) CreateThread(context.Context, *v1.CreateThreadRequest) (*v1.CreateThreadResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "botcore.v1.ClientService.CreateThread is not implemented")
 }
 
-func (UnimplementedClientServiceHandler) Submit(context.Context, *connect.Request[v1.SubmitRequest]) (*connect.Response[v1.SubmitResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("botcore.v1.ClientService.Submit is not implemented"))
+func (UnimplementedClientServiceHandler) Submit(context.Context, *v1.SubmitRequest) (*v1.SubmitResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "botcore.v1.ClientService.Submit is not implemented")
 }
 
-func (UnimplementedClientServiceHandler) Answer(context.Context, *connect.Request[v1.AnswerRequest]) (*connect.Response[v1.AnswerResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("botcore.v1.ClientService.Answer is not implemented"))
+func (UnimplementedClientServiceHandler) Answer(context.Context, *v1.AnswerRequest) (*v1.AnswerResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "botcore.v1.ClientService.Answer is not implemented")
 }
 
-func (UnimplementedClientServiceHandler) Cancel(context.Context, *connect.Request[v1.CancelRequest]) (*connect.Response[v1.CancelResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("botcore.v1.ClientService.Cancel is not implemented"))
+func (UnimplementedClientServiceHandler) Cancel(context.Context, *v1.CancelRequest) (*v1.CancelResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "botcore.v1.ClientService.Cancel is not implemented")
 }
 
-func (UnimplementedClientServiceHandler) Delete(context.Context, *connect.Request[v1.DeleteRequest]) (*connect.Response[v1.DeleteResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("botcore.v1.ClientService.Delete is not implemented"))
+func (UnimplementedClientServiceHandler) Delete(context.Context, *v1.DeleteRequest) (*v1.DeleteResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "botcore.v1.ClientService.Delete is not implemented")
 }
 
-func (UnimplementedClientServiceHandler) ListEvents(context.Context, *connect.Request[v1.ListEventsRequest]) (*connect.Response[v1.ListEventsResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("botcore.v1.ClientService.ListEvents is not implemented"))
+func (UnimplementedClientServiceHandler) ListEvents(context.Context, *v1.ListEventsRequest) (*v1.ListEventsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "botcore.v1.ClientService.ListEvents is not implemented")
 }
 
-func (UnimplementedClientServiceHandler) PutBot(context.Context, *connect.Request[v1.PutBotRequest]) (*connect.Response[v1.PutBotResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("botcore.v1.ClientService.PutBot is not implemented"))
+func (UnimplementedClientServiceHandler) PutBot(context.Context, *v1.PutBotRequest) (*v1.PutBotResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "botcore.v1.ClientService.PutBot is not implemented")
 }
 
-func (UnimplementedClientServiceHandler) GetBot(context.Context, *connect.Request[v1.GetBotRequest]) (*connect.Response[v1.GetBotResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("botcore.v1.ClientService.GetBot is not implemented"))
+func (UnimplementedClientServiceHandler) GetBot(context.Context, *v1.GetBotRequest) (*v1.GetBotResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "botcore.v1.ClientService.GetBot is not implemented")
 }
 
-func (UnimplementedClientServiceHandler) Subscribe(context.Context, *connect.Request[v1.SubscribeRequest], *connect.ServerStream[v1.SubscribeResponse]) error {
-	return connect.NewError(connect.CodeUnimplemented, errors.New("botcore.v1.ClientService.Subscribe is not implemented"))
+func (UnimplementedClientServiceHandler) Subscribe(context.Context, *v1.SubscribeRequest, ClientServiceSubscribeServerStream) error {
+	return connect.NewError(connect.CodeUnimplemented, "botcore.v1.ClientService.Subscribe is not implemented")
 }
 
-func (UnimplementedClientServiceHandler) ListThreads(context.Context, *connect.Request[v1.ListThreadsRequest]) (*connect.Response[v1.ListThreadsResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("botcore.v1.ClientService.ListThreads is not implemented"))
+func (UnimplementedClientServiceHandler) ListThreads(context.Context, *v1.ListThreadsRequest) (*v1.ListThreadsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "botcore.v1.ClientService.ListThreads is not implemented")
 }
 
-func (UnimplementedClientServiceHandler) ListRunners(context.Context, *connect.Request[v1.ListRunnersRequest]) (*connect.Response[v1.ListRunnersResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("botcore.v1.ClientService.ListRunners is not implemented"))
+func (UnimplementedClientServiceHandler) ListRunners(context.Context, *v1.ListRunnersRequest) (*v1.ListRunnersResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "botcore.v1.ClientService.ListRunners is not implemented")
 }
 
-func (UnimplementedClientServiceHandler) ListTurns(context.Context, *connect.Request[v1.ListTurnsRequest]) (*connect.Response[v1.ListTurnsResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("botcore.v1.ClientService.ListTurns is not implemented"))
+func (UnimplementedClientServiceHandler) ListTurns(context.Context, *v1.ListTurnsRequest) (*v1.ListTurnsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "botcore.v1.ClientService.ListTurns is not implemented")
 }
 
-func (UnimplementedClientServiceHandler) ListTenants(context.Context, *connect.Request[v1.ListTenantsRequest]) (*connect.Response[v1.ListTenantsResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("botcore.v1.ClientService.ListTenants is not implemented"))
+func (UnimplementedClientServiceHandler) ListTenants(context.Context, *v1.ListTenantsRequest) (*v1.ListTenantsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "botcore.v1.ClientService.ListTenants is not implemented")
 }
 
-func (UnimplementedClientServiceHandler) ListRuntimes(context.Context, *connect.Request[v1.ListRuntimesRequest]) (*connect.Response[v1.ListRuntimesResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("botcore.v1.ClientService.ListRuntimes is not implemented"))
+func (UnimplementedClientServiceHandler) ListRuntimes(context.Context, *v1.ListRuntimesRequest) (*v1.ListRuntimesResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "botcore.v1.ClientService.ListRuntimes is not implemented")
+}
+
+type clientServiceClient struct {
+	client *connect.Client
+}
+
+func (c *clientServiceClient) CreateThread(ctx context.Context, req *v1.CreateThreadRequest) (*v1.CreateThreadResponse, error) {
+	var res v1.CreateThreadResponse
+	if err := c.client.CallUnary(ctx, clientServiceCreateThreadSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *clientServiceClient) Submit(ctx context.Context, req *v1.SubmitRequest) (*v1.SubmitResponse, error) {
+	var res v1.SubmitResponse
+	if err := c.client.CallUnary(ctx, clientServiceSubmitSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *clientServiceClient) Answer(ctx context.Context, req *v1.AnswerRequest) (*v1.AnswerResponse, error) {
+	var res v1.AnswerResponse
+	if err := c.client.CallUnary(ctx, clientServiceAnswerSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *clientServiceClient) Cancel(ctx context.Context, req *v1.CancelRequest) (*v1.CancelResponse, error) {
+	var res v1.CancelResponse
+	if err := c.client.CallUnary(ctx, clientServiceCancelSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *clientServiceClient) Delete(ctx context.Context, req *v1.DeleteRequest) (*v1.DeleteResponse, error) {
+	var res v1.DeleteResponse
+	if err := c.client.CallUnary(ctx, clientServiceDeleteSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *clientServiceClient) ListEvents(ctx context.Context, req *v1.ListEventsRequest) (*v1.ListEventsResponse, error) {
+	var res v1.ListEventsResponse
+	if err := c.client.CallUnary(ctx, clientServiceListEventsSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *clientServiceClient) PutBot(ctx context.Context, req *v1.PutBotRequest) (*v1.PutBotResponse, error) {
+	var res v1.PutBotResponse
+	if err := c.client.CallUnary(ctx, clientServicePutBotSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *clientServiceClient) GetBot(ctx context.Context, req *v1.GetBotRequest) (*v1.GetBotResponse, error) {
+	var res v1.GetBotResponse
+	if err := c.client.CallUnary(ctx, clientServiceGetBotSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *clientServiceClient) Subscribe(ctx context.Context, req *v1.SubscribeRequest) (ClientServiceSubscribeClientStream, error) {
+	stream, err := c.client.CallServerStream(ctx, clientServiceSubscribeSpec(), req)
+	if err != nil {
+		return ClientServiceSubscribeClientStream{}, err
+	}
+	return ClientServiceSubscribeClientStream{stream: stream}, nil
+}
+
+func (c *clientServiceClient) ListThreads(ctx context.Context, req *v1.ListThreadsRequest) (*v1.ListThreadsResponse, error) {
+	var res v1.ListThreadsResponse
+	if err := c.client.CallUnary(ctx, clientServiceListThreadsSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *clientServiceClient) ListRunners(ctx context.Context, req *v1.ListRunnersRequest) (*v1.ListRunnersResponse, error) {
+	var res v1.ListRunnersResponse
+	if err := c.client.CallUnary(ctx, clientServiceListRunnersSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *clientServiceClient) ListTurns(ctx context.Context, req *v1.ListTurnsRequest) (*v1.ListTurnsResponse, error) {
+	var res v1.ListTurnsResponse
+	if err := c.client.CallUnary(ctx, clientServiceListTurnsSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *clientServiceClient) ListTenants(ctx context.Context, req *v1.ListTenantsRequest) (*v1.ListTenantsResponse, error) {
+	var res v1.ListTenantsResponse
+	if err := c.client.CallUnary(ctx, clientServiceListTenantsSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *clientServiceClient) ListRuntimes(ctx context.Context, req *v1.ListRuntimesRequest) (*v1.ListRuntimesResponse, error) {
+	var res v1.ListRuntimesResponse
+	if err := c.client.CallUnary(ctx, clientServiceListRuntimesSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+type clientServiceHandler struct{ svc ClientServiceHandler }
+
+func (h clientServiceHandler) createThread(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.CreateThreadRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.CreateThread(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h clientServiceHandler) submit(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.SubmitRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.Submit(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h clientServiceHandler) answer(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.AnswerRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.Answer(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h clientServiceHandler) cancel(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.CancelRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.Cancel(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h clientServiceHandler) delete(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.DeleteRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.Delete(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h clientServiceHandler) listEvents(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ListEventsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ListEvents(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h clientServiceHandler) putBot(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.PutBotRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.PutBot(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h clientServiceHandler) getBot(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.GetBotRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.GetBot(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h clientServiceHandler) subscribe(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.SubscribeRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	return h.svc.Subscribe(ctx, &req, ClientServiceSubscribeServerStream{stream: stream})
+}
+
+func (h clientServiceHandler) listThreads(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ListThreadsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ListThreads(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h clientServiceHandler) listRunners(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ListRunnersRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ListRunners(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h clientServiceHandler) listTurns(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ListTurnsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ListTurns(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h clientServiceHandler) listTenants(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ListTenantsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ListTenants(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h clientServiceHandler) listRuntimes(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ListRuntimesRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ListRuntimes(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
 }

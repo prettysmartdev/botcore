@@ -10,7 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
+	"reflect"
+
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connectproto"
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
 	"github.com/prettysmartdev/botcore/server/driver/queuetest"
@@ -20,7 +23,6 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/rpc"
-	"reflect"
 )
 
 const token = "token-of-the-tests"
@@ -34,6 +36,7 @@ type server struct {
 	client  botcorev1connect.ClientServiceClient
 	// stop ends the instance before the test does.
 	stop func()
+	app  *command.App
 }
 
 func newServer(t *testing.T, cfg config.Config, o command.AppOptions) *server {
@@ -49,6 +52,7 @@ func newServerOn(t *testing.T, db *dbtest.DB, cfg config.Config, o command.AppOp
 		t.Fatal(err)
 	}
 	usual.LeaseTTL, usual.SweepInterval = 5*time.Second, 50*time.Millisecond
+	usual.BusListen = "127.0.0.1:0" // the instances of a test are on this machine
 	// What the test has set stays.
 	for i, v := range reflect.ValueOf(&cfg).Elem().Fields() {
 		if v.IsZero() {
@@ -61,55 +65,27 @@ func newServerOn(t *testing.T, db *dbtest.DB, cfg config.Config, o command.AppOp
 		t.Fatal(err)
 	}
 	url, stop := startApp(t, app)
-	auth := connect.WithInterceptors(versioned{}, connect.UnaryInterceptorFunc(func(next connect.UnaryFunc) connect.UnaryFunc {
-		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
-			req.Header().Set("Authorization", "Bearer "+token)
-			return next(ctx, req)
-		}
-	}))
+	calls := dial(http.DefaultClient, url, with(http.Header{"Authorization": {"Bearer " + token}}))
 	return &server{
+		app:     app,
 		url:     url,
 		stop:    stop,
 		http:    http.DefaultClient,
-		runtime: botcorev1connect.NewRuntimeServiceClient(http.DefaultClient, url, auth),
-		client:  botcorev1connect.NewClientServiceClient(http.DefaultClient, url, auth),
+		runtime: botcorev1connect.NewRuntimeServiceClient(calls),
+		client:  botcorev1connect.NewClientServiceClient(calls),
 	}
 }
 
 // versioned names the protocol version in every call that names none, as the
 // SDKs do.
-type versioned struct{}
-
-func (versioned) set(h http.Header) {
-	if len(h.Values(rpc.VersionHeader)) == 0 {
-		h.Set(rpc.VersionHeader, command.ProtocolVersion)
+func versioned(next connect.ClientFunc) connect.ClientFunc {
+	return func(ctx context.Context, spec connect.Spec) (connect.ClientStream, error) {
+		info, _ := connect.CallInfoForClientContext(ctx)
+		if len(info.RequestHeader().Values(rpc.VersionHeader)) == 0 {
+			info.RequestHeader().Set(rpc.VersionHeader, command.ProtocolVersion)
+		}
+		return next(ctx, spec)
 	}
-}
-
-func (v versioned) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
-	return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
-		v.set(req.Header())
-		return next(ctx, req)
-	}
-}
-
-func (v versioned) WrapStreamingClient(next connect.StreamingClientFunc) connect.StreamingClientFunc {
-	return func(ctx context.Context, spec connect.Spec) connect.StreamingClientConn {
-		return versionedConn{next(ctx, spec)}
-	}
-}
-
-func (versioned) WrapStreamingHandler(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
-	return next
-}
-
-// versionedConn sets the header with the message, when the caller's own headers
-// are there.
-type versionedConn struct{ connect.StreamingClientConn }
-
-func (c versionedConn) Send(m any) error {
-	versioned{}.set(c.RequestHeader())
-	return c.StreamingClientConn.Send(m)
 }
 
 // serveApp runs the instance and returns its URL.
@@ -154,10 +130,9 @@ func startApp(t *testing.T, app *command.App) (string, func()) {
 
 // runner is the smallest runner: each turn is one pure step and an end.
 func (s *server) runner(ctx context.Context, t *testing.T, id string, slots int) {
-	req := connect.NewRequest(&botcorev1.WorkRequest{RunnerId: id, MaxTurns: int32(slots),
+	req := &botcorev1.WorkRequest{RunnerId: id, MaxTurns: int32(slots),
 		Runtimes: []*botcorev1.RuntimeInfo{{Name: "echo", Version: "1",
-			Capabilities: &botcorev1.Capabilities{Replay: true, Park: true}}}})
-	req.Header().Set("Authorization", "Bearer "+token)
+			Capabilities: &botcorev1.Capabilities{Replay: true, Park: true}}}}
 	stream, err := s.runtime.Work(ctx, req)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -168,8 +143,12 @@ func (s *server) runner(ctx context.Context, t *testing.T, id string, slots int)
 	defer stream.Close()
 	var wg sync.WaitGroup
 	defer wg.Wait()
-	for stream.Receive() {
-		offer := stream.Msg().GetOffer()
+	for {
+		m, err := stream.Receive()
+		if err != nil {
+			return
+		}
+		offer := m.GetOffer()
 		if offer == nil {
 			continue
 		}
@@ -188,8 +167,8 @@ func (s *server) runner(ctx context.Context, t *testing.T, id string, slots int)
 				offer = next
 			}
 			// It keeps nothing warm.
-			if _, err := s.runtime.SaveRefs(ctx, connect.NewRequest(&botcorev1.SaveRefsRequest{
-				Lease: lease, Release: true})); err != nil && ctx.Err() == nil {
+			if _, err := s.runtime.SaveRefs(ctx, &botcorev1.SaveRefsRequest{
+				Lease: lease, Release: true}); err != nil && ctx.Err() == nil {
 				t.Errorf("release: %v", err)
 			}
 		}()
@@ -197,37 +176,37 @@ func (s *server) runner(ctx context.Context, t *testing.T, id string, slots int)
 }
 
 func (s *server) runTurn(ctx context.Context, o *botcorev1.TurnOffer) (*botcorev1.TurnOffer, error) {
-	accepted, err := s.runtime.AcceptTurn(ctx, connect.NewRequest(&botcorev1.AcceptTurnRequest{Lease: o.GetLease(), TurnId: o.GetTurnId(),
-		RuntimeVersion: "1", Capabilities: &botcorev1.Capabilities{Replay: true, Park: true}}))
+	accepted, err := s.runtime.AcceptTurn(ctx, &botcorev1.AcceptTurnRequest{Lease: o.GetLease(), TurnId: o.GetTurnId(),
+		RuntimeVersion: "1", Capabilities: &botcorev1.Capabilities{Replay: true, Park: true}})
 	if err != nil {
 		return nil, err
 	}
-	a := accepted.Msg.GetAssignment()
+	a := accepted.GetAssignment()
 	if a == nil {
-		return accepted.Msg.GetOffer(), nil
+		return accepted.GetOffer(), nil
 	}
-	begin, err := s.runtime.BeginStep(ctx, connect.NewRequest(&botcorev1.BeginStepRequest{
+	begin, err := s.runtime.BeginStep(ctx, &botcorev1.BeginStepRequest{
 		Lease: a.GetLease(), TurnId: a.GetTurn().GetId(), Key: "echo",
-		Step: &botcorev1.BeginStepRequest_Effect{Effect: botcorev1.Effect_EFFECT_PURE}}))
+		Step: &botcorev1.BeginStepRequest_Effect{Effect: botcorev1.Effect_EFFECT_PURE}})
 	if err != nil {
 		return nil, err
 	}
-	if begin.Msg.GetRun() != nil {
+	if begin.GetRun() != nil {
 		text := a.GetTurn().GetInput()[0].GetText()
-		_, err = s.runtime.CommitStep(ctx, connect.NewRequest(&botcorev1.CommitStepRequest{
+		_, err = s.runtime.CommitStep(ctx, &botcorev1.CommitStepRequest{
 			Lease: a.GetLease(), TurnId: a.GetTurn().GetId(), Key: "echo",
 			Result: &botcorev1.StepResult{Result: &botcorev1.StepResult_Value{Value: []byte(`"ok"`)}},
-			Events: []*botcorev1.NewEvent{{Type: "message", Data: []byte(fmt.Sprintf("%q", text))}}}))
+			Events: []*botcorev1.NewEvent{{Type: "message", Data: []byte(fmt.Sprintf("%q", text))}}})
 		if err != nil {
 			return nil, err
 		}
 	}
-	end, err := s.runtime.EndTurn(ctx, connect.NewRequest(&botcorev1.EndTurnRequest{
-		Lease: a.GetLease(), TurnId: a.GetTurn().GetId(), Status: botcorev1.TurnStatus_TURN_STATUS_DONE}))
+	end, err := s.runtime.EndTurn(ctx, &botcorev1.EndTurnRequest{
+		Lease: a.GetLease(), TurnId: a.GetTurn().GetId(), Status: botcorev1.TurnStatus_TURN_STATUS_DONE})
 	if err != nil {
 		return nil, err
 	}
-	return end.Msg.GetOffer(), nil
+	return end.GetOffer(), nil
 }
 
 // events reads a thread's whole log and checks its numbers have no gaps.
@@ -235,13 +214,13 @@ func (s *server) events(ctx context.Context, t *testing.T, thread string) []*bot
 	t.Helper()
 	var all []*botcorev1.Event
 	for {
-		res, err := s.client.ListEvents(ctx, connect.NewRequest(&botcorev1.ListEventsRequest{
-			ThreadId: thread, AfterSeq: int64(len(all))}))
+		res, err := s.client.ListEvents(ctx, &botcorev1.ListEventsRequest{
+			ThreadId: thread, AfterSeq: int64(len(all))})
 		if err != nil {
 			t.Fatalf("list events: %v", err)
 		}
-		all = append(all, res.Msg.GetEvents()...)
-		if int64(len(all)) >= res.Msg.GetLastSeq() {
+		all = append(all, res.GetEvents()...)
+		if int64(len(all)) >= res.GetLastSeq() {
 			break
 		}
 	}
@@ -276,16 +255,16 @@ func TestSweepFinishesEveryTurnWithoutWakes(t *testing.T) {
 	const threads, turns = 20, 3
 	var ids []string
 	for i := range threads {
-		th, err := s.client.CreateThread(ctx, connect.NewRequest(&botcorev1.CreateThreadRequest{
-			Scope: []string{fmt.Sprintf("tenant-%d", i%4)}, Agent: &botcorev1.CreateThreadRequest_Runtime{Runtime: "echo"}}))
+		th, err := s.client.CreateThread(ctx, &botcorev1.CreateThreadRequest{
+			Scope: []string{fmt.Sprintf("tenant-%d", i%4)}, Agent: &botcorev1.CreateThreadRequest_Runtime{Runtime: "echo"}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		ids = append(ids, th.Msg.GetThreadId())
+		ids = append(ids, th.GetThreadId())
 		for n := range turns {
-			_, err := s.client.Submit(ctx, connect.NewRequest(&botcorev1.SubmitRequest{
-				ThreadId: th.Msg.GetThreadId(), Key: fmt.Sprint(n),
-				Input: []*botcorev1.Message{{Role: "user", Text: fmt.Sprint(n)}}}))
+			_, err := s.client.Submit(ctx, &botcorev1.SubmitRequest{
+				ThreadId: th.GetThreadId(), Key: fmt.Sprint(n),
+				Input: []*botcorev1.Message{{Role: "user", Text: fmt.Sprint(n)}}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -319,7 +298,7 @@ func TestErrorsCarryCodes(t *testing.T) {
 			t.Fatalf("not a connect error: %v", err)
 		}
 		for _, d := range ce.Details() {
-			if v, err := d.Value(); err == nil {
+			if v, err := connectproto.UnmarshalErrorDetail(d); err == nil {
 				if ed, ok := v.(*botcorev1.ErrorDetail); ok {
 					return ed.GetCode()
 				}
@@ -328,50 +307,51 @@ func TestErrorsCarryCodes(t *testing.T) {
 		return botcorev1.ErrorCode_ERROR_CODE_UNSPECIFIED
 	}
 	// No token.
-	bare := botcorev1connect.NewClientServiceClient(http.DefaultClient, s.url, connect.WithInterceptors(versioned{}))
-	_, err := bare.ListEvents(ctx, connect.NewRequest(&botcorev1.ListEventsRequest{ThreadId: "x"}))
+	bare := botcorev1connect.NewClientServiceClient(dial(http.DefaultClient, s.url, versioned))
+	_, err := bare.ListEvents(ctx, &botcorev1.ListEventsRequest{ThreadId: "x"})
 	if got := code(err); got != botcorev1.ErrorCode_ERROR_CODE_DENIED {
 		t.Errorf("no token: got %v", got)
 	}
 	// No protocol version, the previous one, which can't be served, and one
 	// from the future.
 	for _, version := range []string{"", "1", "99"} {
-		req := connect.NewRequest(&botcorev1.ListEventsRequest{ThreadId: "x"})
-		req.Header().Set(rpc.VersionHeader, version)
+		req := &botcorev1.ListEventsRequest{ThreadId: "x"}
+		ctx, info := connect.NewClientContext(ctx)
+		info.RequestHeader().Set(rpc.VersionHeader, version)
 		_, err = s.client.ListEvents(ctx, req)
 		if got := code(err); got != botcorev1.ErrorCode_ERROR_CODE_UNSUPPORTED_VERSION {
 			t.Errorf("version %q: got %v", version, got)
 		}
-		dial := connect.NewRequest(&botcorev1.WorkRequest{RunnerId: "old", MaxTurns: 1,
-			Runtimes: []*botcorev1.RuntimeInfo{{Name: "echo", Version: "1"}}})
-		dial.Header().Set("Authorization", "Bearer "+token)
-		dial.Header().Set(rpc.VersionHeader, version)
+		dial := &botcorev1.WorkRequest{RunnerId: "old", MaxTurns: 1,
+			Runtimes: []*botcorev1.RuntimeInfo{{Name: "echo", Version: "1"}}}
+		ctx, info = connect.NewClientContext(ctx)
+		info.RequestHeader().Set(rpc.VersionHeader, version)
 		stream, err := s.runtime.Work(ctx, dial)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if stream.Receive() || code(stream.Err()) != botcorev1.ErrorCode_ERROR_CODE_UNSUPPORTED_VERSION {
-			t.Errorf("work with version %q: got %v", version, stream.Err())
+		if _, err := stream.Receive(); err == nil || code(err) != botcorev1.ErrorCode_ERROR_CODE_UNSUPPORTED_VERSION {
+			t.Errorf("work with version %q: got %v", version, err)
 		}
 		_ = stream.Close()
 	}
-	_, err = s.client.ListEvents(ctx, connect.NewRequest(&botcorev1.ListEventsRequest{ThreadId: "00000000-0000-0000-0000-000000000000"}))
+	_, err = s.client.ListEvents(ctx, &botcorev1.ListEventsRequest{ThreadId: "00000000-0000-0000-0000-000000000000"})
 	if got := code(err); got != botcorev1.ErrorCode_ERROR_CODE_NOT_FOUND {
 		t.Errorf("unknown thread: got %v", got)
 	}
-	_, err = s.client.CreateThread(ctx, connect.NewRequest(&botcorev1.CreateThreadRequest{}))
+	_, err = s.client.CreateThread(ctx, &botcorev1.CreateThreadRequest{})
 	if got := code(err); got != botcorev1.ErrorCode_ERROR_CODE_INVALID {
 		t.Errorf("no scope: got %v", got)
 	}
 	// A write under a lease nobody holds.
-	th, err := s.client.CreateThread(ctx, connect.NewRequest(&botcorev1.CreateThreadRequest{
-		Scope: []string{"acme"}, Agent: &botcorev1.CreateThreadRequest_Runtime{Runtime: "echo"}}))
+	th, err := s.client.CreateThread(ctx, &botcorev1.CreateThreadRequest{
+		Scope: []string{"acme"}, Agent: &botcorev1.CreateThreadRequest_Runtime{Runtime: "echo"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.runtime.SaveRefs(ctx, connect.NewRequest(&botcorev1.SaveRefsRequest{
-		Lease: &botcorev1.Lease{ThreadId: th.Msg.GetThreadId(), Epoch: 7, RunnerId: "ghost"},
-		Refs:  map[string]string{"k": "v"}}))
+	_, err = s.runtime.SaveRefs(ctx, &botcorev1.SaveRefsRequest{
+		Lease: &botcorev1.Lease{ThreadId: th.GetThreadId(), Epoch: 7, RunnerId: "ghost"},
+		Refs:  map[string]string{"k": "v"}})
 	if got := code(err); got != botcorev1.ErrorCode_ERROR_CODE_LEASE_LOST {
 		t.Errorf("stale lease: got %v", got)
 	}

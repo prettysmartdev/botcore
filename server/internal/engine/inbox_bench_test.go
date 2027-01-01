@@ -43,7 +43,7 @@ func BenchmarkAppsSubmit(b *testing.B) {
 			b.Cleanup(e.Close)
 			done := make(chan error, 1)
 			go func() { done <- e.Run(ctx) }()
-			defer func() { cancel(); <-done }()
+			defer func() { cancel(); <-done; e.Close() }()
 			got := make(sent, 1)
 			defer e.Connect(ctx, &dispatch.Runner{ID: "w", MaxTurns: 1, Conn: got, Drop: func() {},
 				Runtimes: map[string]model.RuntimeInfo{"r": {Caps: model.Capabilities{Replay: true}}}})()

@@ -3,6 +3,7 @@ package rpc_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log"
 	"log/slog"
@@ -13,7 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
+	"connectrpc.com/connect/v2/connectproto"
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
 	"github.com/prettysmartdev/botcore/server/internal/await"
@@ -24,16 +27,22 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/rpc"
 )
 
-// with sends the headers with every request, and nothing else.
-func with(header http.Header) connect.ClientOption {
-	return connect.WithInterceptors(versioned{}, connect.UnaryInterceptorFunc(func(next connect.UnaryFunc) connect.UnaryFunc {
-		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+// with sends the headers with every request, and nothing else but the version.
+func with(header http.Header) connect.ClientInterceptor {
+	return func(next connect.ClientFunc) connect.ClientFunc {
+		return versioned(func(ctx context.Context, spec connect.Spec) (connect.ClientStream, error) {
+			info, _ := connect.CallInfoForClientContext(ctx)
 			for k, vs := range header {
-				req.Header()[k] = vs
+				info.RequestHeader().SetValues(k, vs)
 			}
-			return next(ctx, req)
-		}
-	}))
+			return next(ctx, spec)
+		})
+	}
+}
+
+// dial is what a client of a service at a URL makes its calls with.
+func dial(hc *http.Client, url string, with ...connect.ClientInterceptor) *connect.Client {
+	return connect.NewClient(connecthttp.NewTransport(hc, url), with...)
 }
 
 // The headers of a call decide what it may do, on a connection and in memory.
@@ -41,8 +50,8 @@ func TestGrantHeader(t *testing.T) {
 	s := newServer(t, config.Config{}, command.AppOptions{})
 	create := func(header http.Header, scope ...string) botcorev1.ErrorCode {
 		t.Helper()
-		_, err := botcorev1connect.NewClientServiceClient(http.DefaultClient, s.url, with(header)).CreateThread(t.Context(),
-			connect.NewRequest(&botcorev1.CreateThreadRequest{Scope: scope, Agent: &botcorev1.CreateThreadRequest_Runtime{Runtime: "r"}}))
+		_, err := botcorev1connect.NewClientServiceClient(dial(http.DefaultClient, s.url, with(header))).CreateThread(t.Context(),
+			&botcorev1.CreateThreadRequest{Scope: scope, Agent: &botcorev1.CreateThreadRequest_Runtime{Runtime: "r"}})
 		if err == nil {
 			return 0
 		}
@@ -74,10 +83,10 @@ func TestGrantHeader(t *testing.T) {
 
 func errorCode(t *testing.T, err error) botcorev1.ErrorCode {
 	t.Helper()
-	ce, ok := err.(*connect.Error)
-	if ok {
+	var ce *connect.Error
+	if errors.As(err, &ce) {
 		for _, d := range ce.Details() {
-			if v, err := d.Value(); err == nil {
+			if v, err := connectproto.UnmarshalErrorDetail(d); err == nil {
 				if detail, ok := v.(*botcorev1.ErrorDetail); ok {
 					return detail.GetCode()
 				}
@@ -127,25 +136,25 @@ func TestRunnerTokenOverTheWire(t *testing.T) {
 	}
 
 	auth := http.Header{"Authorization": {"Bearer " + runner}}
-	rt := botcorev1connect.NewRuntimeServiceClient(http.DefaultClient, s, with(auth))
-	req := connect.NewRequest(&botcorev1.WorkRequest{RunnerId: "r1", MaxTurns: 5, Runtimes: []*botcorev1.RuntimeInfo{{Name: "r",
-		Capabilities: &botcorev1.Capabilities{Replay: true, Park: true}}}})
-	req.Header().Set("Authorization", "Bearer "+runner)
+	rt := botcorev1connect.NewRuntimeServiceClient(dial(http.DefaultClient, s, with(auth)))
+	req := &botcorev1.WorkRequest{RunnerId: "r1", MaxTurns: 5, Runtimes: []*botcorev1.RuntimeInfo{{Name: "r",
+		Capabilities: &botcorev1.Capabilities{Replay: true, Park: true}}}}
 	stream, err := rt.Work(t.Context(), req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer stream.Close()
-	cl := botcorev1connect.NewClientServiceClient(http.DefaultClient, s, with(auth))
+	cl := botcorev1connect.NewClientServiceClient(dial(http.DefaultClient, s, with(auth)))
 	var lease *botcorev1.Lease
 	for lease == nil {
-		if !stream.Receive() {
-			t.Fatalf("the stream ended before the turn came: %v", stream.Err())
+		m, err := stream.Receive()
+		if err != nil {
+			t.Fatalf("the stream ended before the turn came: %v", err)
 		}
-		lease = stream.Msg().GetOffer().GetLease()
+		lease = m.GetOffer().GetLease()
 	}
 	list := func(id string, l *botcorev1.Lease) error {
-		_, err := cl.ListEvents(t.Context(), connect.NewRequest(&botcorev1.ListEventsRequest{ThreadId: id, Lease: l}))
+		_, err := cl.ListEvents(t.Context(), &botcorev1.ListEventsRequest{ThreadId: id, Lease: l})
 		return err
 	}
 	if err := list(mine, lease); err != nil {
@@ -165,9 +174,18 @@ func TestRunnerTokenOverTheWire(t *testing.T) {
 	}
 	ended := make(chan error, 1)
 	go func() {
-		for stream.Receive() {
+		var streamErr error
+		for {
+			_, err := stream.Receive()
+			if err != nil {
+				streamErr = err
+				break
+			}
 		}
-		ended <- stream.Err()
+		if errors.Is(streamErr, io.EOF) {
+			streamErr = nil
+		}
+		ended <- streamErr
 	}()
 	if err := await.Get(t, "the stream with a revoked token to end", ended); err == nil || errorCode(t, err) != botcorev1.ErrorCode_ERROR_CODE_DENIED {
 		t.Errorf("the stream ended with %v; want denied, which stops the runner", err)
@@ -249,19 +267,17 @@ func TestPanicIsAnInternalError(t *testing.T) {
 		srv.EnableHTTP2 = two
 		srv.StartTLS()
 		auth := with(http.Header{"Authorization": {"Bearer " + token}})
-		runtime := botcorev1connect.NewRuntimeServiceClient(srv.Client(), srv.URL, auth)
-		_, err := runtime.EndTurn(t.Context(), connect.NewRequest(&botcorev1.EndTurnRequest{Lease: &botcorev1.Lease{ThreadId: "th", Epoch: 1, RunnerId: "r"},
-			TurnId: "u", Status: botcorev1.TurnStatus_TURN_STATUS_DONE}))
+		calls := dial(srv.Client(), srv.URL, auth)
+		_, err := botcorev1connect.NewRuntimeServiceClient(calls).EndTurn(t.Context(), &botcorev1.EndTurnRequest{Lease: &botcorev1.Lease{ThreadId: "th", Epoch: 1, RunnerId: "r"},
+			TurnId: "u", Status: botcorev1.TurnStatus_TURN_STATUS_DONE})
 		if got := errorCode(t, err); got != botcorev1.ErrorCode_ERROR_CODE_INTERNAL {
 			t.Errorf("EndTurn with HTTP/2 %v: %v; want an internal error", two, err)
 		}
-		req := connect.NewRequest(&botcorev1.SubscribeRequest{})
-		req.Header().Set("Authorization", "Bearer "+token)
-		stream, err := botcorev1connect.NewClientServiceClient(srv.Client(), srv.URL, auth).Subscribe(t.Context(), req)
+		stream, err := botcorev1connect.NewClientServiceClient(calls).Subscribe(t.Context(), &botcorev1.SubscribeRequest{})
 		if err == nil {
-			for stream.Receive() {
+			for err == nil {
+				_, err = stream.Receive()
 			}
-			err = stream.Err()
 			stream.Close()
 		}
 		if got := errorCode(t, err); got != botcorev1.ErrorCode_ERROR_CODE_INTERNAL {

@@ -14,7 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
 	"github.com/prettysmartdev/botcore/server"
@@ -106,14 +107,25 @@ type pipeAddr struct{}
 func (pipeAddr) Network() string { return "pipe" }
 func (pipeAddr) String() string  { return "pipe" }
 
+// dial makes calls that name the protocol version.
+func dial(hc *http.Client, url string) *connect.Client {
+	return connect.NewClient(connecthttp.NewTransport(hc, url), func(next connect.ClientFunc) connect.ClientFunc {
+		return func(ctx context.Context, spec connect.Spec) (connect.ClientStream, error) {
+			info, _ := connect.CallInfoForClientContext(ctx)
+			info.RequestHeader().Set("Botcore-Protocol-Version", "2")
+			return next(ctx, spec)
+		}
+	})
+}
+
 func create(ctx context.Context, hc *http.Client, url string, header ...string) error {
-	req := connect.NewRequest(&botcorev1.CreateThreadRequest{Scope: []string{"acme"},
-		Agent: &botcorev1.CreateThreadRequest_Runtime{Runtime: "rt"}})
+	req := &botcorev1.CreateThreadRequest{Scope: []string{"acme"},
+		Agent: &botcorev1.CreateThreadRequest_Runtime{Runtime: "rt"}}
+	ctx, info := connect.NewClientContext(ctx)
 	for i := 0; i < len(header); i += 2 {
-		req.Header().Set(header[i], header[i+1])
+		info.RequestHeader().Set(header[i], header[i+1])
 	}
-	req.Header().Set("Botcore-Protocol-Version", "2")
-	_, err := botcorev1connect.NewClientServiceClient(hc, url).CreateThread(ctx, req)
+	_, err := botcorev1connect.NewClientServiceClient(dial(hc, url)).CreateThread(ctx, req)
 	return err
 }
 
@@ -188,19 +200,19 @@ func TestRunEndsOpenCalls(t *testing.T) {
 	s := open(t, nil)
 	stop := run(t, s)
 	hc := piped(t, local(s))
-	hello := connect.NewRequest(&botcorev1.WorkRequest{RunnerId: "r", MaxTurns: 1, Runtimes: []*botcorev1.RuntimeInfo{{Name: "rt"}}})
-	hello.Header().Set("Botcore-Protocol-Version", "2")
-	stream, err := botcorev1connect.NewRuntimeServiceClient(hc, "http://botcore").Work(t.Context(), hello)
+	hello := &botcorev1.WorkRequest{RunnerId: "r", MaxTurns: 1, Runtimes: []*botcorev1.RuntimeInfo{{Name: "rt"}}}
+	stream, err := botcorev1connect.NewRuntimeServiceClient(dial(hc, "http://botcore")).Work(t.Context(), hello)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer stream.Close()
-	if !stream.Receive() {
-		t.Fatal(stream.Err())
+	if _, err := stream.Receive(); err != nil {
+		t.Fatal(err)
 	}
 	ended := make(chan bool)
 	go func() {
-		for stream.Receive() { // a ping, perhaps
+		for err := error(nil); err == nil; { // a ping, perhaps
+			_, err = stream.Receive()
 		}
 		close(ended)
 	}()
@@ -257,27 +269,27 @@ func TestLinesHaveTheTrace(t *testing.T) {
 		t.Fatal(err)
 	}
 	stop := run(t, s)
-	c := botcorev1connect.NewClientServiceClient(piped(t, local(s)), "http://botcore")
+	c := botcorev1connect.NewClientServiceClient(dial(piped(t, local(s)), "http://botcore"))
 	const trace, span = "0af7651916cd43dd8448eb211c80319c", "b7ad6b7169203331"
-	thread, err := c.CreateThread(t.Context(), asked(&botcorev1.CreateThreadRequest{Scope: []string{"acme"}, Agent: &botcorev1.CreateThreadRequest_Runtime{Runtime: "rt"}}))
+	thread, err := c.CreateThread(t.Context(), &botcorev1.CreateThreadRequest{Scope: []string{"acme"}, Agent: &botcorev1.CreateThreadRequest_Runtime{Runtime: "rt"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	id := thread.Msg.GetThreadId()
-	submit := asked(&botcorev1.SubmitRequest{ThreadId: id, Input: []*botcorev1.Message{{Role: "user", Text: "x"}}})
-	submit.Header().Set("traceparent", "00-"+trace+"-"+span+"-01")
-	if _, err := c.Submit(t.Context(), submit); err != nil {
+	id := thread.GetThreadId()
+	traced, info := connect.NewClientContext(t.Context())
+	info.RequestHeader().Set("traceparent", "00-"+trace+"-"+span+"-01")
+	if _, err := c.Submit(traced, &botcorev1.SubmitRequest{ThreadId: id, Input: []*botcorev1.Message{{Role: "user", Text: "x"}}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Cancel(t.Context(), asked(&botcorev1.CancelRequest{Target: &botcorev1.CancelRequest_ThreadId{ThreadId: id}})); err != nil {
+	if _, err := c.Cancel(t.Context(), &botcorev1.CancelRequest{Target: &botcorev1.CancelRequest_ThreadId{ThreadId: id}}); err != nil {
 		t.Fatal(err)
 	}
 	await.Until(t, "the turn to end", func() bool {
-		turns, err := c.ListTurns(t.Context(), asked(&botcorev1.ListTurnsRequest{ThreadId: id}))
+		turns, err := c.ListTurns(t.Context(), &botcorev1.ListTurnsRequest{ThreadId: id})
 		if err != nil {
 			t.Fatal(err)
 		}
-		all := turns.Msg.GetTurns()
+		all := turns.GetTurns()
 		return len(all) == 1 && all[0].GetStatus() == botcorev1.TurnStatus_TURN_STATUS_CANCELLED
 	})
 	if err := stop(); err != nil {
@@ -286,12 +298,6 @@ func TestLinesHaveTheTrace(t *testing.T) {
 	if want := "trace_id=" + trace + " span_id=" + span; strings.Count(log.String(), want) != 1 {
 		t.Errorf("the log has not one line with %s:\n%s", want, &log)
 	}
-}
-
-func asked[T any](m *T) *connect.Request[T] {
-	req := connect.NewRequest(m)
-	req.Header().Set("Botcore-Protocol-Version", "2")
-	return req
 }
 
 var errBroken = errors.New("the queue lost something")

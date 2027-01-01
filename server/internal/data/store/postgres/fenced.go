@@ -91,6 +91,8 @@ func (f *fenced) Append(ctx context.Context, turn, stepKey string, events ...mod
 		)
 		SELECT last_seq FROM t`,
 		f.Thread().ID, nullable(turn), stepKey, len(events), types, ids, data).Scan(&last)
-	f.did.Events = f.did.Events || len(events) > 0
+	if len(events) > 0 {
+		f.did.StoredFor(f.Thread().Scope.Tenant())
+	}
 	return last, err
 }

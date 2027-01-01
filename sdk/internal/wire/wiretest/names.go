@@ -4,8 +4,6 @@ import (
 	"context"
 	"slices"
 
-	"connectrpc.com/connect"
-
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/sdk/internal/wire"
 )
@@ -52,8 +50,7 @@ func (s clientService) listNames(q NameQuery, from *[]wire.KnownName) (some []wi
 	return some, next, nil
 }
 
-func (s clientService) ListTenants(_ context.Context, req *connect.Request[botcorev1.ListTenantsRequest]) (*connect.Response[botcorev1.ListTenantsResponse], error) {
-	m := req.Msg
+func (s clientService) ListTenants(_ context.Context, m *botcorev1.ListTenantsRequest) (*botcorev1.ListTenantsResponse, error) {
 	some, next, err := s.listNames(NameQuery{"ListTenants", m.GetIds(), int(m.GetLimit()), m.GetPageToken()}, &s.names.tenants)
 	if err != nil {
 		return nil, err
@@ -62,11 +59,10 @@ func (s clientService) ListTenants(_ context.Context, req *connect.Request[botco
 	for _, n := range some {
 		out.Tenants = append(out.Tenants, &botcorev1.Tenant{Id: n.ID, Name: n.Name})
 	}
-	return connect.NewResponse(out), nil
+	return out, nil
 }
 
-func (s clientService) ListRuntimes(_ context.Context, req *connect.Request[botcorev1.ListRuntimesRequest]) (*connect.Response[botcorev1.ListRuntimesResponse], error) {
-	m := req.Msg
+func (s clientService) ListRuntimes(_ context.Context, m *botcorev1.ListRuntimesRequest) (*botcorev1.ListRuntimesResponse, error) {
 	some, next, err := s.listNames(NameQuery{"ListRuntimes", m.GetIds(), int(m.GetLimit()), m.GetPageToken()}, &s.names.runtimes)
 	if err != nil {
 		return nil, err
@@ -75,5 +71,5 @@ func (s clientService) ListRuntimes(_ context.Context, req *connect.Request[botc
 	for _, n := range some {
 		out.Runtimes = append(out.Runtimes, &botcorev1.Runtime{Id: n.ID, Name: n.Name})
 	}
-	return connect.NewResponse(out), nil
+	return out, nil
 }

@@ -7,7 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
+	"connectrpc.com/connect/v2/connectproto"
 
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
@@ -25,25 +27,27 @@ type api struct {
 
 // apiOf is the client service for the holder of a token.
 func apiOf(url, version, token string) api {
-	headers := connect.UnaryInterceptorFunc(func(next connect.UnaryFunc) connect.UnaryFunc {
-		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
-			req.Header().Set("Authorization", "Bearer "+token)
-			req.Header().Set(versionHeader, version)
-			return next(ctx, req)
+	headers := func(next connect.ClientFunc) connect.ClientFunc {
+		return func(ctx context.Context, spec connect.Spec) (connect.ClientStream, error) {
+			info, _ := connect.CallInfoForClientContext(ctx)
+			info.RequestHeader().Set("Authorization", "Bearer "+token)
+			info.RequestHeader().Set(versionHeader, version)
+			return next(ctx, spec)
 		}
-	})
-	return api{botcorev1connect.NewClientServiceClient(direct, url, connect.WithInterceptors(headers))}
+	}
+	// No limit for what botcore sends, as in the SDKs.
+	return api{botcorev1connect.NewClientServiceClient(connect.NewClient(connecthttp.NewTransport(direct, url, connecthttp.WithReadMaxBytes(0)), headers))}
 }
 
 // call makes a call, and again while botcore is down. Every call that the suite
 // makes in a scenario that kills botcore is safe to repeat.
-func call[Req, Res any](ctx context.Context, fn func(context.Context, *connect.Request[Req]) (*connect.Response[Res], error), req *Req) (*Res, error) {
+func call[Req, Res any](ctx context.Context, fn func(context.Context, *Req) (*Res, error), req *Req) (*Res, error) {
 	for {
-		res, err := fn(ctx, connect.NewRequest(req))
+		res, err := fn(ctx, req)
 		if err == nil {
-			return res.Msg, nil
+			return res, nil
 		}
-		if connect.IsWireError(err) && connect.CodeOf(err) != connect.CodeUnavailable {
+		if connect.CodeOf(err) != connect.CodeUnavailable { // a broken connection is that too
 			return nil, err
 		}
 		select {
@@ -69,7 +73,7 @@ func codeOf(err error) botcorev1.ErrorCode {
 	var ce *connect.Error
 	if errors.As(err, &ce) {
 		for _, d := range ce.Details() {
-			if v, err := d.Value(); err == nil {
+			if v, err := connectproto.UnmarshalErrorDetail(d); err == nil {
 				if detail, ok := v.(*botcorev1.ErrorDetail); ok {
 					return detail.GetCode()
 				}

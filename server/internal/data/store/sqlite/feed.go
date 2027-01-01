@@ -264,16 +264,23 @@ func (s *Store) TextSteps(ctx context.Context, keys []store.TextKey) ([]store.Te
 		}
 		asked = append(asked, []any{i, k.Lease.Thread, k.Lease.Epoch, k.Lease.Owner, turn, step})
 	}
-	var i, attempt int
+	var attempt int
+	var i *int
 	var scope, root string
-	err := s.reader().Each(ctx, []any{&i, &scope, &root, &attempt}, func() {
-		out[i] = store.TextState{Held: true, Attempt: attempt, Scope: model.ParseScope(scope), Root: root}
+	var seen store.Seen
+	// One statement, so the end of the log and the steps are from one moment.
+	err := s.reader().Each(ctx, []any{&seen.Generation, &seen.Deletes, &seen.At.N, &i, &scope, &root, &attempt}, func() {
+		if i != nil {
+			out[*i] = store.TextState{Held: true, Attempt: attempt, Scope: model.ParseScope(scope), Root: root, Seen: seen}
+		}
 	}, `WITH k AS MATERIALIZED (SELECT value ->> 0 AS at, value ->> 1 AS thread, value ->> 2 AS epoch, value ->> 3 AS owner,
 			value ->> 4 AS turn, value ->> 5 AS step FROM json_each($1))
-		SELECT k.at, t.scope, t.root_id, coalesce((
-			SELECT s.attempts FROM steps s JOIN turns u ON u.id = s.turn_id
-			WHERE u.id = k.turn AND u.thread_id = t.id AND u.status = 'running'
-			  AND s.key = k.step AND s.state = 'begun' AND s.epoch = t.epoch), 0)
-		FROM k CROSS JOIN threads t ON t.id = k.thread AND t.epoch = k.epoch AND t.owner = k.owner`, asked)
+		SELECT h.generation, h.deletes, h.last, s.at, coalesce(s.scope, ''), coalesce(s.root_id, ''), coalesce(s.attempts, 0)
+		FROM (`+feedEnd+`) h LEFT JOIN (
+			SELECT k.at, t.scope, t.root_id, coalesce((
+				SELECT s.attempts FROM steps s JOIN turns u ON u.id = s.turn_id
+				WHERE u.id = k.turn AND u.thread_id = t.id AND u.status = 'running'
+				  AND s.key = k.step AND s.state = 'begun' AND s.epoch = t.epoch), 0) AS attempts
+			FROM k CROSS JOIN threads t ON t.id = k.thread AND t.epoch = k.epoch AND t.owner = k.owner) s`, asked)
 	return out, dbErr(ctx, err)
 }

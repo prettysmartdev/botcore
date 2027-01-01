@@ -90,7 +90,7 @@ Each turn is one trace of OpenTelemetry, from the submit to the last step. [Trac
 
 ## Before the first release
 
-In a clone of this repository, build both packages and the binaries they need. That takes Go 1.26:
+In a clone of this repository, build both packages and the binaries they need. That takes Go 1.27:
 
 ```sh
 make dist npm-packages VERSION=v0.0.0-local.1

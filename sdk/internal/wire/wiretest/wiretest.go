@@ -15,7 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
 
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
@@ -120,8 +121,11 @@ func InMemory(hooks Hooks) *Server {
 		parents: make(map[string][]string),
 	}
 	mux := http.NewServeMux()
-	mux.Handle(botcorev1connect.NewRuntimeServiceHandler(runtimeService{b: scripted{s}}))
-	mux.Handle(botcorev1connect.NewClientServiceHandler(clientService{historyService: historyService{b: scripted{s}}, Server: s}))
+	server := connect.NewServer()
+	botcorev1connect.RegisterRuntimeServiceHandler(server, runtimeService{b: scripted{s}})
+	botcorev1connect.RegisterClientServiceHandler(server, clientService{historyService: historyService{b: scripted{s}}, Server: s})
+	connecthttp.Mount(mux, server, connecthttp.WithReadMaxBytes(0))
+
 	s.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		s.headers = append(s.headers, r.Header.Clone())
@@ -434,22 +438,22 @@ type clientService struct {
 	*Server
 }
 
-func (s clientService) CreateThread(_ context.Context, req *connect.Request[botcorev1.CreateThreadRequest]) (*connect.Response[botcorev1.CreateThreadResponse], error) {
+func (s clientService) CreateThread(_ context.Context, req *botcorev1.CreateThreadRequest) (*botcorev1.CreateThreadResponse, error) {
 	if err := s.enter("CreateThread"); err != nil {
 		return nil, toError(err)
 	}
 	var id string
 	s.record(func() {
 		s.threads = append(s.threads, wire.NewThread{
-			Scope: req.Msg.GetScope(), Labels: req.Msg.GetLabels(), Runtime: req.Msg.GetRuntime(), Bot: req.Msg.GetBot(),
+			Scope: req.GetScope(), Labels: req.GetLabels(), Runtime: req.GetRuntime(), Bot: req.GetBot(),
 		})
 		id = string(ThreadID(len(s.threads)))
 	})
-	return connect.NewResponse(&botcorev1.CreateThreadResponse{ThreadId: id}), nil
+	return &botcorev1.CreateThreadResponse{ThreadId: id}, nil
 }
 
 // Subscribe says that all has come, and nothing else for as long as the reader stays.
-func (s clientService) Subscribe(ctx context.Context, _ *connect.Request[botcorev1.SubscribeRequest], to *connect.ServerStream[botcorev1.SubscribeResponse]) error {
+func (s clientService) Subscribe(ctx context.Context, _ *botcorev1.SubscribeRequest, to botcorev1connect.ClientServiceSubscribeServerStream) error {
 	if err := s.enter("Subscribe"); err != nil {
 		return toError(err)
 	}
@@ -461,50 +465,50 @@ func (s clientService) Subscribe(ctx context.Context, _ *connect.Request[botcore
 	return ctx.Err()
 }
 
-func (s clientService) Submit(_ context.Context, req *connect.Request[botcorev1.SubmitRequest]) (*connect.Response[botcorev1.SubmitResponse], error) {
+func (s clientService) Submit(_ context.Context, req *botcorev1.SubmitRequest) (*botcorev1.SubmitResponse, error) {
 	if err := s.enter("Submit"); err != nil {
 		return nil, toError(err)
 	}
 	res := &botcorev1.SubmitResponse{}
 	s.record(func() {
 		for i, old := range s.submits {
-			if old.Key != "" && old.Key == req.Msg.GetKey() {
+			if old.Key != "" && old.Key == req.GetKey() {
 				res.TurnId, res.Steered = string(TurnID(i+1)), old.Steer
 				return
 			}
 		}
 		sub := wire.Submit{
-			Thread: core.ThreadID(req.Msg.GetThreadId()), Input: fromMessages(req.Msg.GetInput()), Key: req.Msg.GetKey(),
-			Steer: req.Msg.GetMode() == botcorev1.SubmitMode_SUBMIT_MODE_STEER,
+			Thread: core.ThreadID(req.GetThreadId()), Input: fromMessages(req.GetInput()), Key: req.GetKey(),
+			Steer: req.GetMode() == botcorev1.SubmitMode_SUBMIT_MODE_STEER,
 		}
 		s.submits = append(s.submits, sub)
 		res.TurnId, res.Created, res.Steered = string(TurnID(len(s.submits))), true, sub.Steer
 	})
-	return connect.NewResponse(res), nil
+	return res, nil
 }
 
-func (s clientService) Answer(_ context.Context, req *connect.Request[botcorev1.AnswerRequest]) (*connect.Response[botcorev1.AnswerResponse], error) {
+func (s clientService) Answer(_ context.Context, req *botcorev1.AnswerRequest) (*botcorev1.AnswerResponse, error) {
 	if err := s.enter("Answer"); err != nil {
 		return nil, toError(err)
 	}
 	res := &botcorev1.AnswerResponse{Refusal: botcorev1.AnswerRefusal_ANSWER_REFUSAL_ANSWERED}
 	s.record(func() {
-		k := req.Msg.GetThreadId() + "/" + req.Msg.GetTurnId() + "/" + req.Msg.GetKey()
+		k := req.GetThreadId() + "/" + req.GetTurnId() + "/" + req.GetKey()
 		if _, answered := s.stored[k]; !answered {
-			s.stored[k] = wire.Result{Value: req.Msg.GetAnswer()}
-			s.targets = append(s.targets, "answer "+k+" "+string(req.Msg.GetAnswer()))
+			s.stored[k] = wire.Result{Value: req.GetAnswer()}
+			s.targets = append(s.targets, "answer "+k+" "+string(req.GetAnswer()))
 			res.Accepted, res.Refusal = true, botcorev1.AnswerRefusal_ANSWER_REFUSAL_UNSPECIFIED
 		}
 	})
-	return connect.NewResponse(res), nil
+	return res, nil
 }
 
-func (s clientService) Cancel(_ context.Context, req *connect.Request[botcorev1.CancelRequest]) (*connect.Response[botcorev1.CancelResponse], error) {
+func (s clientService) Cancel(_ context.Context, req *botcorev1.CancelRequest) (*botcorev1.CancelResponse, error) {
 	if err := s.enter("Cancel"); err != nil {
 		return nil, toError(err)
 	}
 	var target string
-	switch t := req.Msg.GetTarget().(type) {
+	switch t := req.GetTarget().(type) {
 	case *botcorev1.CancelRequest_TurnId:
 		target = "turn " + t.TurnId
 	case *botcorev1.CancelRequest_ThreadId:
@@ -513,27 +517,27 @@ func (s clientService) Cancel(_ context.Context, req *connect.Request[botcorev1.
 		target = "tree " + t.TreeId
 	}
 	s.record(func() { s.targets = append(s.targets, "cancel "+target) })
-	return connect.NewResponse(&botcorev1.CancelResponse{}), nil
+	return &botcorev1.CancelResponse{}, nil
 }
 
-func (s clientService) Delete(_ context.Context, req *connect.Request[botcorev1.DeleteRequest]) (*connect.Response[botcorev1.DeleteResponse], error) {
+func (s clientService) Delete(_ context.Context, req *botcorev1.DeleteRequest) (*botcorev1.DeleteResponse, error) {
 	if err := s.enter("Delete"); err != nil {
 		return nil, toError(err)
 	}
 	what := "delete thread "
-	if req.Msg.GetTree() {
+	if req.GetTree() {
 		what = "delete tree "
 	}
-	s.record(func() { s.targets = append(s.targets, what+req.Msg.GetThreadId()) })
-	return connect.NewResponse(&botcorev1.DeleteResponse{}), nil
+	s.record(func() { s.targets = append(s.targets, what+req.GetThreadId()) })
+	return &botcorev1.DeleteResponse{}, nil
 }
 
 // PutBot keeps every version, as botcore does.
-func (s clientService) PutBot(_ context.Context, req *connect.Request[botcorev1.PutBotRequest]) (*connect.Response[botcorev1.PutBotResponse], error) {
+func (s clientService) PutBot(_ context.Context, req *botcorev1.PutBotRequest) (*botcorev1.PutBotResponse, error) {
 	if err := s.enter("PutBot"); err != nil {
 		return nil, toError(err)
 	}
-	b := wire.Bot{Name: req.Msg.GetName(), Runtime: req.Msg.GetRuntime(), Refs: req.Msg.GetRefs()}
+	b := wire.Bot{Name: req.GetName(), Runtime: req.GetRuntime(), Refs: req.GetRefs()}
 	created := true
 	s.record(func() {
 		if old, ok := s.bot(b.Name, 0); ok {
@@ -545,20 +549,20 @@ func (s clientService) PutBot(_ context.Context, req *connect.Request[botcorev1.
 			s.bots = append(s.bots, b)
 		}
 	})
-	return connect.NewResponse(&botcorev1.PutBotResponse{Bot: toBot(b), Created: created}), nil
+	return &botcorev1.PutBotResponse{Bot: toBot(b), Created: created}, nil
 }
 
-func (s clientService) GetBot(_ context.Context, req *connect.Request[botcorev1.GetBotRequest]) (*connect.Response[botcorev1.GetBotResponse], error) {
+func (s clientService) GetBot(_ context.Context, req *botcorev1.GetBotRequest) (*botcorev1.GetBotResponse, error) {
 	if err := s.enter("GetBot"); err != nil {
 		return nil, toError(err)
 	}
 	var b wire.Bot
 	var ok bool
-	s.record(func() { b, ok = s.bot(req.Msg.GetName(), int(req.Msg.GetVersion())) })
+	s.record(func() { b, ok = s.bot(req.GetName(), int(req.GetVersion())) })
 	if !ok {
 		return nil, toError(core.ErrNotFound)
 	}
-	return connect.NewResponse(&botcorev1.GetBotResponse{Bot: toBot(b)}), nil
+	return &botcorev1.GetBotResponse{Bot: toBot(b)}, nil
 }
 
 // bot finds a version, or the newest for 0. The caller holds the lock.

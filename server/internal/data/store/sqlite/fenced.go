@@ -77,7 +77,7 @@ func (f *fenced) Append(ctx context.Context, turn, stepKey string, events ...mod
 			f.Thread().Scope.Tenant(), ops.Optional(turn), stepKey, e.Type, e.ID, e.Data); err != nil {
 			return 0, err
 		}
-		f.did.Events = true
+		f.did.StoredFor(f.Thread().Scope.Tenant())
 	}
 	return last, nil
 }

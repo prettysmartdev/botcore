@@ -510,10 +510,27 @@ func testTextSteps(t *suite) {
 	} {
 		keys, want = append(keys, store.TextKey{Lease: c.l, Turn: c.turn, Step: c.key}), append(want, c.want)
 	}
+	head := func() store.Page {
+		t.Helper()
+		p, err := t.s.Tail(t.ctx, model.Position{}, 0)
+		t.ok(err)
+		return p
+	}
+	before := head()
 	got, err := t.s.TextSteps(t.ctx, keys)
+	after := head()
 	t.ok(err)
 	t.equal(len(got), len(want))
+	// All that it found, it found in one look at the store, between the two reads
+	// of the log's end.
+	seen := got[0].Seen
+	if seen.Generation != before.Generation || seen.Deletes != before.Deletes || seen.At.Before(before.End) || after.End.Before(seen.At) {
+		t.Errorf("it saw %+v, between the ends %+v and %+v of the log", seen, before, after)
+	}
 	for i := range want {
+		if want[i].Held {
+			want[i].Seen = seen
+		}
 		if !reflect.DeepEqual(got[i], want[i]) {
 			t.Errorf("key %d, %+v: %+v; want %+v", i, keys[i], got[i], want[i])
 		}
@@ -521,6 +538,32 @@ func testTextSteps(t *suite) {
 	got, err = t.s.TextSteps(t.ctx, nil)
 	t.ok(err)
 	t.equal(len(got), 0)
+
+	// What is stored after a look is not before the place that it saw, and a look
+	// after it has seen it. The same goes for a delete.
+	t.fenced(below, func(f store.Fenced) {
+		_, err := f.Append(t.ctx, belowTurn, "k", model.NewEvent{Type: "later"})
+		t.ok(err)
+	})
+	page, err := t.s.Tail(t.ctx, model.Position{}, 10000)
+	t.ok(err)
+	last := page.Events[len(page.Events)-1]
+	t.equal(last.Type, "later")
+	if last.At.Before(seen.At) {
+		t.Errorf("an event at %+v was stored after a look that saw the log up to %+v", last.At, seen.At)
+	}
+	await.Until(t, "a look that has seen the event", func() bool {
+		got, err := t.s.TextSteps(t.ctx, keys[:1])
+		t.ok(err)
+		return !got[0].Seen.At.Before(last.At)
+	})
+	gone, err := t.s.CreateThread(t.ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: "r"})
+	t.ok(err)
+	t.ok(t.s.Delete(t.ctx, gone.ID, false))
+	got, err = t.s.TextSteps(t.ctx, keys[:1])
+	t.ok(err)
+	t.equal(got[0].Seen.Deletes, seen.Deletes+1)
+	t.equal(got[0].Seen.Deletes, head().Deletes)
 
 	// The loss of the thread counts from its commit.
 	t.release(l, true)

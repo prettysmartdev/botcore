@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -90,7 +91,11 @@ func (s *failingSender) Send(ctx context.Context, payload string) error {
 // two is a pair of engines on one Postgres that find nothing by themselves: every
 // sweep, poll and lease is an hour away. So what one learns of the other came over
 // the bus.
-func two(t *testing.T) (a, b *rig, onB *looks) {
+func two(t *testing.T) (a, b *rig, onB *looks) { return twoOn(t, "") }
+
+// twoOn is two with the bus of that name between them. Without a name it is the
+// one that botcore chooses.
+func twoOn(t *testing.T, name string) (a, b *rig, onB *looks) {
 	t.Helper()
 	t.Parallel()
 	db := dbtest.Postgres(t)
@@ -100,13 +105,13 @@ func two(t *testing.T) (a, b *rig, onB *looks) {
 	on := func(db *dbtest.DB) (*rig, *looks) {
 		st := &looks{Store: db.Store}
 		e, err := engine.New(st, engine.Filled(engine.Options{LeaseTTL: time.Hour, SweepInterval: time.Hour, PollInterval: time.Hour, Workers: 4,
-			MaxAttempts: 3, Tree: model.DefaultTreeLimits, Logger: slog.New(slog.DiscardHandler)}))
+			Bus: name, MaxAttempts: 3, Tree: model.DefaultTreeLimits, Logger: slog.New(slog.DiscardHandler)}))
 		if err != nil {
 			t.Fatal(err)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		done := make(chan error, 1)
-		go func() { done <- e.Run(ctx) }()
+		done, ended := make(chan error, 1), make(chan struct{})
+		go func() { done <- e.Run(ctx); close(ended) }()
 		t.Cleanup(func() {
 			cancel()
 			if err := <-done; err != nil {
@@ -114,11 +119,14 @@ func two(t *testing.T) (a, b *rig, onB *looks) {
 			}
 			e.Close()
 		})
-		return &rig{T: t, ctx: ctx, db: db, st: st, e: e}, st
+		return &rig{T: t, ctx: ctx, db: db, st: st, e: e, stop: cancel, ended: ended}, st
 	}
 	a, _ = on(db)
 	b, onB = on(db.Another(t))
 	await.Until(a, "both to listen", func() bool {
+		if name == "" {
+			return a.e.BusStatus().Connected == 2 && b.e.BusStatus().Connected == 2
+		}
 		var n int
 		db.Row(t, []any{&n}, `SELECT count(*) FROM pg_stat_activity WHERE application_name = 'botcore_' || md5(current_schema()) || '/listen' AND query ILIKE 'LISTEN%'`)
 		return n == 2
@@ -134,6 +142,10 @@ func (rn *runner) cancelOf(turnID string) {
 	if w := rn.next(); w.Cancel == nil || w.Cancel.Turn != turnID {
 		rn.Fatalf("runner %s was sent %+v; want the cancel of turn %s", rn.id, w, turnID)
 	}
+	if rn.cancelled == nil {
+		rn.cancelled = map[string]bool{}
+	}
+	rn.cancelled[turnID] = true
 }
 
 func TestCancelReachesARunnerElsewhere(t *testing.T) {
@@ -283,6 +295,36 @@ func TestDeleteEndsAReaderElsewhere(t *testing.T) {
 	}
 }
 
+// An instance stops, and a last call deletes a thread after its Run has ended.
+// The bus still carries that to the other instance, which looks at the database
+// once an hour here.
+func TestLastCallIsHeardElsewhere(t *testing.T) {
+	for _, name := range []string{"", "postgres"} {
+		t.Run(cmp.Or(name, "nats"), func(t *testing.T) {
+			a, b, _ := twoOn(t, name)
+			thread, _ := a.submit("nobody has this one")
+			_, done := b.follow(model.Selector{Thread: thread})
+			a.stop()
+			await.Get(t, "the instance to stop", a.ended)
+			// The call takes its time. An instance that finds another one gone looks at
+			// the database once, and that is over by then.
+			time.Sleep(1500 * time.Millisecond)
+			a.ok(a.e.Delete(context.Background(), thread, false))
+			a.e.Flush(context.Background())
+			// At once, and not when the other instance looks because this one has been
+			// gone for a while.
+			select {
+			case err := <-done:
+				if !errors.Is(err, model.ErrNotFound) {
+					t.Errorf("it ended with %v; want ErrNotFound", err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Error("the other instance did not hear of the last call")
+			}
+		})
+	}
+}
+
 // listen hears what goes over the bus until the test ends. The function that it
 // returns says whether a message with the kind has come. All of them hold nothing
 // but a sender and kinds.
@@ -321,7 +363,7 @@ func (r *rig) listen() (said func(letter string) func() bool) {
 
 // A submit waits at one instance, and another one decides it.
 func TestSubmitDecidedElsewhere(t *testing.T) {
-	a, b, _ := two(t)
+	a, b, _ := twoOn(t, "postgres")
 	said := a.listen()
 	a.st.(*looks).movesNone.Store(true)
 	thread := a.thread("agent")
@@ -356,7 +398,7 @@ func TestSubmitDecidedElsewhere(t *testing.T) {
 // of the other get it from the log. And no notification says more than that
 // something of a kind happened.
 func TestNoticesHoldNoIDs(t *testing.T) {
-	a, b, _ := two(t)
+	a, b, _ := twoOn(t, "postgres")
 	said := a.listen()
 
 	acme := model.Selector{Under: model.Scope{"acme"}}
@@ -398,7 +440,7 @@ func TestNoticesHoldNoIDs(t *testing.T) {
 // reader and no runner sees anything of it, and an instance looks at the database
 // no more often than the limit.
 func TestForgedNotices(t *testing.T) {
-	a, b, onB := two(t)
+	a, b, onB := twoOn(t, "postgres")
 	reader, _ := b.follow(model.Selector{Under: model.Scope{"acme"}})
 	rn := b.connect("r1", "agent", "v1", 1)
 	thread, id := a.submit("agent")

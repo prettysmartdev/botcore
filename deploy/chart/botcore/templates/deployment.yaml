@@ -62,6 +62,16 @@ spec:
             {{- end }}
             - name: BOTCORE_BUS
               value: {{ include "botcore.bus" . }}
+            {{- if eq (include "botcore.bus" .) "nats" }}
+            - name: BOTCORE_BUS_LISTEN
+              value: ":6222"
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: BOTCORE_BUS_ADVERTISE
+              value: $(POD_IP):6222
+            {{- end }}
             - name: BOTCORE_LISTEN
               value: ":8080"
             - name: BOTCORE_OPS_LISTEN
@@ -97,6 +107,11 @@ spec:
             - name: ops
               containerPort: 9090
               protocol: TCP
+            {{- if eq (include "botcore.bus" .) "nats" }}
+            - name: bus
+              containerPort: 6222
+              protocol: TCP
+            {{- end }}
           # botcore opens its ports once it has reached the database. It waits 30 seconds for
           # that. After them the process ends with an error and is started again.
           startupProbe:

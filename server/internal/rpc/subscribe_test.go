@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
 	"github.com/prettysmartdev/botcore/server/internal/await"
@@ -22,60 +22,66 @@ import (
 
 func (s *server) thread(ctx context.Context, t *testing.T, tiers ...string) string {
 	t.Helper()
-	th, err := s.client.CreateThread(ctx, connect.NewRequest(&botcorev1.CreateThreadRequest{
-		Scope: tiers, Agent: &botcorev1.CreateThreadRequest_Runtime{Runtime: "echo"}}))
+	th, err := s.client.CreateThread(ctx, &botcorev1.CreateThreadRequest{
+		Scope: tiers, Agent: &botcorev1.CreateThreadRequest_Runtime{Runtime: "echo"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return th.Msg.GetThreadId()
+	return th.GetThreadId()
 }
 
 func (s *server) submit(ctx context.Context, t *testing.T, thread, text string) string {
 	t.Helper()
-	res, err := s.client.Submit(ctx, connect.NewRequest(&botcorev1.SubmitRequest{ThreadId: thread,
-		Input: []*botcorev1.Message{{Role: "user", Text: text}}}))
+	res, err := s.client.Submit(ctx, &botcorev1.SubmitRequest{ThreadId: thread,
+		Input: []*botcorev1.Message{{Role: "user", Text: text}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return res.Msg.GetTurnId()
+	return res.GetTurnId()
 }
 
 // subscribe opens a stream. Its messages come through the channel, which is
 // closed after the last one. The returned function waits for that and says why the
-// stream ended: Err may not be called while Receive runs.
+// stream ended.
 func (s *server) subscribe(ctx context.Context, t *testing.T, req *botcorev1.SubscribeRequest) (<-chan *botcorev1.SubscribeResponse, func() error) {
 	t.Helper()
-	r := connect.NewRequest(req)
-	r.Header().Set("Authorization", "Bearer "+token)
-	stream, err := s.client.Subscribe(ctx, r)
+	stream, err := s.client.Subscribe(ctx, req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, ended := make(chan *botcorev1.SubscribeResponse, 1000), make(chan struct{})
+	out, ended := make(chan *botcorev1.SubscribeResponse, 1000), make(chan error, 1)
 	go func() {
-		defer close(ended)
 		defer close(out)
-		for stream.Receive() {
-			out <- stream.Msg()
+		for {
+			m, err := stream.Receive()
+			if err != nil {
+				ended <- err
+				return
+			}
+			out <- m
 		}
 	}()
 	return out, func() error {
 		select {
-		case <-ended:
-			return stream.Err()
+		case err := <-ended:
+			ended <- err
+			return err
 		case <-time.After(60 * time.Second):
 			return errors.New("the stream didn't end")
 		}
 	}
 }
 
-// awaitListeners waits until two instances listen on the database.
-func awaitListeners(t *testing.T, db *dbtest.DB) {
+// awaitListeners waits until the instances hear each other.
+func awaitListeners(t *testing.T, instances ...*server) {
 	t.Helper()
-	await.Until(t, "both instances to listen", func() bool {
-		var n int
-		db.Row(t, []any{&n}, `SELECT count(*) FROM pg_stat_activity WHERE application_name = 'botcore_' || md5(current_schema()) || '/listen' AND query ILIKE 'LISTEN%'`)
-		return n >= 2
+	await.Until(t, "the instances to hear each other", func() bool {
+		for _, i := range instances {
+			if _, _, connected := i.app.Bus(); connected != len(instances) {
+				return false
+			}
+		}
+		return true
 	})
 }
 
@@ -191,12 +197,12 @@ func TestSubscribeRefuses(t *testing.T) {
 			t.Errorf("%s: %v; want %v", name, failure(), tc.want)
 		}
 	}
-	bare, err := s.client.Subscribe(ctx, connect.NewRequest(&botcorev1.SubscribeRequest{Selector: under("a")}))
+	bare, err := botcorev1connect.NewClientServiceClient(dial(http.DefaultClient, s.url, versioned)).Subscribe(ctx, &botcorev1.SubscribeRequest{Selector: under("a")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bare.Receive() || connect.CodeOf(bare.Err()) != connect.CodeUnauthenticated {
-		t.Errorf("without a token: %v", bare.Err())
+	if _, err := bare.Receive(); connect.CodeOf(err) != connect.CodeUnauthenticated {
+		t.Errorf("without a token: %v", err)
 	}
 }
 
@@ -216,21 +222,22 @@ func TestSubscribersGetNoRefs(t *testing.T) {
 	in, _ := s.subscribe(ctx, t, &botcorev1.SubscribeRequest{Selector: under("acme")})
 	next(t, in)
 	refs := map[string]string{"key": secret}
-	_, err := s.client.PutBot(ctx, connect.NewRequest(&botcorev1.PutBotRequest{Name: "b", Runtime: "echo", Refs: refs}))
+	_, err := s.client.PutBot(ctx, &botcorev1.PutBotRequest{Name: "b", Runtime: "echo", Refs: refs})
 	ok(err)
-	th, err := s.client.CreateThread(ctx, connect.NewRequest(&botcorev1.CreateThreadRequest{Scope: []string{"acme"},
-		Agent: &botcorev1.CreateThreadRequest_Bot{Bot: "b"}}))
+	th, err := s.client.CreateThread(ctx, &botcorev1.CreateThreadRequest{Scope: []string{"acme"},
+		Agent: &botcorev1.CreateThreadRequest_Bot{Bot: "b"}})
 	ok(err)
-	work := connect.NewRequest(&botcorev1.WorkRequest{RunnerId: "r", MaxTurns: 1, Runtimes: []*botcorev1.RuntimeInfo{{Name: "echo",
-		Capabilities: &botcorev1.Capabilities{Replay: true, Park: true}}}})
-	work.Header().Set("Authorization", "Bearer "+token)
+	work := &botcorev1.WorkRequest{RunnerId: "r", MaxTurns: 1, Runtimes: []*botcorev1.RuntimeInfo{{Name: "echo",
+		Capabilities: &botcorev1.Capabilities{Replay: true, Park: true}}}}
 	stream, err := s.runtime.Work(ctx, work)
 	ok(err)
 	defer stream.Close()
-	turn := s.submit(ctx, t, th.Msg.GetThreadId(), "go")
+	turn := s.submit(ctx, t, th.GetThreadId(), "go")
 	var a *botcorev1.Assignment
-	for a == nil && stream.Receive() {
-		if o := stream.Msg().GetOffer(); o != nil {
+	for a == nil {
+		m, err := stream.Receive()
+		ok(err)
+		if o := m.GetOffer(); o != nil {
 			a = s.accept(t, o, &botcorev1.Capabilities{Replay: true, Park: true})
 		}
 	}
@@ -238,19 +245,19 @@ func TestSubscribersGetNoRefs(t *testing.T) {
 		t.Fatalf("the runner got refs %v", a.GetThread().GetRefs())
 	}
 	pure := &botcorev1.BeginStepRequest_Effect{Effect: botcorev1.Effect_EFFECT_PURE}
-	_, err = s.runtime.BeginStep(ctx, connect.NewRequest(&botcorev1.BeginStepRequest{Lease: a.GetLease(), TurnId: turn, Key: "s", Step: pure}))
+	_, err = s.runtime.BeginStep(ctx, &botcorev1.BeginStepRequest{Lease: a.GetLease(), TurnId: turn, Key: "s", Step: pure})
 	ok(err)
-	_, err = s.runtime.StreamText(ctx, connect.NewRequest(&botcorev1.StreamTextRequest{Lease: a.GetLease(), TurnId: turn, StepKey: "s", Text: "early", Early: true}))
+	_, err = s.runtime.StreamText(ctx, &botcorev1.StreamTextRequest{Lease: a.GetLease(), TurnId: turn, StepKey: "s", Text: "early", Early: true})
 	ok(err)
-	_, err = s.runtime.CommitStep(ctx, connect.NewRequest(&botcorev1.CommitStepRequest{Lease: a.GetLease(), TurnId: turn, Key: "s",
-		Result: &botcorev1.StepResult{Result: &botcorev1.StepResult_Value{Value: []byte(`1`)}}, Refs: refs}))
+	_, err = s.runtime.CommitStep(ctx, &botcorev1.CommitStepRequest{Lease: a.GetLease(), TurnId: turn, Key: "s",
+		Result: &botcorev1.StepResult{Result: &botcorev1.StepResult_Value{Value: []byte(`1`)}}, Refs: refs})
 	ok(err)
-	_, err = s.runtime.SaveRefs(ctx, connect.NewRequest(&botcorev1.SaveRefsRequest{Lease: a.GetLease(), Refs: refs}))
+	_, err = s.runtime.SaveRefs(ctx, &botcorev1.SaveRefsRequest{Lease: a.GetLease(), Refs: refs})
 	ok(err)
-	_, err = s.runtime.BeginStep(ctx, connect.NewRequest(&botcorev1.BeginStepRequest{Lease: a.GetLease(), TurnId: turn, Key: "child",
-		Step: &botcorev1.BeginStepRequest_Spawn{Spawn: &botcorev1.SpawnSpec{Runtime: "echo", Refs: refs}}}))
+	_, err = s.runtime.BeginStep(ctx, &botcorev1.BeginStepRequest{Lease: a.GetLease(), TurnId: turn, Key: "child",
+		Step: &botcorev1.BeginStepRequest_Spawn{Spawn: &botcorev1.SpawnSpec{Runtime: "echo", Refs: refs}}})
 	ok(err)
-	_, err = s.runtime.EndTurn(ctx, connect.NewRequest(&botcorev1.EndTurnRequest{Lease: a.GetLease(), TurnId: turn, Status: botcorev1.TurnStatus_TURN_STATUS_DONE}))
+	_, err = s.runtime.EndTurn(ctx, &botcorev1.EndTurnRequest{Lease: a.GetLease(), TurnId: turn, Status: botcorev1.TurnStatus_TURN_STATUS_DONE})
 	ok(err)
 	var seen []string
 	for last := ""; last != model.EventTurnEnded; {
@@ -270,8 +277,7 @@ func TestSubscribersGetNoRefs(t *testing.T) {
 
 // The bus tells an instance of what happened at another: that there is work
 // for its runner, that its runner's turn was cancelled, and that there is text in
-// the log for its readers. Early text stays at the instance that the runner sent it
-// to. The sweep and the heartbeats would take an hour here.
+// the log for its readers. Early text reaches the readers of both. The sweep and the heartbeats would take an hour here.
 func TestInstancesTellEachOther(t *testing.T) {
 	db := dbtest.Open(t)
 	if db.Pool() == nil {
@@ -281,7 +287,7 @@ func TestInstancesTellEachOther(t *testing.T) {
 	defer cancel()
 	slow := config.Config{SweepInterval: time.Hour, LeaseTTL: time.Hour, PollInterval: time.Hour}
 	a, b := newServerOn(t, db, slow, command.AppOptions{}), newServerOn(t, db.Another(t), slow, command.AppOptions{})
-	awaitListeners(t, db)
+	awaitListeners(t, a, b)
 	// The runner has a token of its own, which is a part of its name in the
 	// database.
 	log := slog.New(slog.DiscardHandler)
@@ -294,16 +300,15 @@ func TestInstancesTellEachOther(t *testing.T) {
 	if cerr != nil {
 		t.Fatal(cerr)
 	}
-	b.runtime = botcorev1connect.NewRuntimeServiceClient(http.DefaultClient, b.url, with(http.Header{"Authorization": {"Bearer " + runner}}))
-	work := connect.NewRequest(&botcorev1.WorkRequest{RunnerId: "r", MaxTurns: 1, Runtimes: []*botcorev1.RuntimeInfo{{Name: "echo"}}})
-	work.Header().Set("Authorization", "Bearer "+runner)
+	b.runtime = botcorev1connect.NewRuntimeServiceClient(dial(http.DefaultClient, b.url, with(http.Header{"Authorization": {"Bearer " + runner}})))
+	work := &botcorev1.WorkRequest{RunnerId: "r", MaxTurns: 1, Runtimes: []*botcorev1.RuntimeInfo{{Name: "echo"}}}
 	stream, err := b.runtime.Work(ctx, work)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer stream.Close()
-	if !stream.Receive() { // the ping that says that the runner is known
-		t.Fatal(stream.Err())
+	if _, err := stream.Receive(); err != nil { // the ping that says that the runner is known
+		t.Fatal(err)
 	}
 	// A turn that wasn't submitted yet, so that no wake can come from
 	// connecting.
@@ -317,24 +322,25 @@ func TestInstancesTellEachOther(t *testing.T) {
 	turn := a.submit(ctx, t, th, "go")
 	var as *botcorev1.Assignment
 	for as == nil {
-		if !stream.Receive() {
-			t.Fatal(stream.Err())
+		m, err := stream.Receive()
+		if err != nil {
+			t.Fatal(err)
 		}
-		if o := stream.Msg().GetOffer(); o != nil {
+		if o := m.GetOffer(); o != nil {
 			as = b.accept(t, o, nil)
 		}
 	}
 	if e, _ := nextEvent(t, in); e.GetType() != model.EventTurnStarted {
 		t.Fatalf("event %v", e)
 	}
-	if _, err := b.runtime.BeginStep(ctx, connect.NewRequest(&botcorev1.BeginStepRequest{Lease: as.GetLease(), TurnId: turn, Key: "k",
-		Step: &botcorev1.BeginStepRequest_Effect{Effect: botcorev1.Effect_EFFECT_PURE}})); err != nil {
+	if _, err := b.runtime.BeginStep(ctx, &botcorev1.BeginStepRequest{Lease: as.GetLease(), TurnId: turn, Key: "k",
+		Step: &botcorev1.BeginStepRequest_Effect{Effect: botcorev1.Effect_EFFECT_PURE}}); err != nil {
 		t.Fatal(err)
 	}
 	text := func(text string, early bool) {
 		t.Helper()
-		if _, err := b.runtime.StreamText(ctx, connect.NewRequest(&botcorev1.StreamTextRequest{Lease: as.GetLease(), TurnId: turn,
-			StepKey: "k", Text: text, Early: early})); err != nil {
+		if _, err := b.runtime.StreamText(ctx, &botcorev1.StreamTextRequest{Lease: as.GetLease(), TurnId: turn,
+			StepKey: "k", Text: text, Early: early}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -347,12 +353,18 @@ func TestInstancesTellEachOther(t *testing.T) {
 			break
 		}
 	}
+	// The reader at the other instance has it as well, over the bus.
+	for {
+		if early := next(t, in).GetEarlyText(); early != nil {
+			if early.GetText() != "hello" || early.GetThreadId() != th || early.GetTurnId() != turn || early.GetStepKey() != "k" || early.GetAttempt() != 1 {
+				t.Fatalf("early text at the other instance %v", early)
+			}
+			break
+		}
+	}
 	text("hello world", false)
 	for {
 		m := next(t, in)
-		if m.GetEarlyText() != nil {
-			t.Fatalf("the reader at the other instance got %v", m)
-		}
 		if m.GetEvent().GetType() == model.EventStepText {
 			if !strings.Contains(string(m.GetEvent().GetData()), `"hello world"`) {
 				t.Fatalf("the stored text is %s", m.GetEvent().GetData())
@@ -360,14 +372,15 @@ func TestInstancesTellEachOther(t *testing.T) {
 			break
 		}
 	}
-	if _, err := a.client.Cancel(ctx, connect.NewRequest(&botcorev1.CancelRequest{Target: &botcorev1.CancelRequest_TurnId{TurnId: turn}})); err != nil {
+	if _, err := a.client.Cancel(ctx, &botcorev1.CancelRequest{Target: &botcorev1.CancelRequest_TurnId{TurnId: turn}}); err != nil {
 		t.Fatal(err)
 	}
 	for {
-		if !stream.Receive() {
-			t.Fatal(errors.Join(errors.New("the runner didn't hear of the cancel"), stream.Err()))
+		m, err := stream.Receive()
+		if err != nil {
+			t.Fatal(errors.Join(errors.New("the runner didn't hear of the cancel"), err))
 		}
-		if stream.Msg().GetCancel().GetTurnId() == turn {
+		if m.GetCancel().GetTurnId() == turn {
 			return
 		}
 	}
@@ -382,7 +395,7 @@ func TestFreedSlotIsUsedAtOnce(t *testing.T) {
 	}
 	slow := config.Config{SweepInterval: time.Hour, LeaseTTL: time.Hour, PollInterval: time.Hour}
 	a, b := newServerOn(t, db, slow, command.AppOptions{}), newServerOn(t, db.Another(t), slow, command.AppOptions{})
-	awaitListeners(t, db)
+	awaitListeners(t, a, b)
 	caps := &botcorev1.Capabilities{Replay: true, Park: true}
 	work := b.workWith(t, "r", 1, caps)
 	assigned := func(turn string) *botcorev1.Lease {
@@ -419,21 +432,22 @@ func TestWithdrawnOfferGoesElsewhere(t *testing.T) {
 	}
 	slow := config.Config{SweepInterval: time.Hour, LeaseTTL: time.Hour, PollInterval: time.Hour}
 	a, b := newServerOn(t, db, slow, command.AppOptions{}), newServerOn(t, db.Another(t), slow, command.AppOptions{})
-	awaitListeners(t, db)
+	awaitListeners(t, a, b)
 	ctx, leave := context.WithCancel(t.Context())
 	defer leave()
-	req := connect.NewRequest(&botcorev1.WorkRequest{RunnerId: "gone", MaxTurns: 1, Runtimes: []*botcorev1.RuntimeInfo{{Name: "echo", Version: "1"}}})
-	req.Header().Set("Authorization", "Bearer "+token)
+	req := &botcorev1.WorkRequest{RunnerId: "gone", MaxTurns: 1, Runtimes: []*botcorev1.RuntimeInfo{{Name: "echo", Version: "1"}}}
 	stream, err := a.runtime.Work(ctx, req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	thread := a.thread(t.Context(), t, "acme")
 	turn := a.submit(t.Context(), t, thread, "go")
-	for stream.Receive() && stream.Msg().GetOffer() == nil {
+	var got *botcorev1.WorkResponse
+	for err == nil && got.GetOffer() == nil {
+		got, err = stream.Receive()
 	}
-	if stream.Msg().GetOffer().GetTurnId() != turn {
-		t.Fatalf("no offer came: %v", stream.Err())
+	if got.GetOffer().GetTurnId() != turn {
+		t.Fatalf("no offer came: %v", err)
 	}
 	caps := &botcorev1.Capabilities{}
 	work := b.workWith(t, "next", 2, caps)

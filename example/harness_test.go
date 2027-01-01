@@ -108,7 +108,8 @@ func (p *proc) start() (started bool, err error) {
 		return false, nil
 	}
 	cmd := exec.Command(p.path, p.args...)
-	cmd.Env = append(append(os.Environ(), "EXAMPLE_END_WITH_STDIN=1"), p.env...)
+	// Several instances are on this machine, and each wants a port for the bus.
+	cmd.Env = append(append(os.Environ(), "EXAMPLE_END_WITH_STDIN=1", "BOTCORE_BUS_LISTEN=127.0.0.1:0"), p.env...)
 	if p.addr != nil {
 		cmd.Env = append(cmd.Env, "BOTCORE_LISTEN="+p.addr.String())
 	}
@@ -169,7 +170,8 @@ type envOptions struct {
 	instances int
 	leaseTTL  time.Duration
 	attempts  int
-	env       []string // more settings for botcore
+	env       []string   // more settings for botcore
+	each      [][]string // optional; more for each instance, by its number
 	// embedded starts cmd/embedded, which is botcore and the example runner in
 	// one process, instead of botcore.
 	embedded bool
@@ -236,6 +238,9 @@ func tryEnv(t *testing.T, o envOptions) (*env, error) {
 			env: append([]string{"BOTCORE_DATABASE_URL=" + e.dsn, "BOTCORE_TOKEN=" + e.token,
 				"BOTCORE_LEASE_TTL=" + o.leaseTTL.String(), "BOTCORE_SWEEP_INTERVAL=100ms",
 				"BOTCORE_MAX_ATTEMPTS=" + fmt.Sprint(o.attempts), "EXAMPLE_SERVICES_URL=" + e.svcURL}, o.env...)}
+		if i < len(o.each) {
+			p.env = append(p.env, o.each[i]...)
+		}
 		p.run(t)
 		e.botcores = append(e.botcores, p)
 		if err := addr.Await(p.process(), serving); err != nil {

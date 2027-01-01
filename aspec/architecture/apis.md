@@ -100,7 +100,7 @@ message Lease {
   - A repeated `CommitStep` for a finished step changes nothing and is a success, whatever it carries. Its first outcome stays.
   - Once the work of a `once` step is done, the SDKs repeat `CommitStep` until botcore answers, with a success or a definite refusal, or the lease is lost or the runner's time to stop is over. `internal` counts as definite after a minute of nothing else. For other steps they give up after about as long as a lease lasts.
 - `BeginStep` with `rerun` says that the runner ran the step before under the same lease, and that it failed. It counts as a new attempt. Without it, a repeated call is the same attempt, because an answer may have been lost.
-- `StreamText` stores the text of a step from where the last stored piece ended, at least once a second and before the step commits. With `early`, the piece is not stored. It only goes to the live readers of the instance that gets the call, after a check that the runner still holds the thread, and is `lease_lost` otherwise. The SDK sends that at once and then every 100 ms, and doesn't repeat it.
+- `StreamText` stores the text of a step from where the last stored piece ended, at least once a second and before the step commits. With `early`, the piece is not stored. It only goes to the live readers, after a check that the runner still holds the thread, and is `lease_lost` otherwise. With the bus `nats` it reaches those at every instance, and with another one those at the instance that gets the call. The SDK sends that at once and then every 100 ms, and doesn't repeat it.
   - A repeat of a piece is safe: botcore leaves out what it has stored.
   - The last text of a `once` step is repeated for a minute at most, whatever the fault, and for about 5 seconds if the turn has to stop. Then the SDKs commit the step without it. A refusal with `invalid` is stored as the step's failure instead.
 - `Ask`, `Spawn`, `Join` and `Steer` in the SDK are journaled steps carried by the same calls.
@@ -197,7 +197,7 @@ Pages, the same for all of them:
 | Message | Cursor | Meaning |
 |---|---|---|
 | `event` | yes | A stored event. A reader passes types that it doesn't know through. |
-| `early_text` | no | `thread_id`, `turn_id`, `step_key`, `attempt`, `offset` and `text`. Text that isn't stored yet, only at the instance that the runner sent it to. The same text follows in a `step.text` event. |
+| `early_text` | no | `thread_id`, `turn_id`, `step_key`, `attempt`, `offset` and `text`. Text that isn't stored yet. With the bus `nats` it comes at every instance, and with another one only at the instance that the runner sent it to. It can be missing. The same text follows in a `step.text` event. |
 | `checkpoint` | yes | Nothing new. It is the first message, comes when the reader has caught up (`live`), and every 10 seconds of quiet. `live` is false while botcore can't read the log, or while an open transaction of botcore's own holds back something that is stored. Another one with `live` follows when that is over. |
 | `reload` | yes | The reader's cursor is from an older generation. It drops what it has and reads its threads again with "read a page". |
 

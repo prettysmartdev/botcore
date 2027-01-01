@@ -5,7 +5,9 @@ go 1.26.0
 require github.com/prettysmartdev/botcore/sdk v0.0.0
 
 require (
+	connectrpc.com/connect/v2 v2.2.0 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
+	github.com/coder/websocket v1.8.17 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
@@ -16,7 +18,6 @@ require (
 )
 
 require (
-	connectrpc.com/connect v1.21.1 // indirect
 	github.com/BurntSushi/toml v1.6.0
 	github.com/prettysmartdev/botcore/proto v0.0.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect

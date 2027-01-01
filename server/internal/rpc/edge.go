@@ -2,7 +2,6 @@ package rpc
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
 	"errors"
 	"io"
@@ -12,7 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connectgzip"
+	"connectrpc.com/connect/v2/connecthttp"
 	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
 	"github.com/prettysmartdev/botcore/server/internal/command"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
@@ -26,7 +27,7 @@ type edge struct {
 	next   http.Handler
 	access *command.Access
 	limits config.Limits
-	errs   *connect.ErrorWriter
+	errs   *connecthttp.ErrorWriter
 }
 
 func (e *edge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -79,6 +80,9 @@ const (
 // rest of the body is read and dropped, for one that reads after it. HTTP/2 can
 // end one request without the connection.
 func (e *edge) refuse(w http.ResponseWriter, r *http.Request, b *body, cerr *command.Error) {
+	if cerr.Code == command.CodeUnauthenticated {
+		w.Header().Set(authenticate, bearer)
+	}
 	// If an answer can't be written, the caller has gone.
 	small := r.ContentLength >= 0 && r.ContentLength <= unreadMost && !b.over()
 	if r.ProtoMajor != 1 || small || b.conn.EnableFullDuplex() != nil {
@@ -196,7 +200,7 @@ func (b *body) Read(p []byte) (int, error) {
 		_ = b.conn.SetReadDeadline(time.Time{})
 	}
 	if errors.Is(err, os.ErrDeadlineExceeded) {
-		err = connect.NewError(connect.CodeDeadlineExceeded, errors.New("sending the request took too long"))
+		err = connect.NewError(connect.CodeDeadlineExceeded, "sending the request took too long")
 	}
 	return n, err
 }
@@ -209,21 +213,23 @@ func (b *body) Close() error {
 	return b.ReadCloser.Close()
 }
 
-// unpacking makes the handlers unpack gzip up to a limit, and stop there.
-func unpacking(most int) connect.HandlerOption {
-	return connect.WithCompression("gzip",
-		func() connect.Decompressor { return &unpacker{quota: quota{most: most}} },
-		func() connect.Compressor { return gzip.NewWriter(io.Discard) })
+// unpacking is gzip that is unpacked up to a limit, and no further.
+type unpacking struct {
+	*connectgzip.Compressor
+	most int
+}
+
+func (u unpacking) Decompress(from io.Reader) (io.ReadCloser, error) {
+	r, err := u.Compressor.Decompress(from)
+	if err != nil {
+		return nil, err
+	}
+	return &unpacker{r, quota{most: u.most}}, nil
 }
 
 type unpacker struct {
-	gz gzip.Reader
+	io.ReadCloser
 	quota
 }
 
-func (u *unpacker) Read(p []byte) (int, error) { return u.from(&u.gz, p) }
-func (u *unpacker) Close() error               { return u.gz.Close() }
-func (u *unpacker) Reset(r io.Reader) error {
-	u.read = 0
-	return u.gz.Reset(r)
-}
+func (u *unpacker) Read(p []byte) (int, error) { return u.from(u.ReadCloser, p) }

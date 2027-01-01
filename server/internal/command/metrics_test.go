@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/prettysmartdev/botcore/server/internal/engine/bus/bustest"
 	"log/slog"
 	"maps"
 	"regexp"
@@ -286,8 +287,16 @@ type event struct {
 	happens  func(*metricsRig)
 }
 
+func onPostgresBus(c *config.Config, _ *AppOptions) { c.Bus = "postgres" }
+
+// onHub puts an instance on a bus in memory.
+func onHub(hub *bustest.Hub) func(*config.Config, *AppOptions) {
+	return func(c *config.Config, o *AppOptions) { c.Bus, o.carrier = "nats", hub.Join() }
+}
+
 // events are what the metrics are about. Each has a database of its own.
 func events() []event {
+	hub := &bustest.Hub{}
 	return []event{
 		{what: "a turn", moves: []string{"botcore_turns_submitted_total", "botcore_turns_started_total", "botcore_turns_ended_total",
 			"botcore_turn_queue_seconds", "botcore_turn_run_seconds", "botcore_step_attempts_total", "botcore_steps_total",
@@ -543,8 +552,9 @@ func events() []event {
 		{what: "a store without a neighbour", moves: []string{"botcore_bus_listening"},
 			happens: func(r *metricsRig) { r.until("botcore_bus_listening", is(1)) }},
 		{what: "two instances", postgres: true, moves: []string{"botcore_bus_sent_total", "botcore_bus_received_total", "botcore_bus_reconnects_total", "botcore_bus_fallbacks_total"},
+			change: onPostgresBus,
 			happens: func(r *metricsRig) {
-				other := newMetricsRig(r.T, r.db, nil)
+				other := newMetricsRig(r.T, r.db, onPostgresBus)
 				other.moved = r.moved
 				r.until("botcore_bus_listening", is(1))
 				other.until("botcore_bus_listening", is(1))
@@ -558,6 +568,24 @@ func events() []event {
 				// Both call the same tenant the same, and count its turns once each.
 				r.until("botcore_turns_unfinished", is(1), r.tenant())
 				other.until("botcore_turns_unfinished", is(1), r.tenant())
+			}},
+		{what: "two instances that pass messages on", postgres: true, moves: []string{"botcore_bus_sent_bytes_total", "botcore_bus_received_bytes_total",
+			"botcore_bus_dropped_total", "botcore_bus_instances_connected", "botcore_bus_instances_alive"},
+			change: onHub(hub),
+			happens: func(r *metricsRig) {
+				other := newMetricsRig(r.T, r.db, onHub(hub))
+				other.moved = r.moved
+				for _, i := range []*metricsRig{r, other} {
+					i.until("botcore_bus_instances_connected", is(2))
+					i.until("botcore_bus_instances_alive", is(2))
+				}
+				r.submit(r.thread(markNobody, markTenant))
+				r.until("botcore_bus_sent_bytes_total", some)
+				other.until("botcore_bus_received_bytes_total", some)
+				// Somebody on the bus who doesn't have the key of the installation.
+				hub.Inject(bustest.Message{Data: []byte("a message of " + markTenant)})
+				hub.Inject(bustest.Message{Data: nil})
+				r.until("botcore_bus_dropped_total", some, "reason=stranger")
 			}},
 		{what: "a write that takes long", postgres: true, moves: []string{"botcore_feed_oldest_transaction_seconds"},
 			happens: func(r *metricsRig) {
