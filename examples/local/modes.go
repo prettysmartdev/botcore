@@ -21,6 +21,9 @@ type start struct {
 	// id is the mode as the harness calls it. Empty leaves the choice to the
 	// harness's own settings.
 	id string
+	// session is the ACP mode that each session is set to when it is opened. Empty sets
+	// none.
+	session string
 	// warning is there if the agent doesn't ask about every change.
 	warning string
 	// off says why the agent can't start in the mode that was asked for. It then
@@ -60,17 +63,18 @@ var claudeDoes = map[string]string{
 	"bypassPermissions": "it changes files and runs commands, and nothing is asked",
 }
 
-// claudeStart is the mode of Claude Code. Its adapter reads permissions.defaultMode
-// from the settings of the thread's directory, which win over those in the home, and
-// takes "bypassPermissions" only from the home.
+// claudeStart is the mode of Claude Code. Without a variable, the thread's directory
+// gets permissions.defaultMode in its settings, which win over those in the home. With
+// one, each session is also set to the mode when it is opened: a thread that is there
+// would go on in the mode it had last, and the adapter takes "bypassPermissions" from no
+// directory's settings.
 func claudeStart() (start, error) {
 	mode, from, err := chosen("claude")
 	if err != nil {
 		return start{}, err
 	}
 	file := claudeSettings()
-	own := claudeMode(file)
-	field := "permissions.defaultMode in " + file
+	own, noBypass := claudeMode(file)
 	ask := "Start with CLAUDE_MODE=ask to be asked"
 	switch mode {
 	case "":
@@ -78,24 +82,26 @@ func claudeStart() (start, error) {
 			return start{id: "default"}, nil
 		}
 		if does := claudeDoes[own]; does != "" {
-			return start{warning: warn("claude", own, does, field, "Change it there, or start with CLAUDE_MODE=ask")}, nil
+			return start{warning: warn("claude", own, does, "permissions.defaultMode in "+file, "Change it there, or start with CLAUDE_MODE=ask")}, nil
 		}
 		return start{}, nil
 	case "ask":
-		return start{id: "default"}, nil
+		return start{id: "default", session: "default"}, nil
 	case "plan":
-		return start{id: "plan"}, nil
+		return start{id: "plan", session: "plan"}, nil
 	case "auto":
-		return start{id: "auto", warning: warn("claude", "auto", claudeDoes["auto"], from, ask)}, nil
+		return start{id: "auto", session: "auto", warning: warn("claude", "auto", claudeDoes["auto"], from, ask)}, nil
 	}
 	const id = "bypassPermissions"
-	if own != id {
-		return start{off: fmt.Sprintf(`%s=yolo: Claude Code's adapter takes that mode only from your own settings. Set permissions.defaultMode to %q in %s, or choose ask, plan or auto`, from, id, file)}, nil
-	}
-	if os.Geteuid() == 0 && os.Getenv("IS_SANDBOX") == "" {
+	switch {
+	case os.Geteuid() == 0 && os.Getenv("IS_SANDBOX") == "":
 		return start{off: from + "=yolo: Claude Code doesn't have that mode for root. Choose ask, plan or auto"}, nil
+	case noBypass:
+		return start{off: fmt.Sprintf("%s=yolo: permissions.disableBypassPermissionsMode in %s turns that mode off. Choose ask, plan or auto", from, file)}, nil
 	}
-	return start{warning: warn("claude", id, claudeDoes[id], from+" and "+field, ask)}, nil
+	// The directory's settings say "default": what the session isn't set to doesn't run
+	// without questions.
+	return start{id: "default", session: id, warning: warn("claude", id, claudeDoes[id], from, ask)}, nil
 }
 
 // claudeSettings is the file of the person's own settings of Claude Code.
@@ -105,19 +111,21 @@ func claudeSettings() string {
 }
 
 // claudeMode is the mode that the person's own settings name, as the adapter reads
-// it. Empty if they name none that it knows: it then starts in "auto" by itself.
-func claudeMode(file string) string {
+// it, and whether they turn the mode without questions off. The mode is empty if they
+// name none that the adapter knows: it then starts in "auto" by itself.
+func claudeMode(file string) (mode string, noBypass bool) {
 	var settings struct {
 		Permissions struct {
 			DefaultMode string `json:"defaultMode"`
+			NoBypass    string `json:"disableBypassPermissionsMode"`
 		} `json:"permissions"`
 	}
 	data, err := os.ReadFile(file)
 	if err != nil || json.Unmarshal(data, &settings) != nil {
-		return ""
+		return "", false
 	}
 	return map[string]string{"auto": "auto", "default": "default", "manual": "default", "acceptedits": "acceptEdits", "dontask": "dontAsk",
-		"plan": "plan", "bypasspermissions": "bypassPermissions", "bypass": "bypassPermissions"}[strings.ToLower(strings.TrimSpace(settings.Permissions.DefaultMode))]
+		"plan": "plan", "bypasspermissions": "bypassPermissions", "bypass": "bypassPermissions"}[strings.ToLower(strings.TrimSpace(settings.Permissions.DefaultMode))], settings.Permissions.NoBypass == "disable"
 }
 
 // codexStart is the mode of Codex, which its adapter takes from INITIAL_AGENT_MODE.
@@ -148,12 +156,16 @@ func codexStart() (start, error) {
 	return s, nil
 }
 
-// awStart is the mode of aw, which asks about every tool call and has no other mode
-// for "aw -s".
+// awStart is the mode of aw. Its gate asks about every tool call, or about none with
+// "--approval allow-all". It has nothing like "plan" or "auto".
 func awStart() (start, error) {
 	mode, from, err := chosen("aw")
-	if err != nil || mode == "" || mode == "ask" {
+	switch {
+	case err != nil || mode == "" || mode == "ask":
 		return start{}, err
+	case mode == "yolo":
+		const id = "allow-all"
+		return start{id: id, warning: warn("aw", id, "it changes files and runs commands, and nothing is asked", from, "Start with AW_MODE=ask to be asked")}, nil
 	}
-	return start{off: fmt.Sprintf("%s=%s: aw has only the mode ask, in which it asks about every tool call. Start with AW_MODE=ask", from, mode)}, nil
+	return start{off: fmt.Sprintf("%s=%s: aw has the modes ask and yolo. Start with AW_MODE=ask", from, mode)}, nil
 }

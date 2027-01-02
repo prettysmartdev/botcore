@@ -64,18 +64,19 @@ AGENT_MODE=auto AW_MODE=ask bin/botcore dev --run examples/local
 | `ask`, the start | "Manual" (`default`) | "Read-only" (`read-only`) | asks about every tool call |
 | `plan` | `plan` | `read-only`, the same as `ask` | none |
 | `auto` | `auto`: a model decides | `workspace-write`: changes files in the thread's directory | none |
-| `yolo` | `bypassPermissions`, only from your own settings | `agent-full-access` | none |
+| `yolo` | `bypassPermissions` | `agent-full-access` | `--approval allow-all` |
 
 - A variable wins over the agent's own settings. An agent never runs in another mode than the one that was asked for: if it doesn't have that mode, it is off in the list of the start, which says why, and the others run.
 - Without a variable, Claude Code keeps the mode that `permissions.defaultMode` names in your own `~/.claude/settings.json`, and Codex takes the adapter's `INITIAL_AGENT_MODE`.
-- Claude Code's adapter takes `bypassPermissions` only from your own settings, and not at all for root. So `yolo` needs `"permissions": {"defaultMode": "bypassPermissions"}` there.
+- Claude Code has no `yolo` for root, or where `permissions.disableBypassPermissionsMode` in your settings turns it off. It is off then.
+- With a variable, each session of Claude Code is set to the mode when it is opened, so it also reaches the threads that are there. If the adapter doesn't take the mode, the turn fails and says so. aw gets its flag on every turn.
 - For each agent that doesn't ask about every change, the start has one line that says what it does, where that was set and how to change it:
 
   ```
   WARNING claude runs in "auto": a model decides what it changes and runs, and you are not asked. Set by AGENT_MODE. Start with CLAUDE_MODE=ask to be asked
   ```
 
-- A mode is for new threads. A thread of Claude Code that is there goes on in the mode that it had last.
+- Without a variable, a thread of Claude Code that is there goes on in the mode that it had last. Codex's mode is for new threads.
 - The warning is about the mode only. Allow rules in Claude Code's settings, and Codex's own `config.toml`, can let more through without a question, and the runner doesn't read them.
 
 ## With a botcore of your own

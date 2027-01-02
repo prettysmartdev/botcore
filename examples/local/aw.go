@@ -21,7 +21,12 @@ import (
 // awRuntime runs "aw -s" for each turn, which speaks Open Responses over stdin and
 // stdout. The conversation is aw's own session in the thread's directory. There is no
 // journal, so a turn that loses its runner fails, and the next one goes on.
-type awRuntime struct{ command, manifest, root string }
+type awRuntime struct {
+	command, manifest, root string
+	// approval is the mode of aw's gate for "--approval". Empty is its own, in which it
+	// asks about every tool call.
+	approval string
+}
 
 func (awRuntime) Name() string                       { return "aw" }
 func (awRuntime) Capabilities() runtime.Capabilities { return runtime.Capabilities{} }
@@ -68,6 +73,9 @@ func (s *awSession) RunTurn(ctx context.Context, t runtime.Turn) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	args := []string{"run", "-s", "-m", s.manifest}
+	if s.approval != "" { // on every turn: aw starts anew for each one
+		args = append(args, "--approval", s.approval)
+	}
 	begun := s.dir + ".begun" // there once aw has a session in this directory
 	if _, err := os.Stat(begun); err == nil {
 		args = append(args, "--resume", "last")

@@ -72,8 +72,8 @@ func readyWith(t *testing.T, w io.Writer) map[string]runtime.Runtime {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Chdir(dir) // work/ is made where the runner starts
-	t.Setenv("CLAUDE_COMMAND", agent)
+	t.Chdir(dir)                                                                                // work/ is made where the runner starts
+	t.Setenv("CLAUDE_COMMAND", agent+" -offer default,acceptEdits,plan,auto,bypassPermissions") // as the real adapter offers them
 	t.Setenv("CODEX_COMMAND", agent)
 	t.Setenv("AW_COMMAND", self)
 	t.Setenv("LOCAL_EXAMPLE_STAND_IN", "aw")
@@ -185,14 +185,16 @@ func TestModes(t *testing.T) {
 		{env: "AGENT_MODE=ask", own: "auto", claude: "default", codex: "read-only", aw: "ask"},
 		{env: "AGENT_MODE=plan", claude: "plan", codex: "read-only", aw: "off"},
 		{env: "AGENT_MODE=auto", claude: "auto", codex: "workspace-write", aw: "off", warns: "claude codex", warning: "Set by AGENT_MODE. Start with CODEX_MODE=ask to be asked"},
-		{env: "AGENT_MODE=yolo", claude: "off", codex: "agent-full-access", aw: "off", warns: "codex", warning: "nothing is asked"},
-		{env: "AGENT_MODE=yolo", own: "bypassPermissions", claude: "own", codex: "agent-full-access", aw: "off", warns: "claude codex",
-			warning: `claude runs in "bypassPermissions": it changes files and runs commands, and nothing is asked. Set by AGENT_MODE and permissions.defaultMode in ` + settings},
+		{env: "AGENT_MODE=yolo", claude: "bypassPermissions", codex: "agent-full-access", aw: "allow-all", warns: "claude codex aw",
+			warning: `claude runs in "bypassPermissions": it changes files and runs commands, and nothing is asked. Set by AGENT_MODE. Start with CLAUDE_MODE=ask to be asked`},
+		{env: "AW_MODE=yolo", claude: "default", codex: "read-only", aw: "allow-all", warns: "aw",
+			warning: `aw runs in "allow-all": it changes files and runs commands, and nothing is asked. Set by AW_MODE. Start with AW_MODE=ask to be asked`},
 		{env: "AGENT_MODE=yolo CLAUDE_MODE=ask AW_MODE=ask", claude: "default", codex: "agent-full-access", aw: "ask", warns: "codex"},
 		{env: "CODEX_MODE=auto", claude: "default", codex: "workspace-write", aw: "ask", warns: "codex", warning: "Set by CODEX_MODE."},
 		{own: "auto", claude: "own", codex: "read-only", aw: "ask", warns: "claude",
 			warning: `claude runs in "auto": a model decides what it changes and runs, and you are not asked. Set by permissions.defaultMode in ` + settings + ". Change it there, or start with CLAUDE_MODE=ask"},
 		{own: "AcceptEdits", claude: "own", codex: "read-only", aw: "ask", warns: "claude", warning: "it changes files without asking"},
+		{own: "bypassPermissions", claude: "own", codex: "read-only", aw: "ask", warns: "claude", warning: "nothing is asked. Set by permissions.defaultMode in " + settings},
 		{own: "manual", claude: "own", codex: "read-only", aw: "ask"},
 		{own: "plan", claude: "own", codex: "read-only", aw: "ask"},
 		{own: "no mode", claude: "default", codex: "read-only", aw: "ask"},
@@ -220,7 +222,7 @@ func TestModes(t *testing.T) {
 			if s.off != "" {
 				return "off"
 			}
-			return cmp.Or(s.id, none)
+			return cmp.Or(s.session, s.id, none) // the mode of the session is the one that counts
 		}
 		var warns, warnings []string
 		for i, s := range []start{claude, codex, aw} {
@@ -244,43 +246,84 @@ func TestModes(t *testing.T) {
 	if _, err := offers(io.Discard); err == nil || !strings.Contains(err.Error(), `CODEX_MODE is "always". The modes are ask, plan, auto, yolo`) {
 		t.Errorf("a value that is no mode: %v", err)
 	}
-	// Claude Code doesn't have the mode without questions for root.
+	// Claude Code doesn't have the mode without questions for root, or where the person's
+	// settings turn it off. It is off then, and doesn't run in another mode.
 	t.Setenv("CODEX_MODE", "")
 	t.Setenv("IS_SANDBOX", "")
 	t.Setenv("CLAUDE_MODE", "yolo")
-	if err := os.WriteFile(settings, []byte(`{"permissions":{"defaultMode":"bypassPermissions"}}`), 0o600); err != nil {
+	if err := os.WriteFile(settings, []byte(`{}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if s, err := claudeStart(); err != nil || (s.off == "") != (os.Geteuid() != 0) {
 		t.Errorf("as the user %d, Claude Code's start is %+v, %v", os.Geteuid(), s, err)
 	}
+	t.Setenv("IS_SANDBOX", "1")
+	if err := os.WriteFile(settings, []byte(`{"permissions":{"disableBypassPermissionsMode":"disable"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := claudeStart(); err != nil || !strings.Contains(s.off, "permissions.disableBypassPermissionsMode in "+settings) || s.session != "" {
+		t.Errorf("with the mode turned off, Claude Code's start is %+v, %v", s, err)
+	}
 }
 
-// An agent that doesn't ask still runs, and the list of the start has its warning. One
-// whose mode isn't there is off, and the others run.
+// An agent that doesn't ask still runs, in the mode that was asked for, and the list of
+// the start has its warning. Claude Code's session is set to the mode each time it is
+// opened, and aw gets its flag on every turn.
 func TestWarnedAgentsRun(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
-	t.Setenv("AGENT_MODE", "auto")
+	t.Setenv("IS_SANDBOX", "1") // as for a person who isn't root
+	t.Setenv("AGENT_MODE", "yolo")
 	t.Setenv("INITIAL_AGENT_MODE", "")
 	var list strings.Builder
 	rts := readyWith(t, &list)
-	if rts["claude"] == nil || rts["codex"] == nil || rts["aw"] != nil {
-		t.Fatalf("the agents that run are %v", slices.Sorted(maps.Keys(rts)))
+	if len(rts) != 3 {
+		t.Fatalf("the agents that run are %v:\n%s", slices.Sorted(maps.Keys(rts)), list.String())
 	}
 	for _, want := range []string{
-		`WARNING claude runs in "auto": a model decides what it changes and runs, and you are not asked. Set by AGENT_MODE. Start with CLAUDE_MODE=ask to be asked`,
-		`WARNING codex runs in "workspace-write": it changes files in its thread's directory without asking. Set by AGENT_MODE. Start with CODEX_MODE=ask to be asked`,
-		`aw      off    AGENT_MODE=auto: aw has only the mode ask, in which it asks about every tool call. Start with AW_MODE=ask`,
+		`WARNING claude runs in "bypassPermissions": it changes files and runs commands, and nothing is asked. Set by AGENT_MODE. Start with CLAUDE_MODE=ask to be asked`,
+		`WARNING codex runs in "agent-full-access": it changes files, runs commands and uses the network, and nothing is asked. Set by AGENT_MODE. Start with CODEX_MODE=ask to be asked`,
+		`WARNING aw runs in "allow-all": it changes files and runs commands, and nothing is asked. Set by AGENT_MODE. Start with AW_MODE=ask to be asked`,
 	} {
 		if !strings.Contains(list.String(), want) {
 			t.Errorf("the start doesn't say %q:\n%s", want, list.String())
 		}
 	}
 	th := runtimetest.Start(t, rts["claude"], runtimetest.Config{})
-	turn := th.Submit("say hello")
+	for _, when := range []string{"in a new session", "after the runner started again"} {
+		turn := th.Submit("whichmode")
+		done(t, th, turn)
+		if got := th.WaitEvent(turn, acp.EventMessage); !strings.Contains(string(got.Data), "mode: bypassPermissions") {
+			t.Errorf("%s Claude Code's stand-in said %s", when, got.Data)
+		}
+		th.Kill()
+		th.StartRunner(rts["claude"])
+	}
+	th = runtimetest.Start(t, rts["aw"], runtimetest.Config{})
+	for _, when := range []string{"first", "resumed"} {
+		turn := th.Submit("args")
+		done(t, th, turn)
+		if got := said(th, turn); !strings.Contains(got, "--approval allow-all") {
+			t.Errorf("the %s turn of aw's stand-in had the arguments %q", when, got)
+		}
+	}
+}
+
+// A mode that an agent doesn't have turns that agent off, and the others run.
+func TestAgentWithoutTheMode(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	t.Setenv("AGENT_MODE", "auto")
+	t.Setenv("INITIAL_AGENT_MODE", "")
+	var list strings.Builder
+	rts := readyWith(t, &list)
+	if rts["claude"] == nil || rts["codex"] == nil || rts["aw"] != nil ||
+		!strings.Contains(list.String(), "aw      off    AGENT_MODE=auto: aw has the modes ask and yolo. Start with AW_MODE=ask") {
+		t.Fatalf("the agents that run are %v:\n%s", slices.Sorted(maps.Keys(rts)), list.String())
+	}
+	th := runtimetest.Start(t, rts["claude"], runtimetest.Config{})
+	turn := th.Submit("whichmode")
 	done(t, th, turn)
-	if got := said(th, turn); got != "hello" {
-		t.Errorf("the warned agent said %q", got)
+	if got := th.WaitEvent(turn, acp.EventMessage); !strings.Contains(string(got.Data), "mode: auto") {
+		t.Errorf("Claude Code's stand-in said %s", got.Data)
 	}
 }
 
@@ -424,6 +467,8 @@ func standInAw() {
 		text("Resumed. ")
 	}
 	switch request["input"] {
+	case "args":
+		text(strings.Join(os.Args[1:], " "))
 	case "write much":
 		say("aw:approval_request", map[string]any{"id": "approval_2", "text": "Allow write_file?\n  content = \"aaa… (4.1 KB, truncated)",
 			"choices":   []map[string]string{{"key": "y", "label": "yes"}, {"key": "n", "label": "no"}, {"key": "a", "label": "always"}},

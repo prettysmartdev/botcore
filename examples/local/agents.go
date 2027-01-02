@@ -70,9 +70,9 @@ func offers(w io.Writer) ([]botcoreruntime.Runtime, error) {
 		return nil, err
 	}
 	all := []offer{
-		adapter("claude", "CLAUDE_COMMAND", "node_modules/.bin/claude-agent-acp", claudeDir{acp.Dir{Root: filepath.Join(root, "claude")}, claude.id}, nil, claudeNotes).in(claude),
-		adapter("codex", "CODEX_COMMAND", "node_modules/.bin/codex-acp", acp.Dir{Root: filepath.Join(root, "codex")}, []string{"INITIAL_AGENT_MODE=" + codex.id}, codexNotes).in(codex),
-		aw(root).in(plain),
+		adapter("claude", "CLAUDE_COMMAND", "node_modules/.bin/claude-agent-acp", claudeDir{acp.Dir{Root: filepath.Join(root, "claude")}, claude.id}, claude.session, nil, claudeNotes).in(claude),
+		adapter("codex", "CODEX_COMMAND", "node_modules/.bin/codex-acp", acp.Dir{Root: filepath.Join(root, "codex")}, "", []string{"INITIAL_AGENT_MODE=" + codex.id}, codexNotes).in(codex),
+		aw(root, plain.id).in(plain),
 	}
 	var ready []botcoreruntime.Runtime
 	fmt.Fprintln(w, "The agents:")
@@ -106,7 +106,7 @@ func serve(ctx context.Context, url, token string, ready []botcoreruntime.Runtim
 // adapter is Claude Code or Codex, behind its adapter for the Agent Client
 // Protocol. The variable named by env has another command, for a test or an
 // adapter that is installed elsewhere.
-func adapter(name, env, installed string, work acp.Workspace, more []string, notes func() []string) offer {
+func adapter(name, env, installed string, work acp.Workspace, mode string, more []string, notes func() []string) offer {
 	o := offer{name: name}
 	words := strings.Fields(cmp.Or(os.Getenv(env), installed))
 	if os.Getenv(env) == "" {
@@ -124,7 +124,7 @@ func adapter(name, env, installed string, work acp.Workspace, more []string, not
 		return o
 	}
 	words[0] = command
-	rt, err := acp.New(acp.Config{Name: name, Command: words, Env: append(withoutBotcore(), more...), Workspace: work})
+	rt, err := acp.New(acp.Config{Name: name, Command: words, Env: append(withoutBotcore(), more...), Workspace: work, Mode: mode})
 	if err != nil {
 		o.missing = err.Error()
 		return o
@@ -150,7 +150,7 @@ func node() string {
 }
 
 // aw is the agent of aw.toml, which "aw -s" runs.
-func aw(root string) offer {
+func aw(root, approval string) offer {
 	const install = "Install aw 0.3.0 or newer: curl --proto '=https' --tlsv1.2 -fsSL https://prettysmart.dev/install/aw.sh | sh"
 	o := offer{name: "aw"}
 	name := cmp.Or(os.Getenv("AW_COMMAND"), "aw")
@@ -181,7 +181,7 @@ func aw(root string) offer {
 		o.missing = err.Error()
 		return o
 	}
-	o.rt = awRuntime{command, manifest, filepath.Join(root, "aw")}
+	o.rt = awRuntime{command, manifest, filepath.Join(root, "aw"), approval}
 	return o
 }
 
