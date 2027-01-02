@@ -29,3 +29,13 @@ func TestDevSend(t *testing.T) {
 		t.Errorf("after its end: exit %d, %s", exit, log)
 	}
 }
+
+// The command to go on with a thread can be copied as botcore was called.
+func TestCalled(t *testing.T) {
+	for as, want := range map[string]string{"botcore": "botcore", "bin/botcore": "bin/botcore", "./botcore": "./botcore",
+		"/usr/local/bin/botcore": "botcore", "my dir/botcore": "botcore"} {
+		if got := called(as); got != want {
+			t.Errorf("called(%q) is %q, want %q", as, got, want)
+		}
+	}
+}

@@ -31,6 +31,8 @@ type Options struct {
 	Thread, Runtime string
 	// Message is empty to follow the turn that runs in Thread.
 	Message string
+	// Program is how the user called botcore, for a command to copy. Empty means "botcore".
+	Program string
 	// Again has the flags with which the same command finds this botcore again.
 	Again string
 	// Input is a terminal, whose person also sees Stdout and Stderr. Nil without one:
@@ -98,7 +100,7 @@ func (o Options) stopped(ctx context.Context, err error, th core.ThreadID, turn 
 
 // command is the one that follows the thread.
 func (o Options) command(th core.ThreadID) string {
-	return "botcore dev send --thread " + visible(string(th)) + o.Again
+	return cmp.Or(o.Program, "botcore") + " dev send --thread " + visible(string(th)) + o.Again
 }
 
 // begin finds or starts the thread, and the turn to follow.

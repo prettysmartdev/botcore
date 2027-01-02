@@ -9,11 +9,13 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/command"
@@ -31,6 +33,11 @@ const guardCommand = "__guard-runner"
 // send them to the one that nobody can ignore. A runner gives its threads back in
 // that time, so that their turns go on at once after the next start.
 var runGrace = 20 * time.Second
+
+// killGrace is how long botcore waits for the system to clear away what it killed.
+// In a container whose first process reaps nobody, that never happens: what is left
+// then runs no more, but its group is there for good.
+const killGrace = 2 * time.Second
 
 // project is a directory that "--run" names.
 type project struct {
@@ -251,9 +258,25 @@ func (rs *runners) watch(r *runner) {
 
 // stop ends all runners at the same time and returns when they and what they
 // started are gone. They get the signal of Ctrl-C first, and after runGrace the one
-// that ends a process at once.
+// that ends a process at once. A second Ctrl-C or SIGTERM sends that one without waiting.
 func (rs *runners) stop() {
 	rs.stopped.Do(func() {
+		if len(rs.all) == 0 {
+			return
+		}
+		rs.log.Info("the runners stop; Ctrl-C kills them at once", "at_most", runGrace.String())
+		again, atOnce := make(chan os.Signal, 1), make(chan struct{})
+		signal.Notify(again, os.Interrupt, syscall.SIGTERM)
+		defer signal.Stop(again)
+		over := make(chan struct{})
+		defer close(over)
+		go func() {
+			select {
+			case <-again:
+				close(atOnce)
+			case <-over:
+			}
+		}()
 		var wg sync.WaitGroup
 		for _, r := range rs.all {
 			wg.Go(func() {
@@ -270,14 +293,21 @@ func (rs *runners) stop() {
 				}
 				select {
 				case <-r.ended:
+					return
 				case <-left.C:
 					rs.log.Warn("the runner didn't stop in time and was killed", "runner", r.name, "after", runGrace.String())
-					select {
-					case <-r.ended:
-					default:
-						killGroup(r.cmd)
-					}
-					<-r.ended
+				case <-atOnce:
+					rs.log.Warn("the runner was killed before it had stopped", "runner", r.name)
+				}
+				select {
+				case <-r.ended:
+					return
+				default:
+					killGroup(r.cmd)
+				}
+				select {
+				case <-r.ended:
+				case <-time.After(killGrace):
 				}
 			})
 		}

@@ -8,7 +8,9 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime/debug"
+	"strings"
 	"syscall"
 
 	"github.com/mattn/go-isatty"
@@ -87,9 +89,18 @@ func view(ctx context.Context, v cli.View) error {
 	return tui.Run(ctx, tui.Options{URL: v.URL, Token: v.Token, Logs: v.Logs, Components: v.Components, Input: os.Stdin, Output: os.Stdout, Environ: os.Environ()})
 }
 
+// called is the name with which the user can call botcore again: "botcore", or the
+// path from here if that is how it was called, such as bin/botcore in a clone.
+func called(as string) string {
+	if strings.ContainsRune(as, '/') && !filepath.IsAbs(as) && !strings.ContainsFunc(as, func(r rune) bool { return r <= ' ' || strings.ContainsRune("'\"\\$`&;|<>()*?[]#~!", r) }) {
+		return as
+	}
+	return "botcore"
+}
+
 // sendTo gives the errors of the client the form that the CLI knows.
 func sendTo(ctx context.Context, s cli.Send) error {
-	err := send.Run(ctx, send.Options{URL: s.URL, Token: s.Token, Thread: s.Thread, Runtime: s.Runtime, Message: s.Message, Again: s.Again,
+	err := send.Run(ctx, send.Options{URL: s.URL, Token: s.Token, Thread: s.Thread, Runtime: s.Runtime, Message: s.Message, Program: called(os.Args[0]), Again: s.Again,
 		Input: s.Input, Forget: forgetTyped, Plain: s.Plain, Stdout: s.Stdout, Stderr: s.Stderr})
 	var known *send.Error
 	switch {

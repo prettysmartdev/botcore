@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -46,8 +48,8 @@ func offers(w io.Writer) ([]botcoreruntime.Runtime, error) {
 		return nil, err
 	}
 	all := []offer{
-		adapter("claude", "CLAUDE_COMMAND", "node_modules/.bin/claude-agent-acp", root, claudeNotes),
-		adapter("codex", "CODEX_COMMAND", "node_modules/.bin/codex-acp", root, codexNotes),
+		adapter("claude", "CLAUDE_COMMAND", "node_modules/.bin/claude-agent-acp", claudeAsks{acp.Dir{Root: filepath.Join(root, "claude")}}, nil, claudeNotes),
+		adapter("codex", "CODEX_COMMAND", "node_modules/.bin/codex-acp", acp.Dir{Root: filepath.Join(root, "codex")}, codexAsks(), codexNotes),
 		aw(root),
 	}
 	var ready []botcoreruntime.Runtime
@@ -79,7 +81,7 @@ func serve(ctx context.Context, url, token string, ready []botcoreruntime.Runtim
 // adapter is Claude Code or Codex, behind its adapter for the Agent Client
 // Protocol. The variable named by env has another command, for a test or an
 // adapter that is installed elsewhere.
-func adapter(name, env, installed, root string, notes func() []string) offer {
+func adapter(name, env, installed string, work acp.Workspace, more []string, notes func() []string) offer {
 	o := offer{name: name}
 	words := strings.Fields(cmp.Or(os.Getenv(env), installed))
 	if os.Getenv(env) == "" {
@@ -97,7 +99,7 @@ func adapter(name, env, installed, root string, notes func() []string) offer {
 		return o
 	}
 	words[0] = command
-	rt, err := acp.New(acp.Config{Name: name, Command: words, Env: withoutBotcore(), Workspace: acp.Dir{Root: filepath.Join(root, name)}})
+	rt, err := acp.New(acp.Config{Name: name, Command: words, Env: append(withoutBotcore(), more...), Workspace: work})
 	if err != nil {
 		o.missing = err.Error()
 		return o
@@ -158,6 +160,69 @@ func aw(root string) offer {
 	return o
 }
 
+// claudeAsks is a directory for each thread in which Claude Code asks before it
+// changes something. Without a setting, its adapter starts in the mode "auto", where a
+// model decides that in place of you. A setting of the directory wins over the one in
+// your home. What you allow there without a question stays allowed.
+type claudeAsks struct{ acp.Dir }
+
+func (w claudeAsks) Open(ctx context.Context, th botcoreruntime.Thread) (acp.Place, error) {
+	p, err := w.Dir.Open(ctx, th)
+	if err != nil {
+		return p, err
+	}
+	dir := filepath.Join(p.Dir, ".claude")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return p, err
+	}
+	return p, askFirst(filepath.Join(dir, "settings.local.json"))
+}
+
+// askFirst sets the mode in Claude Code's settings of a directory and keeps the rest:
+// the adapter stores there what the person answered with "always allow". A file that
+// is no JSON object is replaced.
+func askFirst(file string) error {
+	settings := map[string]json.RawMessage{}
+	old, err := os.ReadFile(file)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if json.Unmarshal(old, &settings) != nil || settings == nil {
+		settings = map[string]json.RawMessage{}
+	}
+	permissions := map[string]json.RawMessage{}
+	if json.Unmarshal(settings["permissions"], &permissions) != nil || permissions == nil {
+		permissions = map[string]json.RawMessage{}
+	}
+	permissions["defaultMode"] = json.RawMessage(`"default"`)
+	if settings["permissions"], err = json.Marshal(permissions); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(settings, "", "  ")
+	if err != nil {
+		return err
+	}
+	if bytes.Equal(bytes.TrimSpace(old), data) {
+		return nil
+	}
+	// Written beside it and moved, so that the adapter never reads half a file.
+	next := file + ".next"
+	if err := os.WriteFile(next, append(data, '\n'), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(next, file)
+}
+
+// codexAsks has Codex ask before it changes a file or uses the network. Without it, its
+// adapter starts in the mode "agent": it changes files in its directory without a
+// question, and a model decides about the rest. Another mode can be set from outside.
+func codexAsks() []string {
+	if os.Getenv("INITIAL_AGENT_MODE") != "" {
+		return nil
+	}
+	return []string{"INITIAL_AGENT_MODE=read-only"}
+}
+
 // claudeNotes says what may keep Claude Code from its login. A login is in a file,
 // or on macOS in the keychain.
 func claudeNotes() []string {
@@ -180,10 +245,11 @@ func claudeNotes() []string {
 func codexNotes() []string {
 	home, _ := os.UserHomeDir()
 	file := filepath.Join(cmp.Or(os.Getenv("CODEX_HOME"), filepath.Join(home, ".codex")), "auth.json")
-	if os.Getenv("CODEX_API_KEY") != "" || os.Getenv("OPENAI_API_KEY") != "" || exists(file) {
+	if exists(file) {
 		return nil
 	}
-	return []string{`no login of Codex was found. If a turn fails for that, log in once, in this directory: npx codex login`}
+	// The adapter uses a key only after a login with it.
+	return []string{`no login of Codex was found. If a turn fails for that, log in once, in this directory: npx codex login. Or with a key: printenv OPENAI_API_KEY | npx codex login --with-api-key`}
 }
 
 func exists(file string) bool {

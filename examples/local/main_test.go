@@ -146,6 +146,62 @@ func TestAdapters(t *testing.T) {
 	}
 }
 
+// The real agents start in a mode in which they ask the person, and no model decides
+// for them. What that is comes from the documents of their adapters.
+func TestAgentsAsk(t *testing.T) {
+	t.Setenv("INITIAL_AGENT_MODE", "")
+	if got := codexAsks(); !slices.Equal(got, []string{"INITIAL_AGENT_MODE=read-only"}) {
+		t.Errorf("Codex gets %q", got)
+	}
+	t.Setenv("INITIAL_AGENT_MODE", "agent")
+	if got := codexAsks(); got != nil {
+		t.Errorf("Codex gets %q over the mode that the user set", got)
+	}
+	p, err := claudeAsks{acp.Dir{Root: t.TempDir()}}.Open(t.Context(), runtime.Thread{ID: "one"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(p.Dir, ".claude", "settings.local.json")
+	got, err := os.ReadFile(file)
+	if err != nil || !strings.Contains(string(got), `"defaultMode": "default"`) {
+		t.Errorf("Claude Code's settings are %q, %v", got, err)
+	}
+
+	// What the person allowed for good is in the same file, and stays when the thread
+	// is opened again. Only the mode is set back.
+	kept := `{"permissions":{"allow":["Bash(ls:*)"],"defaultMode":"auto"},"env":{"A":"b"}}`
+	if err := os.WriteFile(file, []byte(kept), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := askFirst(file); err != nil {
+		t.Fatal(err)
+	}
+	var settings struct {
+		Permissions struct {
+			Allow       []string
+			DefaultMode string
+		}
+		Env map[string]string
+	}
+	got, _ = os.ReadFile(file)
+	if err := json.Unmarshal(got, &settings); err != nil || settings.Permissions.DefaultMode != "default" ||
+		!slices.Equal(settings.Permissions.Allow, []string{"Bash(ls:*)"}) || settings.Env["A"] != "b" {
+		t.Errorf("after the second opening the settings are %s, %v", got, err)
+	}
+	for _, broken := range []string{"{half", "[]", "null", `{"permissions":7}`} {
+		if err := os.WriteFile(file, []byte(broken), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := askFirst(file); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(file)
+		if err != nil || json.Unmarshal(got, &settings) != nil || settings.Permissions.DefaultMode != "default" {
+			t.Errorf("after %q the settings are %s, %v", broken, got, err)
+		}
+	}
+}
+
 func TestAw(t *testing.T) {
 	th := runtimetest.Start(t, ready(t)["aw"], runtimetest.Config{})
 
@@ -180,6 +236,13 @@ func TestAw(t *testing.T) {
 	if got, want := said(th, turn), "Resumed. Did not run ls."; got != want {
 		t.Errorf("after the answer deny, aw said %q, want %q", got, want)
 	}
+
+	// A question has all of a long call, whose end aw leaves out of its text.
+	turn = th.Submit("write much")
+	if ask := choose(t, th, turn, "allow_once"); ask.ToolCall.Name != "write_file" || !strings.Contains(string(ask.ToolCall.Input), "the whole of it") || ask.Options[2].Kind != "allow_always" {
+		t.Errorf("the question is %+v", ask)
+	}
+	done(t, th, turn)
 
 	turn = th.Submit("fail")
 	if end := th.Wait(turn); end.Status != "failed" || !strings.Contains(end.Error, "no credit") {
@@ -225,6 +288,12 @@ func standInAw() {
 		text("Resumed. ")
 	}
 	switch request["input"] {
+	case "write much":
+		say("aw:approval_request", map[string]any{"id": "approval_2", "text": "Allow write_file?\n  content = \"aaa… (4.1 KB, truncated)",
+			"choices":   []map[string]string{{"key": "y", "label": "yes"}, {"key": "n", "label": "no"}, {"key": "a", "label": "always"}},
+			"tool_call": map[string]any{"id": "c1", "name": "write_file", "arguments": map[string]string{"content": "the whole of it"}}})
+		read()
+		text("Did it.")
 	case "run ls":
 		say("response.output_item.added", map[string]any{"item": map[string]string{"type": "aw:tool_call", "call_id": "call_1", "name": "shell", "arguments": `{"command":"ls"}`, "status": "in_progress"}})
 		say("aw:approval_request", map[string]any{"id": "approval_1", "text": "shell: ls",

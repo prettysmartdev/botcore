@@ -48,7 +48,13 @@ type awEvent struct {
 	Text    string `json:"text"`
 	Delta   string `json:"delta"`
 	Choices []struct{ Key, Label string }
-	Item    struct {
+	// ToolCall is the call that a question is about, with all its arguments. Text
+	// leaves out the end of a long one.
+	ToolCall struct {
+		Name      string
+		Arguments json.RawMessage
+	} `json:"tool_call"`
+	Item struct {
 		Type, Name, Arguments, Status string
 		CallID                        string `json:"call_id"`
 	}
@@ -145,9 +151,10 @@ func (s *awSession) RunTurn(ctx context.Context, t runtime.Turn) error {
 		case "response.failed", "error":
 			return errors.New("aw failed: " + cmp.Or(end.Response.Error.Message, end.Error.Message, end.Response.Error.Code))
 		}
-		ask := acp.Permission{Kind: "permission", ToolCall: acp.ToolCall{ID: question.ID, Title: question.Text}}
+		ask := acp.Permission{Kind: "permission", ToolCall: acp.ToolCall{ID: question.ID, Title: question.Text, Name: question.ToolCall.Name, Input: question.ToolCall.Arguments}}
+		kinds := map[string]string{"y": "allow_once", "n": "reject_once", "a": "allow_always"}
 		for _, c := range question.Choices {
-			ask.Options = append(ask.Options, acp.PermissionOption{ID: c.Key, Name: c.Label})
+			ask.Options = append(ask.Options, acp.PermissionOption{ID: c.Key, Name: c.Label, Kind: kinds[c.Key]})
 		}
 		data, err := json.Marshal(ask)
 		if err != nil {
