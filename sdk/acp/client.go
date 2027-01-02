@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +30,7 @@ type agent struct {
 	conn  *sdk.ClientSideConnection
 	log   *slog.Logger
 	hello sdk.InitializeResponse
+	mode  string // Config.Mode
 
 	mu       sync.Mutex
 	session  sdk.SessionId
@@ -43,7 +45,7 @@ func launch(ctx context.Context, cfg Config, place Place, log *slog.Logger) (*ag
 	if err != nil {
 		return nil, fmt.Errorf("starting the agent: %w", startError(cfg.Command[0], err))
 	}
-	a := &agent{proc: proc, log: log}
+	a := &agent{proc: proc, log: log, mode: cfg.Mode}
 	a.conn = sdk.NewClientSideConnection(client{a}, proc, proc.stdout)
 	a.conn.SetLogger(log.With("part", "acp connection"))
 
@@ -143,34 +145,68 @@ func (a *agent) call(ctx context.Context, limit time.Duration, method string, fn
 
 // newSession starts an empty session.
 func (a *agent) newSession(ctx context.Context, limit time.Duration, dir string) (id string, err error) {
+	var modes *sdk.SessionModeState
 	err = a.call(ctx, limit, "session/new", func(ctx context.Context) error {
 		r, err := a.conn.NewSession(ctx, sdk.NewSessionRequest{Cwd: dir, McpServers: []sdk.McpServer{}})
 		if err == nil && r.SessionId == "" {
 			err = errors.New("the agent gave no session id")
 		}
-		id = string(r.SessionId)
+		id, modes = string(r.SessionId), r.Modes
 		return err
 	})
 	if err == nil {
 		a.setSession(id)
+		if err = a.setMode(ctx, limit, id, modes); err != nil {
+			return "", err // no session to prompt: the next turn opens one again
+		}
 	}
 	return id, err
+}
+
+// setMode puts a session that was just opened into the mode of the Config, if it
+// names one. opened is what the agent said about its modes, if it said it.
+func (a *agent) setMode(ctx context.Context, limit time.Duration, id string, opened *sdk.SessionModeState) error {
+	if a.mode == "" {
+		return nil
+	}
+	if opened != nil {
+		if string(opened.CurrentModeId) == a.mode {
+			return nil
+		}
+		var offered []string
+		for _, m := range opened.AvailableModes {
+			offered = append(offered, cleanText(string(m.Id)))
+		}
+		if !slices.Contains(offered, a.mode) {
+			return fmt.Errorf("session/set_mode: the agent doesn't offer the mode %q for this session. It has: %s", a.mode, strings.Join(offered, ", "))
+		}
+	}
+	return a.call(ctx, limit, "session/set_mode", func(ctx context.Context) error {
+		_, err := a.conn.SetSessionMode(ctx, sdk.SetSessionModeRequest{SessionId: sdk.SessionId(id), ModeId: sdk.SessionModeId(a.mode)})
+		return err
+	})
 }
 
 // reopen resumes or loads a session. replayed is how many pieces of
 // conversation the agent sent while it loaded.
 func (a *agent) reopen(ctx context.Context, limit time.Duration, path, id, dir string) (replayed int, err error) {
 	a.setSession(id)
+	var modes *sdk.SessionModeState
 	if path == PathResume {
 		err = a.call(ctx, limit, "session/resume", func(ctx context.Context) error {
-			_, err := a.conn.ResumeSession(ctx, sdk.ResumeSessionRequest{SessionId: sdk.SessionId(id), Cwd: dir, McpServers: []sdk.McpServer{}})
+			r, err := a.conn.ResumeSession(ctx, sdk.ResumeSessionRequest{SessionId: sdk.SessionId(id), Cwd: dir, McpServers: []sdk.McpServer{}})
+			modes = r.Modes
 			return err
 		})
 	} else {
 		err = a.call(ctx, limit, "session/load", func(ctx context.Context) error {
-			_, err := a.conn.LoadSession(ctx, sdk.LoadSessionRequest{SessionId: sdk.SessionId(id), Cwd: dir, McpServers: []sdk.McpServer{}})
+			r, err := a.conn.LoadSession(ctx, sdk.LoadSessionRequest{SessionId: sdk.SessionId(id), Cwd: dir, McpServers: []sdk.McpServer{}})
+			modes = r.Modes
 			return err
 		})
+	}
+	if err == nil {
+		err = a.setMode(ctx, limit, id, modes)
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()

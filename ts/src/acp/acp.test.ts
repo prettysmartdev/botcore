@@ -380,6 +380,46 @@ describe("an agent that can't start", () => {
   });
 });
 
+describe("the mode", () => {
+  for (const [name, config] of [["is the agent's own without a setting", {}], ["can be the one it starts in", { mode: "careful" }]] as const) {
+    test(name, async (t) => {
+      const f = await fixture(t, { config }, "-modes");
+      await f.must("whichmode");
+      assert.equal(f.said, "mode: careful");
+    });
+  }
+
+  for (const [path, ...flags] of [["resume", "-resume"], ["load", "-load"], ["seeded"]] as [SessionInfo["path"], ...string[]][]) {
+    test(`is set in a new session and in the next one: ${path}`, async (t) => {
+      const f = await fixture(t, { config: { mode: "free" } }, "-modes", ...flags);
+      await f.must("whichmode");
+      f.path("new");
+      assert.equal(f.said, "mode: free");
+      await f.th.kill();
+      f.startRunner();
+      await f.must("whichmode");
+      f.path(path);
+      assert.equal(f.said, "mode: free");
+    });
+  }
+
+  for (const [name, mode, want, ...flags] of [
+    ["that the agent doesn't offer", "none-such", `session/set_mode: the agent doesn't offer the mode "none-such" for this session. It has: careful, free`, "-modes"],
+    ["of an agent without modes", "free", "session/set_mode: Internal error"],
+  ] as [string, string, string, ...string[]][]) {
+    test(name, async (t) => {
+      const trace = join(directory(), "trace");
+      const f = await fixture(t, { config: { mode } }, "-trace", trace, ...flags);
+      await f.fails(want, "say hi");
+      // The same process must not get the next prompt either.
+      await f.fails(want, "say hi");
+      const noted = readFileSync(trace, "utf8");
+      has(noted, "start");
+      assert.ok(!noted.includes("prompt"), noted);
+    });
+  }
+});
+
 test("the agent is offered no files", async (t) => {
   const f = await fixture(t);
   await f.must("fs");

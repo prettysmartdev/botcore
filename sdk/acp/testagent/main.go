@@ -17,6 +17,7 @@
 //	plan TEXT         a plan with one entry
 //	usage N           N tokens of context used
 //	mode ID           a change of mode
+//	whichmode         says the mode of the session, with -modes or -offer
 //	commands          an update that botcore has no event of its own for
 //	ask TITLE         asks for permission, and says what the answer was
 //	odd TITLE         does the same, and an option's id has a zero character
@@ -49,6 +50,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -65,10 +67,18 @@ func main() {
 	version := flag.Int("protocol", acp.ProtocolVersionNumber, "the protocol version to answer with")
 	trace := flag.String("trace", "", "a file that gets a line for the start, each prompt and each cancel")
 	stay := flag.Bool("stay", false, "don't end when the input closes")
+	modes := flag.Bool("modes", false, "offer the modes \"careful\" and \"free\" with session/set_mode. Each opening of a session begins in \"careful\"")
+	offer := flag.String("offer", "", "as -modes, with these mode ids, with commas between. Each opening begins in the first")
 	flag.Parse()
 
 	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
 	a := &agent{load: *load, resume: *resume, dir: *sessions, locked: *auth, amnesia: *amnesia, version: *version, trace: *trace}
+	if *modes {
+		a.modes = []string{"careful", "free"}
+	}
+	if *offer != "" {
+		a.modes = strings.Split(*offer, ",")
+	}
 	a.note("start", strconv.Itoa(os.Getpid()))
 	a.conn = acp.NewAgentSideConnection(a, os.Stdout, os.Stdin)
 	<-a.conn.Done()
@@ -86,6 +96,8 @@ type agent struct {
 	amnesia bool
 	version int
 	trace   string
+	modes   []string          // the modes that it offers, if any
+	mode    acp.SessionModeId // of the one session there is, with modes
 
 	cwd string // of the one session there is
 }
@@ -147,7 +159,21 @@ func (a *agent) NewSession(_ context.Context, p acp.NewSessionRequest) (acp.NewS
 	}
 	a.cwd = p.Cwd
 	id := acp.SessionId("s-" + rand.Text()[:8])
-	return acp.NewSessionResponse{SessionId: id}, a.save(id, [][]string{})
+	return acp.NewSessionResponse{SessionId: id, Modes: a.opened()}, a.save(id, [][]string{})
+}
+
+// opened is what the agent says about its modes when a session opens. The session
+// then begins in the first one again, whatever it was set to before.
+func (a *agent) opened() *acp.SessionModeState {
+	if len(a.modes) == 0 {
+		return nil
+	}
+	a.mode = acp.SessionModeId(a.modes[0])
+	state := &acp.SessionModeState{CurrentModeId: a.mode}
+	for _, id := range a.modes {
+		state.AvailableModes = append(state.AvailableModes, acp.SessionMode{Id: acp.SessionModeId(id), Name: id})
+	}
+	return state
 }
 
 func (a *agent) open(id acp.SessionId, cwd string) ([][]string, error) {
@@ -164,7 +190,7 @@ func (a *agent) open(id acp.SessionId, cwd string) ([][]string, error) {
 
 func (a *agent) ResumeSession(_ context.Context, p acp.ResumeSessionRequest) (acp.ResumeSessionResponse, error) {
 	_, err := a.open(p.SessionId, p.Cwd)
-	return acp.ResumeSessionResponse{}, err
+	return acp.ResumeSessionResponse{Modes: a.opened()}, err
 }
 
 func (a *agent) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (acp.LoadSessionResponse, error) {
@@ -178,7 +204,7 @@ func (a *agent) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (acp.
 		}
 		a.send(ctx, p.SessionId, acp.UpdateAgentMessageText("replayed answer"))
 	}
-	return acp.LoadSessionResponse{}, nil
+	return acp.LoadSessionResponse{Modes: a.opened()}, nil
 }
 
 func (a *agent) send(ctx context.Context, id acp.SessionId, u acp.SessionUpdate) {
@@ -265,6 +291,8 @@ func (a *agent) do(ctx context.Context, id acp.SessionId, prompts [][]string, n 
 		a.send(ctx, id, acp.SessionUpdate{UsageUpdate: &acp.SessionUsageUpdate{Used: used, Size: 1000}})
 	case "mode":
 		a.send(ctx, id, acp.SessionUpdate{CurrentModeUpdate: &acp.SessionCurrentModeUpdate{CurrentModeId: acp.SessionModeId(rest)}})
+	case "whichmode":
+		say("mode: " + string(a.mode))
 	case "commands":
 		a.send(ctx, id, acp.SessionUpdate{AvailableCommandsUpdate: &acp.SessionAvailableCommandsUpdate{AvailableCommands: []acp.AvailableCommand{}}})
 	case "update":
@@ -387,8 +415,15 @@ func (a *agent) SetSessionConfigOption(context.Context, acp.SetSessionConfigOpti
 	return r, errUnsupported
 }
 
-func (a *agent) SetSessionMode(context.Context, acp.SetSessionModeRequest) (r acp.SetSessionModeResponse, err error) {
-	return r, errUnsupported
+func (a *agent) SetSessionMode(_ context.Context, p acp.SetSessionModeRequest) (r acp.SetSessionModeResponse, err error) {
+	if len(a.modes) == 0 {
+		return r, errUnsupported
+	}
+	if !slices.Contains(a.modes, string(p.ModeId)) {
+		return r, acp.NewInvalidParams(map[string]string{"no such mode": string(p.ModeId)})
+	}
+	a.mode = p.ModeId
+	return r, nil
 }
 
 var errUnsupported = errors.New("not supported by the test agent")
