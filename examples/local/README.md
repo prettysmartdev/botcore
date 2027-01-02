@@ -6,9 +6,11 @@ Three real agents on botcore, each with a real model, on your own machine. Claud
 
 What each one does without a question:
 
-- **Claude Code** starts in its mode "Manual". It reads files, and does what your own settings in `~/.claude` allow.
-- **Codex** starts in its mode "Read-only". It runs commands in its own sandbox, which can read your files but not change them or use the network. `INITIAL_AGENT_MODE` sets another mode.
+- **Claude Code** starts in its mode "Manual". It reads files, and does what the allow rules of your own settings in `~/.claude` let it do.
+- **Codex** starts in its mode "Read-only". It runs commands in its own sandbox, which can read your files but not change them or use the network.
 - **aw** asks about every tool call.
+
+You can choose another mode, see [Modes](#modes). An agent that then doesn't ask about every change still runs, and the runner warns about it at its start.
 
 ## Run it
 
@@ -49,6 +51,33 @@ Each `botcore dev send` without `--thread` begins a new thread, and so does `N` 
 
 To start from nothing, stop botcore and remove `.botcore/` in the directory that you started it in, and `work/` here.
 
+## Modes
+
+The modes are those of [awman](https://github.com/prettysmartdev/awman). `AGENT_MODE` sets one for all three agents, and `CLAUDE_MODE`, `CODEX_MODE` and `AW_MODE` for one of them:
+
+```sh
+AGENT_MODE=auto AW_MODE=ask bin/botcore dev --run examples/local
+```
+
+| | Claude Code | Codex | aw |
+|---|---|---|---|
+| `ask`, the start | "Manual" (`default`) | "Read-only" (`read-only`) | asks about every tool call |
+| `plan` | `plan` | `read-only`, the same as `ask` | none |
+| `auto` | `auto`: a model decides | `workspace-write`: changes files in the thread's directory | none |
+| `yolo` | `bypassPermissions`, only from your own settings | `agent-full-access` | none |
+
+- A variable wins over the agent's own settings. An agent never runs in another mode than the one that was asked for: if it doesn't have that mode, it is off in the list of the start, which says why, and the others run.
+- Without a variable, Claude Code keeps the mode that `permissions.defaultMode` names in your own `~/.claude/settings.json`, and Codex takes the adapter's `INITIAL_AGENT_MODE`.
+- Claude Code's adapter takes `bypassPermissions` only from your own settings, and not at all for root. So `yolo` needs `"permissions": {"defaultMode": "bypassPermissions"}` there.
+- For each agent that doesn't ask about every change, the start has one line that says what it does, where that was set and how to change it:
+
+  ```
+  WARNING claude runs in "auto": a model decides what it changes and runs, and you are not asked. Set by AGENT_MODE. Start with CLAUDE_MODE=ask to be asked
+  ```
+
+- A mode is for new threads. A thread of Claude Code that is there goes on in the mode that it had last.
+- The warning is about the mode only. Allow rules in Claude Code's settings, and Codex's own `config.toml`, can let more through without a question, and the runner doesn't read them.
+
 ## With a botcore of your own
 
 The runner is also a command by itself, for the botcore that `BOTCORE_URL` and `BOTCORE_TOKEN` name:
@@ -69,6 +98,7 @@ The agents are not given the `BOTCORE_*` variables. That keeps a token of your o
 | `Makefile` | The target `botcore/run`, which `botcore dev --run` makes: the set-up, and then the runner |
 | `main.go` | The runner |
 | `agents.go` | What each agent needs, and how the runner starts it |
+| `modes.go` | The mode that each agent starts in, and the warning about one that does not ask |
 | `aw.go`, `aw.toml`, `aw.lock` | The runtime for aw, its agent, and the checksums of its components |
 | `package.json`, `package-lock.json` | The adapters and their exact versions |
 | `main_test.go` | Tests with stand-ins for the agents. They call no model |

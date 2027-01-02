@@ -38,6 +38,16 @@ type offer struct {
 	// notes say what may still be in its way. Nothing here can tell without a call
 	// to the model.
 	notes []string
+	// warning is there if the agent doesn't ask about every change.
+	warning string
+}
+
+// in is the offer with the mode that the agent starts in.
+func (o offer) in(s start) offer {
+	if o.missing == "" {
+		o.missing, o.warning = s.off, s.warning
+	}
+	return o
 }
 
 // offers looks at what each agent needs, says to w what it found, and returns the
@@ -47,10 +57,22 @@ func offers(w io.Writer) ([]botcoreruntime.Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
+	claude, err := claudeStart()
+	if err != nil {
+		return nil, err
+	}
+	codex, err := codexStart()
+	if err != nil {
+		return nil, err
+	}
+	plain, err := awStart()
+	if err != nil {
+		return nil, err
+	}
 	all := []offer{
-		adapter("claude", "CLAUDE_COMMAND", "node_modules/.bin/claude-agent-acp", claudeAsks{acp.Dir{Root: filepath.Join(root, "claude")}}, nil, claudeNotes),
-		adapter("codex", "CODEX_COMMAND", "node_modules/.bin/codex-acp", acp.Dir{Root: filepath.Join(root, "codex")}, codexAsks(), codexNotes),
-		aw(root),
+		adapter("claude", "CLAUDE_COMMAND", "node_modules/.bin/claude-agent-acp", claudeDir{acp.Dir{Root: filepath.Join(root, "claude")}, claude.id}, nil, claudeNotes).in(claude),
+		adapter("codex", "CODEX_COMMAND", "node_modules/.bin/codex-acp", acp.Dir{Root: filepath.Join(root, "codex")}, []string{"INITIAL_AGENT_MODE=" + codex.id}, codexNotes).in(codex),
+		aw(root).in(plain),
 	}
 	var ready []botcoreruntime.Runtime
 	fmt.Fprintln(w, "The agents:")
@@ -60,6 +82,9 @@ func offers(w io.Writer) ([]botcoreruntime.Runtime, error) {
 			continue
 		}
 		fmt.Fprintf(w, "  %-7s ready\n", o.name)
+		if o.warning != "" {
+			fmt.Fprintf(w, "  %-7s WARNING %s\n", "", o.warning)
+		}
 		for _, n := range o.notes {
 			fmt.Fprintf(w, "  %-7s note   %s\n", "", n)
 		}
@@ -160,13 +185,16 @@ func aw(root string) offer {
 	return o
 }
 
-// claudeAsks is a directory for each thread in which Claude Code asks before it
-// changes something. Without a setting, its adapter starts in the mode "auto", where a
-// model decides that in place of you. A setting of the directory wins over the one in
-// your home. What you allow there without a question stays allowed.
-type claudeAsks struct{ acp.Dir }
+// claudeDir is a directory for each thread, with the mode in which Claude Code starts
+// there. Without a setting, its adapter starts in the mode "auto", where a model decides
+// in place of you. A setting of the directory wins over the one in your home.
+type claudeDir struct {
+	acp.Dir
+	// mode is empty to leave the choice to the settings in the home.
+	mode string
+}
 
-func (w claudeAsks) Open(ctx context.Context, th botcoreruntime.Thread) (acp.Place, error) {
+func (w claudeDir) Open(ctx context.Context, th botcoreruntime.Thread) (acp.Place, error) {
 	p, err := w.Dir.Open(ctx, th)
 	if err != nil {
 		return p, err
@@ -175,17 +203,20 @@ func (w claudeAsks) Open(ctx context.Context, th botcoreruntime.Thread) (acp.Pla
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return p, err
 	}
-	return p, askFirst(filepath.Join(dir, "settings.local.json"))
+	return p, setMode(filepath.Join(dir, "settings.local.json"), w.mode)
 }
 
-// askFirst sets the mode in Claude Code's settings of a directory and keeps the rest:
-// the adapter stores there what the person answered with "always allow". A file that
-// is no JSON object is replaced.
-func askFirst(file string) error {
+// setMode sets the mode in Claude Code's settings of a directory, or takes it out if
+// mode is empty, and keeps the rest: the adapter stores there what the person answered
+// with "always allow". A file that is no JSON object is replaced.
+func setMode(file, mode string) error {
 	settings := map[string]json.RawMessage{}
 	old, err := os.ReadFile(file)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
+	}
+	if err != nil && mode == "" {
+		return nil
 	}
 	if json.Unmarshal(old, &settings) != nil || settings == nil {
 		settings = map[string]json.RawMessage{}
@@ -194,7 +225,11 @@ func askFirst(file string) error {
 	if json.Unmarshal(settings["permissions"], &permissions) != nil || permissions == nil {
 		permissions = map[string]json.RawMessage{}
 	}
-	permissions["defaultMode"] = json.RawMessage(`"default"`)
+	if mode == "" {
+		delete(permissions, "defaultMode")
+	} else if permissions["defaultMode"], err = json.Marshal(mode); err != nil {
+		return err
+	}
 	if settings["permissions"], err = json.Marshal(permissions); err != nil {
 		return err
 	}
@@ -211,16 +246,6 @@ func askFirst(file string) error {
 		return err
 	}
 	return os.Rename(next, file)
-}
-
-// codexAsks has Codex ask before it changes a file or uses the network. Without it, its
-// adapter starts in the mode "agent": it changes files in its directory without a
-// question, and a model decides about the rest. Another mode can be set from outside.
-func codexAsks() []string {
-	if os.Getenv("INITIAL_AGENT_MODE") != "" {
-		return nil
-	}
-	return []string{"INITIAL_AGENT_MODE=read-only"}
 }
 
 // claudeNotes says what may keep Claude Code from its login. A login is in a file,
