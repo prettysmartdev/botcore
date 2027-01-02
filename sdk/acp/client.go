@@ -163,6 +163,12 @@ func (a *agent) newSession(ctx context.Context, limit time.Duration, dir string)
 	return id, err
 }
 
+// modeError is the error of a session that was opened again and then couldn't be set
+// to the mode of the Config. The session is still the thread's.
+type modeError struct{ error }
+
+func (e *modeError) Unwrap() error { return e.error }
+
 // setMode puts a session that was just opened into the mode of the Config, if it
 // names one. opened is what the agent said about its modes, if it said it.
 func (a *agent) setMode(ctx context.Context, limit time.Duration, id string, opened *sdk.SessionModeState) error {
@@ -181,11 +187,34 @@ func (a *agent) setMode(ctx context.Context, limit time.Duration, id string, ope
 			return fmt.Errorf("session/set_mode: the agent doesn't offer the mode %q for this session. It has: %s", a.mode, strings.Join(offered, ", "))
 		}
 	}
-	return a.call(ctx, limit, "session/set_mode", func(ctx context.Context) error {
+	set := func(ctx context.Context) error {
 		_, err := a.conn.SetSessionMode(ctx, sdk.SetSessionModeRequest{SessionId: sdk.SessionId(id), ModeId: sdk.SessionModeId(a.mode)})
 		return err
-	})
+	}
+	// An agent can leave this request without an answer when it comes right after
+	// the opening, and answer the same one a moment later. So it is asked once more
+	// before the time is up, which kills it.
+	first, cancel := context.WithTimeout(ctx, min(limit, modeAgain))
+	defer cancel()
+	answered := make(chan error, 1)
+	go func() { answered <- set(first) }()
+	select {
+	case err := <-answered:
+		if err == nil || first.Err() == nil {
+			return a.call(ctx, limit, "session/set_mode", func(context.Context) error { return err })
+		}
+	case <-first.Done():
+	}
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
+	a.log.Info("the agent didn't answer session/set_mode, asking again", "session", id, "after", min(limit, modeAgain).String())
+	return a.call(ctx, limit, "session/set_mode", set)
 }
+
+// modeAgain is how long session/set_mode waits for its answer before it is sent a
+// second time.
+const modeAgain = 5 * time.Second
 
 // reopen resumes or loads a session. replayed is how many pieces of
 // conversation the agent sent while it loaded.
@@ -206,7 +235,9 @@ func (a *agent) reopen(ctx context.Context, limit time.Duration, path, id, dir s
 		})
 	}
 	if err == nil {
-		err = a.setMode(ctx, limit, id, modes)
+		if err = a.setMode(ctx, limit, id, modes); err != nil {
+			err = &modeError{err}
+		}
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()

@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { errorText, hasCode, toError } from "../core/index.js";
 import type { Log } from "../core/index.js";
 import type { Ref, Session, Thread, Turn } from "../runtime/index.js";
-import { Agent } from "./agent.js";
+import { Agent, ModeError } from "./agent.js";
 import { refNames } from "./config.js";
 import type { Place, Settings } from "./config.js";
 import { eventTypes } from "./events.js";
@@ -87,6 +87,13 @@ export class AcpSession implements Session {
         if (signal.aborted) {
           await agent.close();
           throw signal.reason;
+        }
+        // The session is there, and only its mode isn't the one of the Config. It stays the
+        // thread's session: the turn fails, and the next one opens it again. Another way in
+        // would lose what the agent knows.
+        if (err instanceof ModeError) {
+          await agent.close();
+          throw err;
         }
         this.#log.info("the agent can't reopen its session", { path, session: old, error: err });
         this.#tried.push(`${path}: ${errorText(toError(err))}`);

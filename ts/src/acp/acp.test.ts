@@ -101,6 +101,13 @@ class Fixture {
     return this.find<Text>(eventTypes.message).text;
   }
 
+  /** Every message of the last turn. */
+  get allSaid(): string {
+    const events = this.th.events();
+    const said = events.filter((e) => e.turn === events.at(-1)!.turn && e.type === eventTypes.message);
+    return said.map((e) => (e.data as Text).text).join("\n");
+  }
+
   path(want: SessionInfo["path"]): SessionInfo {
     const info = this.find<SessionInfo>(eventTypes.session);
     assert.equal(info.path, want, `tried ${info.tried}`);
@@ -416,6 +423,56 @@ describe("the mode", () => {
       const noted = readFileSync(trace, "utf8");
       has(noted, "start");
       assert.ok(!noted.includes("prompt"), noted);
+    });
+  }
+
+  // The session stays the thread's: nothing is seeded from the log, which has less than the agent
+  // knows.
+  for (const path of ["resume", "load"] as const) {
+    for (const [how, want] of [
+      ["refuse", "session/set_mode: Internal error"],
+      ["dead", "session/set_mode: the agent did not answer within 2s"],
+    ] as const) {
+      test(`that can't be set after a ${path} keeps the session: ${how}`, async (t) => {
+        const dir = directory();
+        const [trace, stumbled] = [join(dir, "trace"), join(dir, "stumbled")];
+        const config = { mode: "free", startTimeout: 2_000 };
+        const f = await fixture(t, { config }, "-modes", `-${path}`, "-trace", trace, "-stumble", `${how}:${stumbled}`);
+        await f.must("remember blue", "whichmode");
+        const first = f.ref(refNames.session);
+        assert.ok(first);
+        await f.th.kill();
+        f.startRunner();
+
+        await f.fails(want, "say in the wrong mode");
+        assert.ok(existsSync(stumbled));
+        const noted = readFileSync(trace, "utf8");
+        assert.ok(!noted.includes("in the wrong mode"), noted);
+        assert.equal(f.ref(refNames.session), first);
+
+        await f.must("recall", "whichmode");
+        f.path(path);
+        assert.equal(f.ref(refNames.session), first);
+        has(f.allSaid, "facts [blue]", "seeded false", "mode: free");
+      });
+    }
+
+    test(`is asked for again after a ${path} without an answer`, async (t) => {
+      const stumbled = join(directory(), "stumbled");
+      const logged: string[] = [];
+      const logger: Logger = { ...silent, info: (message) => void logged.push(message) };
+      const config = { mode: "free", startTimeout: 2_000, logger };
+      const f = await fixture(t, { config }, "-modes", `-${path}`, "-stumble", `hang:${stumbled}`);
+      await f.must("remember blue", "whichmode");
+      const first = f.ref(refNames.session);
+      await f.th.kill();
+      f.startRunner();
+      await f.must("recall", "whichmode");
+      f.path(path);
+      assert.ok(existsSync(stumbled));
+      assert.equal(f.ref(refNames.session), first);
+      has(f.allSaid, "facts [blue]", "mode: free");
+      assert.equal(logged.filter((m) => m.includes("asking again")).length, 1);
     });
   }
 });

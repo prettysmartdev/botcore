@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A session is in the mode of the Config after every way in which it is opened. The
@@ -69,6 +70,83 @@ func TestModeRefused(t *testing.T) {
 			f.fails(c.want, "say nor this") // the turn after it isn't let through either
 			if got, _ := os.ReadFile(trace); strings.Contains(string(got), "prompt") {
 				t.Errorf("the agent got a prompt:\n%s", got)
+			}
+		})
+	}
+}
+
+// A session that was opened again and then doesn't take the mode stays the thread's
+// session. The turn fails, and the next one opens the same session and sets the mode:
+// nothing is seeded from the log, which has less than the agent knows.
+func TestModeFailsAfterReopen(t *testing.T) {
+	for _, path := range []string{PathResume, PathLoad} {
+		for _, how := range []string{"refuse", "dead"} {
+			t.Run(path+" "+how, func(t *testing.T) {
+				dir := t.TempDir()
+				trace, stumbled := filepath.Join(dir, "trace"), filepath.Join(dir, "stumbled")
+				c := change{cfg: func(c *Config) { c.Mode, c.StartTimeout = "free", 2*time.Second }}
+				f := newFixture(t, c, "-modes", "-"+path, "-trace", trace, "-stumble", how+":"+stumbled)
+				f.must("remember blue", "whichmode")
+				first := f.Refs()[RefSession].Value
+				f.restart()
+
+				want := map[string]string{"refuse": "session/set_mode: ", "dead": "session/set_mode: the agent did not answer within 2s"}[how]
+				f.fails(want, "say in the wrong mode")
+				if _, err := os.Stat(stumbled); err != nil {
+					t.Fatalf("the agent took the mode: %v", err)
+				}
+				if got, _ := os.ReadFile(trace); strings.Contains(string(got), "in the wrong mode") {
+					t.Errorf("the agent got the prompt:\n%s", got)
+				}
+				if now := f.Refs()[RefSession].Value; now != first {
+					t.Errorf("the session was %s and is %s", first, now)
+				}
+
+				f.must("recall", "whichmode")
+				f.wantPath(path)
+				if now := f.Refs()[RefSession].Value; now != first {
+					t.Errorf("the session was %s and is %s", first, now)
+				}
+				if said := allSaid(f); !strings.Contains(said, "facts [blue]") || !strings.Contains(said, "seeded false") || !strings.Contains(said, "mode: free") {
+					t.Errorf("the agent said %q", said)
+				}
+			})
+		}
+	}
+}
+
+// allSaid is every message of the last turn.
+func allSaid(f *fixture) string {
+	f.t.Helper()
+	var all []string
+	events := f.Events()
+	turn := events[len(events)-1].Turn
+	for _, e := range events {
+		if e.Turn == turn && e.Type == EventMessage {
+			all = append(all, string(e.Data))
+		}
+	}
+	return strings.Join(all, "\n")
+}
+
+// An agent that leaves the first session/set_mode without an answer is asked once
+// more, and the turn runs in the mode.
+func TestModeAskedAgain(t *testing.T) {
+	for _, path := range []string{PathResume, PathLoad} {
+		t.Run(path, func(t *testing.T) {
+			stumbled := filepath.Join(t.TempDir(), "stumbled")
+			c := change{cfg: func(c *Config) { c.Mode, c.StartTimeout = "free", 2*time.Second }}
+			f := newFixture(t, c, "-modes", "-"+path, "-stumble", "hang:"+stumbled)
+			f.must("remember blue", "whichmode")
+			first := f.Refs()[RefSession].Value
+			f.restart()
+			f.must("recall", "whichmode")
+			f.wantPath(path)
+			if _, err := os.Stat(stumbled); err != nil {
+				t.Fatalf("the agent answered the first request: %v", err)
+			}
+			if said, now := allSaid(f), f.Refs()[RefSession].Value; now != first || !strings.Contains(said, "facts [blue]") || !strings.Contains(said, "mode: free") {
+				t.Errorf("the session was %s and is %s, and the agent said %q", first, now, said)
 			}
 		})
 	}

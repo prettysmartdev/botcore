@@ -53,6 +53,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -69,10 +70,11 @@ func main() {
 	stay := flag.Bool("stay", false, "don't end when the input closes")
 	modes := flag.Bool("modes", false, "offer the modes \"careful\" and \"free\" with session/set_mode. Each opening of a session begins in \"careful\"")
 	offer := flag.String("offer", "", "as -modes, with these mode ids, with commas between. Each opening begins in the first")
+	stumble := flag.String("stumble", "", "\"refuse:FILE\", \"hang:FILE\" or \"dead:FILE\": the first session/set_mode after a session was resumed or loaded is refused or never answered, and FILE is made. Once FILE is there, it works. With \"dead\", no later one is answered either until the agent starts again")
 	flag.Parse()
 
 	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
-	a := &agent{load: *load, resume: *resume, dir: *sessions, locked: *auth, amnesia: *amnesia, version: *version, trace: *trace}
+	a := &agent{load: *load, resume: *resume, dir: *sessions, locked: *auth, amnesia: *amnesia, version: *version, trace: *trace, stumble: *stumble}
 	if *modes {
 		a.modes = []string{"careful", "free"}
 	}
@@ -96,7 +98,10 @@ type agent struct {
 	amnesia bool
 	version int
 	trace   string
-	modes   []string          // the modes that it offers, if any
+	modes   []string // the modes that it offers, if any
+	stumble string
+	again   bool              // the session was resumed or loaded
+	deaf    atomic.Bool       // answers no session/set_mode any more
 	mode    acp.SessionModeId // of the one session there is, with modes
 
 	cwd string // of the one session there is
@@ -190,6 +195,7 @@ func (a *agent) open(id acp.SessionId, cwd string) ([][]string, error) {
 
 func (a *agent) ResumeSession(_ context.Context, p acp.ResumeSessionRequest) (acp.ResumeSessionResponse, error) {
 	_, err := a.open(p.SessionId, p.Cwd)
+	a.again = err == nil
 	return acp.ResumeSessionResponse{Modes: a.opened()}, err
 }
 
@@ -204,6 +210,7 @@ func (a *agent) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (acp.
 		}
 		a.send(ctx, p.SessionId, acp.UpdateAgentMessageText("replayed answer"))
 	}
+	a.again = true
 	return acp.LoadSessionResponse{Modes: a.opened()}, nil
 }
 
@@ -418,6 +425,23 @@ func (a *agent) SetSessionConfigOption(context.Context, acp.SetSessionConfigOpti
 func (a *agent) SetSessionMode(_ context.Context, p acp.SetSessionModeRequest) (r acp.SetSessionModeResponse, err error) {
 	if len(a.modes) == 0 {
 		return r, errUnsupported
+	}
+	if how, file, _ := strings.Cut(a.stumble, ":"); a.again && file != "" {
+		if _, err := os.Stat(file); err != nil {
+			if err := os.WriteFile(file, nil, 0o600); err != nil {
+				return r, err
+			}
+			if how == "dead" {
+				a.deaf.Store(true)
+			}
+			if how != "refuse" {
+				select {}
+			}
+			return r, errors.New("the mode can't be set now")
+		}
+		if a.deaf.Load() {
+			select {}
+		}
 	}
 	if !slices.Contains(a.modes, string(p.ModeId)) {
 		return r, acp.NewInvalidParams(map[string]string{"no such mode": string(p.ModeId)})

@@ -22,6 +22,8 @@ import { AgentProcess } from "./process.js";
 const maxErrorData = 500;
 // The longest message an agent may send, in bytes.
 const maxMessage = 10 << 20;
+// How long session/set_mode waits for its answer before it is sent a second time, in ms.
+const modeAgain = 5_000;
 const authRequired = -32000;
 const methodNotFound = -32601;
 
@@ -33,6 +35,12 @@ export interface LaunchOptions {
   mode: string;
   startTimeout: number;
 }
+
+/**
+ * The error of a session that was opened again and then couldn't be set to the mode of the
+ * Config. The session is still the thread's.
+ */
+export class ModeError extends Error {}
 
 /**
  * A running agent process and the ACP connection to it. It has at most one session, and one
@@ -178,18 +186,43 @@ export class Agent {
         );
       }
     }
-    await this.#call(signal, limit, "session/set_mode", { sessionId: this.#session, modeId: mode });
+    const request = { sessionId: this.#session, modeId: mode };
+    // An agent can leave this request without an answer when it comes right after the opening, and
+    // answer the same one a moment later. So it is asked once more before the time is up, which
+    // kills it.
+    const wait = Math.min(limit, modeAgain);
+    const first = new AbortController();
+    const giveUp = () => first.abort();
+    const timer = setTimeout(giveUp, wait);
+    signal.addEventListener("abort", giveUp);
+    if (signal.aborted) giveUp();
+    try {
+      await this.#conn.agent.request("session/set_mode", request, { cancellationSignal: first.signal, stopWaitingOnCancel: true });
+      return;
+    } catch (err) {
+      if (!first.signal.aborted) throw new Error(`session/set_mode: ${await this.#explain(err)}`, { cause: err });
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", giveUp);
+    }
+    signal.throwIfAborted();
+    this.#log.info("the agent didn't answer session/set_mode, asking again", { session: this.#session, after: duration(wait) });
+    await this.#call(signal, limit, "session/set_mode", request);
   }
 
   /**
    * Resumes or loads a session. It returns how many pieces of conversation the agent sent while
-   * it loaded.
+   * it loaded. It throws a {@link ModeError} if only the mode couldn't be set.
    */
   async reopen(signal: AbortSignal, limit: number, path: "resume" | "load", sessionId: string, cwd: string): Promise<number> {
     this.#session = sessionId;
     this.#replayed = 0;
     const { modes } = await this.#call(signal, limit, `session/${path}`, { sessionId, cwd, mcpServers: [] });
-    await this.#setMode(signal, limit, modes);
+    try {
+      await this.#setMode(signal, limit, modes);
+    } catch (err) {
+      throw new ModeError(errorText(toError(err)), { cause: err });
+    }
     return this.#replayed;
   }
 
