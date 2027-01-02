@@ -3,8 +3,12 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,6 +40,23 @@ func TestMain(m *testing.M) {
 // "go run . runner".
 func ready(t *testing.T) map[string]runtime.Runtime {
 	t.Helper()
+	// No settings of the person who runs the test, and no mode.
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	for _, name := range []string{"AGENT_MODE", "CLAUDE_MODE", "CODEX_MODE", "AW_MODE", "INITIAL_AGENT_MODE"} {
+		t.Setenv(name, "")
+	}
+	var list bytes.Buffer
+	byName := readyWith(t, &list)
+	if len(byName) != 3 || strings.Contains(list.String(), " off ") || strings.Contains(list.String(), "WARNING") {
+		t.Fatalf("not every agent is offered, or one has a warning:\n%s", list.String())
+	}
+	return byName
+}
+
+// readyWith is ready with the modes and settings that the test has set. The list of
+// the start goes to w.
+func readyWith(t *testing.T, w io.Writer) map[string]runtime.Runtime {
+	t.Helper()
 	source, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
@@ -60,17 +81,13 @@ func ready(t *testing.T) map[string]runtime.Runtime {
 	t.Setenv("BOTCORE_URL", "http://botcore.invalid")
 	t.Setenv("BOTCORE_TOKEN", "the-runners-token")
 
-	var said bytes.Buffer
-	offered, err := offers(&said)
+	offered, err := offers(w)
 	if err != nil {
 		t.Fatal(err)
 	}
 	byName := map[string]runtime.Runtime{}
 	for _, rt := range offered {
 		byName[rt.Name()] = rt
-	}
-	if len(byName) != 3 || strings.Contains(said.String(), " off ") {
-		t.Fatalf("not every agent is offered:\n%s", said.String())
 	}
 	return byName
 }
@@ -146,6 +163,181 @@ func TestAdapters(t *testing.T) {
 	}
 }
 
+// Without a variable and without settings of the person's own, each agent starts in the
+// mode in which it asks, and there is no warning. A variable chooses another mode and
+// wins over the settings. A mode that doesn't ask about every change is allowed, with a
+// warning that says where it was set. An agent never starts in another mode than the
+// one that was asked for: it is off.
+func TestModes(t *testing.T) {
+	home := t.TempDir()
+	settings := filepath.Join(home, "settings.json")
+	t.Setenv("CLAUDE_CONFIG_DIR", home)
+	t.Setenv("IS_SANDBOX", "1") // as for a person who isn't root
+	for _, c := range []struct {
+		env           string // variables, as NAME=value with spaces between
+		own           string // permissions.defaultMode of the person's own settings of Claude Code
+		claude, codex string // the mode id, "off", or "own" for Claude Code if the home decides
+		aw            string // "ask" or "off"
+		warns         string // the agents that have a warning, in order
+		warning       string // is in the warnings
+	}{
+		{claude: "default", codex: "read-only", aw: "ask"},
+		{env: "AGENT_MODE=ask", own: "auto", claude: "default", codex: "read-only", aw: "ask"},
+		{env: "AGENT_MODE=plan", claude: "plan", codex: "read-only", aw: "off"},
+		{env: "AGENT_MODE=auto", claude: "auto", codex: "workspace-write", aw: "off", warns: "claude codex", warning: "Set by AGENT_MODE. Start with CODEX_MODE=ask to be asked"},
+		{env: "AGENT_MODE=yolo", claude: "off", codex: "agent-full-access", aw: "off", warns: "codex", warning: "nothing is asked"},
+		{env: "AGENT_MODE=yolo", own: "bypassPermissions", claude: "own", codex: "agent-full-access", aw: "off", warns: "claude codex",
+			warning: `claude runs in "bypassPermissions": it changes files and runs commands, and nothing is asked. Set by AGENT_MODE and permissions.defaultMode in ` + settings},
+		{env: "AGENT_MODE=yolo CLAUDE_MODE=ask AW_MODE=ask", claude: "default", codex: "agent-full-access", aw: "ask", warns: "codex"},
+		{env: "CODEX_MODE=auto", claude: "default", codex: "workspace-write", aw: "ask", warns: "codex", warning: "Set by CODEX_MODE."},
+		{own: "auto", claude: "own", codex: "read-only", aw: "ask", warns: "claude",
+			warning: `claude runs in "auto": a model decides what it changes and runs, and you are not asked. Set by permissions.defaultMode in ` + settings + ". Change it there, or start with CLAUDE_MODE=ask"},
+		{own: "AcceptEdits", claude: "own", codex: "read-only", aw: "ask", warns: "claude", warning: "it changes files without asking"},
+		{own: "manual", claude: "own", codex: "read-only", aw: "ask"},
+		{own: "plan", claude: "own", codex: "read-only", aw: "ask"},
+		{own: "no mode", claude: "default", codex: "read-only", aw: "ask"},
+		{env: "INITIAL_AGENT_MODE=agent", claude: "default", codex: "agent", aw: "ask", warns: "codex", warning: "Set by INITIAL_AGENT_MODE. Start with CODEX_MODE=ask"},
+		{env: "INITIAL_AGENT_MODE=permission-profile:mine", claude: "default", codex: "permission-profile:mine", aw: "ask", warns: "codex", warning: "it may not ask"},
+		{env: "INITIAL_AGENT_MODE=agent CODEX_MODE=ask", claude: "default", codex: "read-only", aw: "ask"},
+	} {
+		for _, name := range []string{"AGENT_MODE", "CLAUDE_MODE", "CODEX_MODE", "AW_MODE", "INITIAL_AGENT_MODE"} {
+			t.Setenv(name, "")
+		}
+		for _, v := range strings.Fields(c.env) {
+			name, value, _ := strings.Cut(v, "=")
+			t.Setenv(name, value)
+		}
+		if err := os.WriteFile(settings, []byte(`{"permissions":{"defaultMode":"`+c.own+`"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		claude, err1 := claudeStart()
+		codex, err2 := codexStart()
+		aw, err3 := awStart()
+		if err := errors.Join(err1, err2, err3); err != nil {
+			t.Fatal(err)
+		}
+		id := func(s start, none string) string {
+			if s.off != "" {
+				return "off"
+			}
+			return cmp.Or(s.id, none)
+		}
+		var warns, warnings []string
+		for i, s := range []start{claude, codex, aw} {
+			if s.warning != "" {
+				warns, warnings = append(warns, []string{"claude", "codex", "aw"}[i]), append(warnings, s.warning)
+			}
+			if s.off != "" && s.warning != "" {
+				t.Errorf("%q, %q: an agent that is off has a warning", c.env, c.own)
+			}
+		}
+		if got := []string{id(claude, "own"), id(codex, ""), id(aw, "ask"), strings.Join(warns, " ")}; !slices.Equal(got, []string{c.claude, c.codex, c.aw, c.warns}) ||
+			!strings.Contains(strings.Join(warnings, "\n"), c.warning) {
+			t.Errorf("%q, own settings %q: claude, codex, aw and the warned are %q, want %q; the warnings:\n%s",
+				c.env, c.own, got, []string{c.claude, c.codex, c.aw, c.warns}, strings.Join(warnings, "\n"))
+		}
+	}
+
+	// A value that is no mode ends the start, with the four that there are.
+	t.Setenv("AGENT_MODE", "")
+	t.Setenv("CODEX_MODE", "always")
+	if _, err := offers(io.Discard); err == nil || !strings.Contains(err.Error(), `CODEX_MODE is "always". The modes are ask, plan, auto, yolo`) {
+		t.Errorf("a value that is no mode: %v", err)
+	}
+	// Claude Code doesn't have the mode without questions for root.
+	t.Setenv("CODEX_MODE", "")
+	t.Setenv("IS_SANDBOX", "")
+	t.Setenv("CLAUDE_MODE", "yolo")
+	if err := os.WriteFile(settings, []byte(`{"permissions":{"defaultMode":"bypassPermissions"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := claudeStart(); err != nil || (s.off == "") != (os.Geteuid() != 0) {
+		t.Errorf("as the user %d, Claude Code's start is %+v, %v", os.Geteuid(), s, err)
+	}
+}
+
+// An agent that doesn't ask still runs, and the list of the start has its warning. One
+// whose mode isn't there is off, and the others run.
+func TestWarnedAgentsRun(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	t.Setenv("AGENT_MODE", "auto")
+	t.Setenv("INITIAL_AGENT_MODE", "")
+	var list strings.Builder
+	rts := readyWith(t, &list)
+	if rts["claude"] == nil || rts["codex"] == nil || rts["aw"] != nil {
+		t.Fatalf("the agents that run are %v", slices.Sorted(maps.Keys(rts)))
+	}
+	for _, want := range []string{
+		`WARNING claude runs in "auto": a model decides what it changes and runs, and you are not asked. Set by AGENT_MODE. Start with CLAUDE_MODE=ask to be asked`,
+		`WARNING codex runs in "workspace-write": it changes files in its thread's directory without asking. Set by AGENT_MODE. Start with CODEX_MODE=ask to be asked`,
+		`aw      off    AGENT_MODE=auto: aw has only the mode ask, in which it asks about every tool call. Start with AW_MODE=ask`,
+	} {
+		if !strings.Contains(list.String(), want) {
+			t.Errorf("the start doesn't say %q:\n%s", want, list.String())
+		}
+	}
+	th := runtimetest.Start(t, rts["claude"], runtimetest.Config{})
+	turn := th.Submit("say hello")
+	done(t, th, turn)
+	if got := said(th, turn); got != "hello" {
+		t.Errorf("the warned agent said %q", got)
+	}
+}
+
+// Claude Code's mode is in the settings of the thread's directory. What the person
+// allowed for good is in the same file, and stays when the thread is opened again.
+func TestClaudeSettings(t *testing.T) {
+	p, err := claudeDir{acp.Dir{Root: t.TempDir()}, "default"}.Open(t.Context(), runtime.Thread{ID: "one"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(p.Dir, ".claude", "settings.local.json")
+	got, err := os.ReadFile(file)
+	if err != nil || !strings.Contains(string(got), `"defaultMode": "default"`) {
+		t.Errorf("Claude Code's settings are %q, %v", got, err)
+	}
+	kept := `{"permissions":{"allow":["Bash(ls:*)"],"defaultMode":"auto"},"env":{"A":"b"}}`
+	if err := os.WriteFile(file, []byte(kept), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	type read struct {
+		Permissions struct {
+			Allow       []string
+			DefaultMode *string
+		}
+		Env map[string]string
+	}
+	for _, mode := range []string{"default", "plan", ""} { // the last one leaves the mode to the home
+		if err := setMode(file, mode); err != nil {
+			t.Fatal(err)
+		}
+		var settings read
+		got, _ = os.ReadFile(file)
+		if err := json.Unmarshal(got, &settings); err != nil || (mode == "") != (settings.Permissions.DefaultMode == nil) ||
+			mode != "" && *settings.Permissions.DefaultMode != mode || !slices.Equal(settings.Permissions.Allow, []string{"Bash(ls:*)"}) || settings.Env["A"] != "b" {
+			t.Errorf("with the mode %q the settings are %s, %v", mode, got, err)
+		}
+	}
+	for _, broken := range []string{"{half", "[]", "null", `{"permissions":7}`} {
+		if err := os.WriteFile(file, []byte(broken), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := setMode(file, "default"); err != nil {
+			t.Fatal(err)
+		}
+		var settings read
+		got, err := os.ReadFile(file)
+		if err != nil || json.Unmarshal(got, &settings) != nil || settings.Permissions.DefaultMode == nil || *settings.Permissions.DefaultMode != "default" {
+			t.Errorf("after %q the settings are %s, %v", broken, got, err)
+		}
+	}
+	// Without a mode to set, no file is made.
+	none := filepath.Join(t.TempDir(), "settings.local.json")
+	if err := setMode(none, ""); err != nil || exists(none) {
+		t.Errorf("a file was made for no mode: %v", err)
+	}
+}
+
 func TestAw(t *testing.T) {
 	th := runtimetest.Start(t, ready(t)["aw"], runtimetest.Config{})
 
@@ -180,6 +372,13 @@ func TestAw(t *testing.T) {
 	if got, want := said(th, turn), "Resumed. Did not run ls."; got != want {
 		t.Errorf("after the answer deny, aw said %q, want %q", got, want)
 	}
+
+	// A question has all of a long call, whose end aw leaves out of its text.
+	turn = th.Submit("write much")
+	if ask := choose(t, th, turn, "allow_once"); ask.ToolCall.Name != "write_file" || !strings.Contains(string(ask.ToolCall.Input), "the whole of it") || ask.Options[2].Kind != "allow_always" {
+		t.Errorf("the question is %+v", ask)
+	}
+	done(t, th, turn)
 
 	turn = th.Submit("fail")
 	if end := th.Wait(turn); end.Status != "failed" || !strings.Contains(end.Error, "no credit") {
@@ -225,6 +424,12 @@ func standInAw() {
 		text("Resumed. ")
 	}
 	switch request["input"] {
+	case "write much":
+		say("aw:approval_request", map[string]any{"id": "approval_2", "text": "Allow write_file?\n  content = \"aaa… (4.1 KB, truncated)",
+			"choices":   []map[string]string{{"key": "y", "label": "yes"}, {"key": "n", "label": "no"}, {"key": "a", "label": "always"}},
+			"tool_call": map[string]any{"id": "c1", "name": "write_file", "arguments": map[string]string{"content": "the whole of it"}}})
+		read()
+		text("Did it.")
 	case "run ls":
 		say("response.output_item.added", map[string]any{"item": map[string]string{"type": "aw:tool_call", "call_id": "call_1", "name": "shell", "arguments": `{"command":"ls"}`, "status": "in_progress"}})
 		say("aw:approval_request", map[string]any{"id": "approval_1", "text": "shell: ls",

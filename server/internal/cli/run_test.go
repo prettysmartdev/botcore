@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -333,4 +334,60 @@ func TestProjectNamedBotcore(t *testing.T) {
 	if ps[0].name == "botcore" || !strings.HasSuffix(ps[0].name, "/botcore") {
 		t.Errorf("its name is %q", ps[0].name)
 	}
+}
+
+// A second Ctrl-C doesn't wait for a runner that takes long to stop.
+func TestSecondCtrlCKillsTheRunners(t *testing.T) {
+	// What a test of this program gets by mistake doesn't end it.
+	keep := make(chan os.Signal, 2)
+	signal.Notify(keep, os.Interrupt)
+	defer signal.Stop(keep)
+	dir := makeProject(t, "deaf", "@true", `trap '' INT
+echo ready
+while :; do sleep 0.1; done`)
+	rs, out := started(t, dir)
+	waitFor(t, out, "deaf | ready")
+	began, done := time.Now(), make(chan struct{})
+	go func() {
+		defer close(done)
+		rs.stop()
+	}()
+	waitFor(t, out, "the runners stop")
+	await.Until(t, "the second Ctrl-C to be heard", func() bool {
+		_ = syscall.Kill(os.Getpid(), syscall.SIGINT)
+		select {
+		case <-done:
+			return true
+		case <-time.After(50 * time.Millisecond):
+			return false
+		}
+	})
+	if took := time.Since(began); took > runGrace/2 {
+		t.Errorf("the stop took %v", took)
+	}
+	if !strings.Contains(out.String(), "the runner was killed before it had stopped  runner=deaf") || !gone(t, dir) {
+		t.Errorf("the runner was not killed:\n%s", out)
+	}
+}
+
+// A group that stays after it was killed, as where nobody reaps what has ended, doesn't
+// hold botcore up for good.
+func TestStopEndsWithoutTheGroup(t *testing.T) {
+	old := runGrace
+	runGrace = 100 * time.Millisecond
+	defer func() { runGrace = old }()
+	cmd := exec.Command("true")
+	ownGroup(cmd)
+	if err := cmd.Run(); err != nil { // its group is gone, so that no signal reaches anything
+		t.Fatal(err)
+	}
+	out := &said{}
+	r := &runner{project: project{name: "one"}, cmd: cmd, ended: make(chan struct{})} // never closed
+	rs := &runners{log: slog.New(&devLog{out: out}), all: []*runner{r}}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		rs.stop()
+	}()
+	await.Get(t, "the stop to end", done)
 }
