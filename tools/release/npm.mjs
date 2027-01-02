@@ -148,8 +148,7 @@ export function makePackages(version, sums, to) {
       const dir = join(work, from);
       for (const part of parts) cpSync(join(root, from, part), join(dir, part), { recursive: true });
       for (const [file, content] of written(name, version, sums)) writeFileSync(join(dir, file), content);
-      // On Windows npm is a script, which only a shell starts.
-      execFileSync("npm", ["pack", "--silent", "--pack-destination", `"${resolve(to)}"`], { cwd: dir, stdio: "inherit", shell: true });
+      execFileSync("npm", ["pack", "--silent", "--pack-destination", resolve(to)], { cwd: dir, stdio: "inherit" });
       // What is tried from here on is what publish.mjs publishes, which does this once more. If npm
       // ever packs in another way, it shows here first.
       const packed = join(to, `botcore-${name}-${version}.tgz`);

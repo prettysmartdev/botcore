@@ -20,21 +20,11 @@ try {
 function start(path) {
   // This process has to outlive the binary, to pass on how it ended. A signal from a terminal comes
   // to both, and is sent on all the same: nobody can tell it from one for this process alone, and to
-  // botcore the second one means nothing. Windows can't send them on, and gives them to both.
+  // botcore the second one means nothing.
   // They are caught before the binary starts: one in between would end only this process.
   let child;
-  const handlers = Object.fromEntries(
-    ["SIGINT", "SIGQUIT", "SIGHUP", "SIGTERM"].map((signal) => [
-      signal,
-      () => {
-        if (process.platform !== "win32") child.kill(signal);
-      },
-    ]),
-  );
-  for (const [signal, handler] of Object.entries(handlers)) {
-    // Windows has no SIGQUIT.
-    if (process.platform !== "win32" || signal !== "SIGQUIT") process.on(signal, handler);
-  }
+  const handlers = Object.fromEntries(["SIGINT", "SIGQUIT", "SIGHUP", "SIGTERM"].map((signal) => [signal, () => child.kill(signal)]));
+  for (const [signal, handler] of Object.entries(handlers)) process.on(signal, handler);
 
   child = spawn(path, process.argv.slice(2), { stdio: "inherit" });
   child.once("error", (err) => fail(new Error(`can't start ${path}: ${err.message}`)));

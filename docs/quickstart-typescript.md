@@ -26,7 +26,7 @@ In the directory `my-agent`, this starts botcore and the agent together:
 npx botcore dev --run .
 ```
 
-It needs `make`, and Linux or macOS. `--run .` runs `make botcore/run` here, which starts the runner. Without `make`, or on Windows, use [a terminal for each](#a-terminal-for-each).
+It needs `make`. `--run .` runs `make botcore/run` here, which starts the runner. Without `make`, use [a terminal for each](#a-terminal-for-each).
 
 botcore keeps its data in `.botcore/` in your project, and needs no database and no set-up. It writes its address and its token to `.botcore/dev.env`, where the starter finds them. Then it shows the threads in the terminal, with the log below them: `enter` opens one, `?` shows the keys, and `q` stops botcore and the runner.
 

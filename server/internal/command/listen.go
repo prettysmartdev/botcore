@@ -3,6 +3,7 @@ package command
 import (
 	"errors"
 	"fmt"
+	"syscall"
 )
 
 // ErrPortTaken: another program listens on the address.
@@ -16,6 +17,8 @@ func CantListen(addr string, err error) error {
 	}
 	return takenPort{fmt.Errorf("%w; stop the program that has the port, or give botcore another address with --listen or BOTCORE_LISTEN", err)}
 }
+
+func portTaken(err error) bool { return errors.Is(err, syscall.EADDRINUSE) }
 
 type takenPort struct{ error }
 

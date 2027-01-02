@@ -52,9 +52,6 @@ func projects(dirs []string) ([]project, error) {
 	if len(dirs) == 0 {
 		return nil, nil
 	}
-	if !canRun {
-		return nil, errors.New("--run needs a system with make and process groups, such as Linux or macOS")
-	}
 	var ps []project
 	for _, dir := range dirs {
 		abs, err := filepath.Abs(dir)

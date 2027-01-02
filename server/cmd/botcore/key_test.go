@@ -19,7 +19,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -773,7 +772,7 @@ func TestDevKey(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if info, err := os.Lstat(file); err != nil || runtime.GOOS != "windows" && info.Mode() != 0o600 {
+		if info, err := os.Lstat(file); err != nil || info.Mode() != 0o600 {
 			t.Errorf("the key file has the mode %v, %v", info.Mode(), err)
 		}
 		return key

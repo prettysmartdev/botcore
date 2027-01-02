@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -153,7 +152,7 @@ func TestKeyCreate(t *testing.T) {
 	if out != "" || shows(errs, key) || !strings.Contains(errs, "BOTCORE_INSTALLATION_KEY_FILE="+file) {
 		t.Errorf("stdout %q, stderr %q; want nothing, and the setting without the key", out, errs)
 	}
-	if info, err := os.Stat(file); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+	if info, err := os.Stat(file); err != nil || info.Mode().Perm() != 0o600 {
 		t.Errorf("the file: %v, %v; want the mode 0600", info.Mode(), err)
 	}
 
@@ -162,13 +161,11 @@ func TestKeyCreate(t *testing.T) {
 	kept := string(written)
 	link, dangling := filepath.Join(dir, "link"), filepath.Join(dir, "dangling")
 	places := []string{file}
-	if runtime.GOOS != "windows" {
-		for name, to := range map[string]string{link: file, dangling: filepath.Join(dir, "nowhere")} {
-			if err := os.Symlink(to, name); err != nil {
-				t.Fatal(err)
-			}
-			places = append(places, name)
+	for name, to := range map[string]string{link: file, dangling: filepath.Join(dir, "nowhere")} {
+		if err := os.Symlink(to, name); err != nil {
+			t.Fatal(err)
 		}
+		places = append(places, name)
 	}
 	for _, at := range places {
 		if exit, out, errs := create("--output=" + at); exit != 1 || out != "" || !strings.Contains(errs, "never written over") {

@@ -13,7 +13,7 @@ import { gunzipSync } from "node:zlib";
 const home = fileURLToPath(new URL("..", import.meta.url));
 const releases = "https://github.com/prettysmartdev/botcore/releases/download";
 
-const systems = { linux: "linux", darwin: "darwin", win32: "windows" };
+const systems = { linux: "linux", darwin: "darwin" };
 const processors = { x64: "amd64", arm64: "arm64" };
 
 // Far more than a release has. It only keeps a wrong answer from filling the memory.
@@ -33,9 +33,11 @@ export const archives = Object.keys(systems).flatMap((system) => Object.keys(pro
 
 /** The name of the release's archive for a machine. */
 export function archiveFor(platform = process.platform, arch = process.arch) {
+  const made = "There is one for Linux and macOS on x64 and arm64.";
+  if (platform === "win32") throw new Error(`there is no botcore for Windows. ${made}`);
   if (!Object.hasOwn(systems, platform) || !Object.hasOwn(processors, arch)) {
     throw new Error(
-      `there is no botcore for ${platform} on ${arch}. There is one for Linux, macOS and Windows on x64 and arm64. ` +
+      `there is no botcore for ${platform} on ${arch}. ${made} ` +
         `Elsewhere, build it: go install github.com/prettysmartdev/botcore/server/cmd/botcore@latest`,
     );
   }
@@ -67,13 +69,12 @@ export async function binary(say = () => {}) {
     throw new Error(`this copy of @botcore/cli has no checksum for ${archive}, so it fetches nothing. Install it from npm`);
   }
   // The checksum is part of the path, so a binary of another version is never taken for this one.
-  const name = process.platform === "win32" ? "botcore.exe" : "botcore";
-  const path = join(home, "vendor", sum.slice(0, 16), name);
+  const path = join(home, "vendor", sum.slice(0, 16), "botcore");
   if (existsSync(path)) return path;
 
   const packed = await read(archive, say);
   verify(archive, packed, sum);
-  await place(path, unpack(packed, name));
+  await place(path, unpack(packed, "botcore"));
   return path;
 }
 
@@ -113,7 +114,7 @@ async function place(path, data) {
     await rename(temporary, path);
   } catch (err) {
     await rm(temporary, { force: true });
-    if (existsSync(path)) return; // Windows doesn't replace a program that another process has placed and runs
+    if (existsSync(path)) return; // another process has placed it
     throw new Error(`can't store the binary: ${err.message}. Run "npm rebuild @botcore/cli" as the user who installed it`);
   }
 }

@@ -1,5 +1,3 @@
-//go:build unix
-
 // Package single keeps a second runner from working beside the same awman
 // daemon. Each would stop the other's commands as leftovers.
 package single

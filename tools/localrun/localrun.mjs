@@ -1,6 +1,6 @@
 // Goes from an empty directory to a first reply, as a developer outside this repository does, on
-// Linux, macOS and Windows. The binary and the packages are built from this copy and take the place
-// of a release's.
+// Linux and macOS. The binary and the packages are built from this copy and take the place of a
+// release's.
 //
 //   go       botcore dev and the starter of botcore new, in a Go project
 //   npm      the same in a new npm project, with npx and the packed packages, and the test helper
@@ -26,8 +26,6 @@ import { makePackages, parseSums } from "../release/npm.mjs";
 import { pack } from "../release/pack.mjs";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
-const windows = process.platform === "win32";
-const exe = windows ? ".exe" : "";
 const old = { schema: 100, file: "schema-100.db.gz" };
 
 const { values, positionals } = parseArgs({ options: { binary: { type: "string" } }, allowPositionals: true });
@@ -43,16 +41,9 @@ const clean = Object.fromEntries(Object.entries(process.env).filter(([name]) => 
 /** Runs a command to its end and returns what it wrote to stdout. */
 function run(cwd, command, args, env = {}) {
   console.log(`$ ${command} ${args.join(" ")}`);
-  const [file, all, how] = shelled(command, args);
-  const done = spawnSync(file, all, { ...how, cwd, env: { ...clean, ...env }, encoding: "utf8", timeout: 300_000 });
+  const done = spawnSync(command, args, { cwd, env: { ...clean, ...env }, encoding: "utf8", timeout: 300_000 });
   if (done.status !== 0) throw new Error(`${command} ended with ${done.error ?? done.signal ?? done.status}\n${done.stdout}${done.stderr}`);
   return done.stdout;
-}
-
-/** What to give spawn. On Windows, npm and npx are scripts that only a shell starts. */
-function shelled(command, args) {
-  if (!windows || !["npm", "npx"].includes(command)) return [command, args, {}];
-  return [[command, ...args.map((a) => (/\s/.test(a) ? `"${a}"` : a))].join(" "), [], { shell: true }];
 }
 
 /** A program that goes on. A process group of its own has everything that it starts. */
@@ -63,8 +54,7 @@ class Program {
   constructor(cwd, command, args, env = {}) {
     console.log(`$ ${command} ${args.join(" ")} &`);
     this.command = command;
-    const [file, all, how] = shelled(command, args);
-    this.process = spawn(file, all, { ...how, cwd, env: { ...clean, ...env }, detached: !windows, stdio: ["ignore", "pipe", "pipe"] });
+    this.process = spawn(command, args, { cwd, env: { ...clean, ...env }, detached: true, stdio: ["ignore", "pipe", "pipe"] });
     for (const out of [this.process.stdout, this.process.stderr]) out.on("data", (b) => (this.output += b));
     this.closed = new Promise((resolve) => {
       this.process.once("error", (err) => resolve((this.ended = String(err))));
@@ -73,12 +63,11 @@ class Program {
     programs.add(this);
   }
 
-  /** Stops it as Ctrl-C does, which Windows can't do for another process. */
+  /** Stops it as Ctrl-C does. */
   async stop() {
     programs.delete(this);
     if (this.ended !== undefined) throw new Error(`${this.command} ended by itself with ${this.ended}\n${this.output}`);
-    if (windows) spawnSync("taskkill", ["/T", "/F", "/PID", String(this.process.pid)]);
-    else process.kill(-this.process.pid, "SIGINT");
+    process.kill(-this.process.pid, "SIGINT");
     const late = setTimeout(() => this.kill(), 20_000);
     const how = await this.closed;
     clearTimeout(late);
@@ -86,13 +75,10 @@ class Program {
   }
 
   kill() {
-    if (windows) spawnSync("taskkill", ["/T", "/F", "/PID", String(this.process.pid)]);
-    else {
-      try {
-        process.kill(-this.process.pid, "SIGKILL");
-      } catch {
-        // It is gone.
-      }
+    try {
+      process.kill(-this.process.pid, "SIGKILL");
+    } catch {
+      // It is gone.
     }
   }
 }
@@ -125,13 +111,13 @@ async function dev(project, command, args = [], env = {}) {
 /** Stops a program that should end well when it is told to. */
 async function stopped(program) {
   const how = await program.stop();
-  if (!windows) assert.equal(how, 0, `${program.command} ended with ${how}\n${program.output}`);
+  assert.equal(how, 0, `${program.command} ended with ${how}\n${program.output}`);
 }
 
 function build() {
   const target = archiveFor().replace(/^botcore_|\.tar\.gz$/g, "");
   const dir = join(work, "bin", target);
-  const binary = join(dir, `botcore${exe}`);
+  const binary = join(dir, "botcore");
   mkdirSync(dir, { recursive: true });
   if (values.binary) copyFileSync(values.binary, binary);
   else execFileSync("go", ["build", "-o", binary, "./cmd/botcore"], { cwd: join(root, "server"), stdio: "inherit" });
@@ -151,7 +137,7 @@ function goStarter(binary) {
   run(project, "go", ["mod", "edit", ...here], { GOWORK: "off" });
   run(project, "go", ["mod", "tidy"], { GOWORK: "off" });
   // Not `go run`, whose program outlives it.
-  const program = join(work, `starter${exe}`);
+  const program = join(work, "starter");
   run(project, "go", ["build", "-o", program, "./starter"], { GOWORK: "off" });
   return (starter = { project, program });
 }
