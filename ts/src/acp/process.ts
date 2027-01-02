@@ -17,9 +17,7 @@ const drainWait = 500;
 // Cuts a line of the agent's stderr.
 const maxLogLine = 4 << 10;
 
-const grouped = process.platform !== "win32";
-
-/** A running agent and everything it started, where the system can group them. */
+/** A running agent and everything it started. */
 export class AgentProcess {
   readonly stdout: Readable;
   readonly pid: number;
@@ -58,7 +56,7 @@ export class AgentProcess {
   static async start(command: string[], env: NodeJS.ProcessEnv, dir: string, log: Logger): Promise<AgentProcess> {
     const [program = "", ...args] = command;
     // A group of its own, so that a signal reaches everything the agent started.
-    const child = spawn(program, args, { cwd: dir, env, stdio: ["pipe", "pipe", "pipe"], detached: grouped, windowsHide: true });
+    const child = spawn(program, args, { cwd: dir, env, stdio: ["pipe", "pipe", "pipe"], detached: true });
     // Without a pid there is no process, and an error follows. If there is one, it is guarded
     // before anything else can happen.
     if (child.pid !== undefined) {
@@ -94,7 +92,6 @@ export class AgentProcess {
 
   #signal(signal: NodeJS.Signals): void {
     if (this.ended) return; // its id may belong to something else by now
-    if (!grouped) return void this.#child.kill(signal);
     try {
       process.kill(-this.pid, signal);
     } catch {
@@ -151,7 +148,6 @@ const signals: Partial<Record<NodeJS.Signals, string>> = {
  * of a pipe that only this process holds open. The returned function calls it off.
  */
 function guard(pid: number, log: Logger): () => void {
-  if (!grouped) return () => {};
   const script = 'read -r line; kill -s KILL -- "-$1"';
   const shell: ChildProcess = spawn("/bin/sh", ["-c", script, "sh", String(pid)], {
     cwd: "/",

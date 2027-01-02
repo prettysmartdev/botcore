@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -25,8 +26,7 @@ const (
 	maxLogLine = 4 << 10
 )
 
-// process is a running agent and everything it started, where the system can
-// group them.
+// process is a running agent and everything it started.
 type process struct {
 	cmd    *exec.Cmd
 	stdin  io.WriteCloser
@@ -163,4 +163,14 @@ func (l *lineLogger) Write(p []byte) (int, error) {
 		}
 		l.buf = append([]byte(nil), rest...)
 	}
+}
+
+// signalGroup signals the process and everything in its group. It is fine if
+// there is nothing left to signal.
+func signalGroup(p *os.Process, kill bool) {
+	sig := syscall.SIGTERM
+	if kill {
+		sig = syscall.SIGKILL
+	}
+	_ = syscall.Kill(-p.Pid, sig)
 }

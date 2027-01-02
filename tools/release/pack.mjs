@@ -5,7 +5,7 @@
 
 import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 
@@ -47,7 +47,7 @@ export function pack(from, to) {
   const sums = readdirSync(from).sort().map((target) => {
     const [binary] = readdirSync(join(from, target));
     const packed = archive([[binary, readFileSync(join(from, target, binary)), 0o755], ["LICENSE", licence, 0o644]]);
-    const name = `${basename(binary, ".exe")}_${target}.tar.gz`;
+    const name = `${binary}_${target}.tar.gz`;
     writeFileSync(join(to, name), packed);
     return `${createHash("sha256").update(packed).digest("hex")}  ${name}\n`;
   });

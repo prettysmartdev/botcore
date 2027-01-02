@@ -62,11 +62,11 @@ test("a checksums.txt has nothing that isn't understood", () => {
 
 test("a release has the archives that the launcher asks for, and no others", () => {
   const sums = Object.fromEntries(archives.map((name) => [name, "a".repeat(64)]));
-  assert.equal(archives.length, 6);
+  assert.equal(archives.length, 4);
   assert.equal(complete(sums), sums);
   assert.throws(() => complete(parseSums("")), /has no botcore_linux_amd64/);
-  const { "botcore_darwin_arm64.tar.gz": _, ...five } = sums;
-  assert.throws(() => complete(five), /has no botcore_darwin_arm64\.tar\.gz$/);
+  const { "botcore_darwin_arm64.tar.gz": _, ...three } = sums;
+  assert.throws(() => complete(three), /has no botcore_darwin_arm64\.tar\.gz$/);
   assert.throws(() => complete({ ...sums, "botcore_plan9_amd64.tar.gz": "a" }), /plan9/);
 });
 
@@ -95,7 +95,7 @@ function built(name, text) {
   for (const archive of archives) {
     const target = archive.replace(/^botcore_|\.tar\.gz$/g, "");
     mkdirSync(join(dir, name, "bin", target), { recursive: true });
-    writeFileSync(join(dir, name, "bin", target, target.startsWith("windows") ? "botcore.exe" : "botcore"), text);
+    writeFileSync(join(dir, name, "bin", target, "botcore"), text);
   }
   pack(join(dir, name, "bin"), join(dir, name, "release"));
   return join(dir, name, "release");

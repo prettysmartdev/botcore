@@ -1,5 +1,3 @@
-//go:build unix
-
 package cli
 
 import (
@@ -12,8 +10,6 @@ import (
 	"syscall"
 	"time"
 )
-
-const canRun = true
 
 // ownGroup gives the command a process group of its own, which everything that it
 // starts is in too, unless that leaves on purpose.

@@ -5,7 +5,7 @@
 Download:
 - Server, all of the same version:
   - `go install github.com/prettysmartdev/botcore/server/cmd/botcore@latest`
-  - An archive for Linux, macOS or Windows, on amd64 or arm64, from the GitHub release. `checksums.txt` beside them has the SHA-256 of each. The binaries are not signed, so macOS and Windows can ask before they run one that a browser fetched.
+  - An archive for Linux or macOS, on amd64 or arm64, from the GitHub release. `checksums.txt` beside them has the SHA-256 of each. The binaries are not signed, so macOS can ask before it runs one that a browser fetched.
   - `npm install --save-dev @botcore/cli` for a TypeScript project, then `npx botcore`.
   - The container image `ghcr.io/prettysmartdev/botcore`.
 - SDK: `go get github.com/prettysmartdev/botcore/sdk`, `npm install @botcore/sdk`, or the Rust crate (planned).
@@ -31,7 +31,7 @@ In a container:
   ```
 
 - `--unsafe-listen` is needed there, because a published port arrives at the container's own address and not at its loopback. The token of `botcore dev` is no secret, so what keeps others out is the `127.0.0.1:` in `-p`. Without it, everybody who can reach the machine can do anything with this botcore. Other containers on the same Docker network can reach it in any case. Use the same port on both sides, because the URL that it prints and writes to `.botcore/dev.env` has the inner one.
-- A named volume belongs to user 65532 by itself. On Linux it can be the project instead, with `--user "$(id -u):$(id -g)" -v "$PWD:/data"`. Don't do that with Docker Desktop on macOS or Windows: there the directory is shared with a virtual machine, and SQLite's WAL and the lock on `.botcore` need locks and shared memory, which such a share doesn't promise. The database could be damaged, above all if a program outside the container opens it too.
+- A named volume belongs to user 65532 by itself. On Linux it can be the project instead, with `--user "$(id -u):$(id -g)" -v "$PWD:/data"`. Don't do that with Docker Desktop on macOS: there the directory is shared with a virtual machine, and SQLite's WAL and the lock on `.botcore` need locks and shared memory, which such a share doesn't promise. The database could be damaged, above all if a program outside the container opens it too.
 - To serve with a token of your own, the container has to listen on its own address too. It also needs the installation key, in a file that user 65532 can read. The file of `botcore key create` can only be read by you, so make it with `sudo install -o 65532 -m 400 botcore.key /path/to/botcore.key`:
 
   ```sh

@@ -23,7 +23,7 @@
 
 import "../guard/testing.js";
 
-import { execFile, spawn, spawnSync } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { randomInt } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -55,8 +55,6 @@ export interface StartOptions {
   /** Gets what botcore logs, as it comes. By default that is only in the error of a failed start. */
   log?: (text: string) => void;
 }
-
-const windows = process.platform === "win32";
 
 // How long botcore has to stop before it is killed. It seldom takes more than 7 seconds.
 const patience = 15_000;
@@ -126,9 +124,8 @@ class Run {
         // Nothing is written to stdin. It closes when this process ends, even if that is killed, and
         // botcore stops then.
         stdio: ["pipe", "pipe", "pipe"],
-        windowsHide: true,
-        // A process group of its own, for #kill. On Windows this would open a window.
-        detached: !windows,
+        // A process group of its own, for #kill.
+        detached: true,
       });
     } catch (err) {
       this.#remove();
@@ -216,11 +213,6 @@ class Run {
   #kill(): void {
     const { pid } = this.#process;
     if (pid === undefined || this.ended) return;
-    if (windows) {
-      if (this.#process.exitCode !== null || this.#process.signalCode !== null) return; // taskkill needs it to find the others
-      spawnSync("taskkill", ["/T", "/F", "/PID", String(pid)], { windowsHide: true });
-      return;
-    }
     try {
       process.kill(-pid, "SIGKILL");
     } catch {
@@ -234,7 +226,6 @@ class Run {
   }
 
   #remove(): void {
-    // On Windows, a file can stay locked for a moment after its process has ended.
     rmSync(this.#dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 
@@ -266,7 +257,6 @@ async function find(binary: string | undefined, deadline: number): Promise<Comma
     if (/[\\/]/.test(binary) && !existsSync(binary)) throw new Error(`there is no ${resolve(binary)}`);
     return /\.[cm]?js$/.test(binary) ? [process.execPath, binary] : [binary];
   }
-  // Not the file in node_modules/.bin: on Windows that is a script for a shell.
   const project = createRequire(join(process.cwd(), "package.json"));
   let manifest: string | undefined;
   try {
@@ -278,16 +268,14 @@ async function find(binary: string | undefined, deadline: number): Promise<Comma
     // The binary itself and not the launcher, which would be one more process between it and this one.
     const timeout = Math.max(1, Math.ceil(deadline - performance.now()));
     try {
-      const { stdout } = await promisify(execFile)(process.execPath, [join(dirname(manifest), "lib", "path.js")], { timeout, windowsHide: true });
+      const { stdout } = await promisify(execFile)(process.execPath, [join(dirname(manifest), "lib", "path.js")], { timeout });
       return [stdout.replace(/\r?\n$/, "")];
     } catch (err) {
       const { killed, stderr, message } = err as Error & { killed?: boolean; stderr?: string };
       throw new Error(`@botcore/cli has no botcore to start${killed ? " yet: fetching it took too long" : ""}\n${stderr?.trimEnd() || message}`);
     }
   }
-  const name = windows ? "botcore.exe" : "botcore";
-  const path = (process.env.PATH ?? "").split(windows ? ";" : ":");
-  const found = path.map((dir) => join(dir, name)).find((file) => existsSync(file));
+  const found = (process.env.PATH ?? "").split(":").map((dir) => join(dir, "botcore")).find((file) => existsSync(file));
   if (found) return [found];
   throw new Error("there is no botcore to start: run `npm install --save-dev @botcore/cli`, or give the path of one as `binary`");
 }

@@ -35,7 +35,7 @@
  *
  * **If the runner dies.** The agent must not work on, because its thread soon belongs to another
  * runner. Next to each agent runs a small `/bin/sh` that kills the agent, and what it started, as
- * soon as the runner is gone. Without a `/bin/sh`, or on Windows, nothing does that.
+ * soon as the runner is gone. Without a `/bin/sh`, nothing does that.
  *
  * @packageDocumentation
  */

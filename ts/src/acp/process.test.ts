@@ -13,7 +13,6 @@ const silent: Logger = { debug() {}, info() {}, warn() {}, error() {} };
 // Ignores the end of its input, and has a child that does so too.
 const stubborn = ["sh", "-c", "sleep 300 & echo $! $$; wait"];
 const helper = "BOTCORE_ACP_TEST_HELPER";
-const unix = { skip: process.platform === "win32" };
 
 /** Reports whether a process runs. One that is dead and that nobody has asked about doesn't. */
 function runs(pid: number): boolean {
@@ -48,7 +47,7 @@ if (process.env[helper]) {
   const p = await AgentProcess.start(stubborn, process.env, tmpdir(), silent);
   p.stdout.pipe(process.stdout);
 } else {
-  test("an agent dies with its runner", unix, async () => {
+  test("an agent dies with its runner", async () => {
     for (const signal of ["SIGKILL", "SIGTERM"] as const) {
       const runner = spawn(process.execPath, [fileURLToPath(import.meta.url)], {
         env: { ...process.env, [helper]: "1", NODE_TEST_CONTEXT: "" },
@@ -61,7 +60,7 @@ if (process.env[helper]) {
     }
   });
 
-  test("closing ends everything the agent started", unix, async () => {
+  test("closing ends everything the agent started", async () => {
     const p = await AgentProcess.start(stubborn, process.env, tmpdir(), silent);
     const pids = await firstLine(p.stdout);
     const start = performance.now();
@@ -73,14 +72,14 @@ if (process.env[helper]) {
     await assert.rejects(p.write("x"));
   });
 
-  test("what is left behind ends with the agent", unix, async () => {
+  test("what is left behind ends with the agent", async () => {
     const p = await AgentProcess.start(["sh", "-c", "sleep 300 & echo $!; exit 4"], process.env, tmpdir(), silent);
     const pids = await firstLine(p.stdout);
     assert.equal(await p.state(), "exit status 4");
     await gone(pids);
   });
 
-  test("stderr is logged line by line", unix, async () => {
+  test("stderr is logged line by line", async () => {
     const lines: unknown[] = [];
     const log: Logger = { ...silent, info: (_, fields) => void lines.push(fields?.line) };
     const p = await AgentProcess.start(["sh", "-c", "printf 'one\\n\\n  two\\nthree' >&2"], process.env, tmpdir(), log);

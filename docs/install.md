@@ -6,8 +6,10 @@
 |---|---|
 | Go | `go install github.com/prettysmartdev/botcore/server/cmd/botcore@latest` |
 | npm | `npm install --save-dev @botcore/cli`, then `npx botcore`. The package that is called just `botcore` is not ours. |
-| A binary | From the [releases](https://github.com/prettysmartdev/botcore/releases), for Linux, macOS and Windows on amd64 and arm64. `checksums.txt` has the SHA-256 of each archive. |
+| A binary | From the [releases](https://github.com/prettysmartdev/botcore/releases), for Linux and macOS on amd64 and arm64. `checksums.txt` has the SHA-256 of each archive. |
 | A container | `ghcr.io/prettysmartdev/botcore`, for amd64 and arm64 |
+
+botcore runs on Linux and macOS. Windows isn't supported.
 
 The SDKs are `go get github.com/prettysmartdev/botcore/sdk` and `npm install @botcore/sdk`.
 

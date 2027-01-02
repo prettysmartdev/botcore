@@ -246,7 +246,7 @@ func (d *Dir) Serving(url string, port int, lines []string) error {
 }
 
 // note writes the state into the file of the lock. The others can read it there
-// although it is locked, also on Windows: see lock.
+// although it is locked.
 func (d *Dir) note() error {
 	b, err := json.Marshal(d.state)
 	if err != nil {
@@ -317,13 +317,8 @@ func replace(path string, data []byte) error {
 	if err = errors.Join(err, f.Chmod(0o644), f.Close()); err != nil {
 		return errors.Join(err, os.Remove(next))
 	}
-	err = os.Rename(next, path)
-	for range 20 { // on Windows, not while somebody reads the old one
-		if err == nil {
-			return nil
-		}
-		time.Sleep(10 * time.Millisecond)
-		err = os.Rename(next, path)
+	if err = os.Rename(next, path); err != nil {
+		return errors.Join(err, os.Remove(next))
 	}
-	return errors.Join(err, os.Remove(next))
+	return nil
 }

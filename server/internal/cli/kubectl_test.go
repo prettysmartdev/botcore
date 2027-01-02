@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -51,9 +50,6 @@ esac
 
 func newStandin(t *testing.T, may ...string) *standin {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("the stand-in for kubectl is a shell script")
-	}
 	k := &standin{t: t, dir: t.TempDir()}
 	k.path = filepath.Join(k.dir, "kubectl")
 	for _, sub := range []string{"calls", "stdin", "secrets", "may"} {

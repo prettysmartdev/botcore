@@ -14,8 +14,7 @@ import { archiveFor, archives, download, fetchRetrying, Unreachable, unpack } fr
 const here = fileURLToPath(new URL("..", import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), "botcore-cli-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
-// These run a script in place of the binary. tools/localrun has the real one, also on Windows.
-const skip = process.platform === "win32" && "a script can't stand for an .exe";
+// These run a script in place of the binary. tools/localrun has the real one.
 
 /** A copy of the package as a release makes it, and that release, whose binary is a script. */
 function setUp(name, script) {
@@ -23,7 +22,7 @@ function setUp(name, script) {
   for (const part of ["lib", "package.json"]) cpSync(join(here, part), join(cli, part), { recursive: true });
   const target = archiveFor().replace(/^botcore_|\.tar\.gz$/g, "");
   mkdirSync(join(dir, name, "bin", target), { recursive: true });
-  writeFileSync(join(dir, name, "bin", target, process.platform === "win32" ? "botcore.exe" : "botcore"), script);
+  writeFileSync(join(dir, name, "bin", target, "botcore"), script);
   const release = join(dir, name, "release");
   pack(join(dir, name, "bin"), release);
   writeFileSync(join(cli, "checksums.json"), JSON.stringify(parseSums(readFileSync(join(release, "checksums.txt"), "utf8"))));
@@ -37,7 +36,7 @@ function run(file, args = [], env = {}) {
   });
 }
 
-test("the install fetches the binary, and the launcher runs it", { skip }, async () => {
+test("the install fetches the binary, and the launcher runs it", async () => {
   const { cli, release } = setUp("install", `#!/bin/sh\necho "args: $*"\nexit 7\n`);
   const env = { BOTCORE_TEST_CLI_RELEASE: pathToFileURL(release).href };
   const installed = await run(join(cli, "lib/postinstall.js"), [], env);
@@ -49,7 +48,7 @@ test("the install fetches the binary, and the launcher runs it", { skip }, async
   assert.deepEqual([ran.code, ran.stdout, ran.stderr], [7, "args: dev --port 1 2\n", ""]);
 });
 
-test("without an install script, the first starts fetch it, also at once", { skip }, async () => {
+test("without an install script, the first starts fetch it, also at once", async () => {
   const { cli, release } = setUp("first", `#!/bin/sh\necho hello\n`);
   const all = await Promise.all([1, 2, 3, 4].map(() => run(join(cli, "lib/botcore.js"), [], { BOTCORE_TEST_CLI_RELEASE: release })));
   for (const { code, stdout } of all) assert.deepEqual([code, stdout], [0, "hello\n"]);
@@ -57,7 +56,7 @@ test("without an install script, the first starts fetch it, also at once", { ski
   assert.deepEqual(readdirSync(join(cli, "vendor", sum)), ["botcore"]);
 });
 
-test("path.js prints where the binary is, and has it fetched first", { skip }, async () => {
+test("path.js prints where the binary is, and has it fetched first", async () => {
   const { cli, release } = setUp("path", `#!/bin/sh\necho hello\n`);
   for (const env of [{ BOTCORE_TEST_CLI_RELEASE: release }, { BOTCORE_TEST_CLI_RELEASE: "" }]) {
     const { code, stdout } = await run(join(cli, "lib/path.js"), [], env);
@@ -101,6 +100,20 @@ test("only a wrong checksum fails an install", async () => {
   assert.equal((await run(join(cli, "lib/botcore.js"), [], env)).code, 1);
 });
 
+test("on Windows it says that there is no botcore for it, and nothing more", async () => {
+  const { cli } = setUp("windows", "");
+  writeFileSync(join(dir, "windows.mjs"), `Object.defineProperty(process, "platform", { value: "win32" });`);
+  const env = { NODE_OPTIONS: `--import=${pathToFileURL(join(dir, "windows.mjs")).href}` };
+  const said = "there is no botcore for Windows. There is one for Linux and macOS on x64 and arm64.\n";
+  for (const file of ["lib/botcore.js", "lib/path.js"]) {
+    const started = await run(join(cli, file), ["dev"], env);
+    assert.deepEqual([started.code, started.stdout, started.stderr], [1, "", `botcore: ${said}`]);
+  }
+  const installed = await run(join(cli, "lib/postinstall.js"), [], env);
+  assert.equal(installed.code, 0);
+  assert.equal(installed.stderr, `@botcore/cli: ${said}@botcore/cli: botcore isn't there yet; its first start tries again\n`);
+});
+
 test("without a network the install goes on, and the first start says what is wrong", async () => {
   const { cli } = setUp("offline", "");
   // A proxy that isn't there. Older versions of Node don't use one, so nothing resolves either.
@@ -115,7 +128,7 @@ test("without a network the install goes on, and the first start says what is wr
   assert.match(started.stderr, /^botcore: fetching .*\nbotcore: can't reach github.com/);
 });
 
-test("the launcher passes signals on, and how the binary ended", { skip }, async () => {
+test("the launcher passes signals on, and how the binary ended", async () => {
   const { cli, release } = setUp("signals", `#!/bin/sh\ntrap 'echo stopped; exit 3' TERM\ntrap 'echo interrupted; exit 4' INT\n[ "$1" = die ] && kill -KILL $$\necho up\nwhile :; do sleep 0.05; done\n`);
   const env = { ...process.env, BOTCORE_TEST_CLI_RELEASE: release };
   for (const [signal, says, code] of [["SIGTERM", "stopped", 3], ["SIGINT", "interrupted", 4]]) {
@@ -217,13 +230,13 @@ test("only what can pass is tried again", async () => {
 
 test("archives of other systems have names too, and unknown ones say what to do", () => {
   assert.equal(archiveFor("darwin", "arm64"), "botcore_darwin_arm64.tar.gz");
-  assert.equal(archiveFor("win32", "x64"), "botcore_windows_amd64.tar.gz");
-  assert.equal(new Set(archives).size, 6);
+  assert.equal(new Set(archives).size, 4);
+  assert.throws(() => archiveFor("win32", "x64"), (err) => /no botcore for Windows/.test(err.message) && !/go install/.test(err.message));
   assert.throws(() => archiveFor("freebsd", "x64"), /go install/);
   assert.throws(() => archiveFor("linux", "constructor"), /no botcore for/);
 });
 
-test("the archives are ordinary ones", { skip }, async () => {
+test("the archives are ordinary ones", async () => {
   const { release } = setUp("ordinary", "a".repeat(513));
   assert.equal(String(execFileSync("tar", ["-tzf", join(release, archiveFor())])), "botcore\nLICENSE\n");
   assert.equal(String(execFileSync("tar", ["-xzOf", join(release, archiveFor()), "botcore"])), "a".repeat(513));

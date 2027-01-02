@@ -163,7 +163,7 @@ const parent = `
 const child = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: ["ignore", "inherit", "inherit"] });
 console.error("child " + child.pid + ".");`;
 
-test("stop has an end if something else holds the output, and leaves nothing", { skip: process.platform === "win32" && "it has no process groups" }, async () => {
+test("stop has an end if something else holds the output, and leaves nothing", async () => {
   let log = "";
   const botcore = await startBotcore({ binary: fake("parent", `${parent}\n${normal}`), log: (text) => (log += text) });
   await botcore.stop();
@@ -178,7 +178,7 @@ test("stop kills a botcore that doesn't stop", async () => {
   for (const name of ["child", "self"]) await gone(Number(new RegExp(`${name} (\\d+)\\.`).exec(log)![1]));
 });
 
-test("the end of the test process signals only a botcore that still runs", { skip: process.platform === "win32" && "it has no process groups" }, async () => {
+test("the end of the test process signals only a botcore that still runs", async () => {
   const module = JSON.stringify(new URL("./index.js", import.meta.url).href);
   const signalled = async (binary: string, wait: string) => {
     const program = `
@@ -211,7 +211,7 @@ test("stop says if it had ended by itself", async () => {
   await assert.rejects(botcore.stop(), /ended by itself, with the exit code 7\n[^]*out of luck/);
 });
 
-test("it finds the one of the project, and a test that forgets to stop it ends", { skip: process.platform === "win32" && "a script is no program there" }, async () => {
+test("it finds the one of the project, and a test that forgets to stop it ends", async () => {
   const cli = join(dir, "app", "node_modules", "@botcore", "cli");
   mkdirSync(cli, { recursive: true });
   writeFileSync(join(cli, "package.json"), JSON.stringify({ name: "@botcore/cli", version: "1.0.0", type: "module" }));

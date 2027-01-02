@@ -123,8 +123,8 @@ func TestFromSettings(t *testing.T) {
 
 // A key that somebody else has made, as for a container, names the user who can't read it.
 func TestFileOfAnotherUser(t *testing.T) {
-	if os.Geteuid() <= 0 {
-		t.Skip("root can read every file, and Windows has no such users")
+	if os.Geteuid() == 0 {
+		t.Skip("root can read every file")
 	}
 	p := filepath.Join(t.TempDir(), "key")
 	if err := os.WriteFile(p, []byte(fixedText), 0o200); err != nil {

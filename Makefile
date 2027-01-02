@@ -316,7 +316,7 @@ VERSION         ?=
 COMMIT          ?= $(shell git rev-parse HEAD 2>/dev/null)
 VERSION_PACKAGE := main
 RELEASE_LDFLAGS  = -s -w $(if $(VERSION),-X $(VERSION_PACKAGE).version=$(VERSION)) $(if $(COMMIT),-X $(VERSION_PACKAGE).commit=$(COMMIT))
-PLATFORMS       := linux_amd64 linux_arm64 darwin_amd64 darwin_arm64 windows_amd64 windows_arm64
+PLATFORMS       := linux_amd64 linux_arm64 darwin_amd64 darwin_arm64
 IMAGE           ?= ghcr.io/prettysmartdev/botcore
 IMAGE_TAG        = $(IMAGE):$(or $(VERSION:v%=%),dev)
 OPERATOR_IMAGE     ?= $(IMAGE)-operator
@@ -356,8 +356,8 @@ agent-host-binaries:
 dist:
 	@rm -rf dist/bin dist/release
 	@for p in $(PLATFORMS); do \
-		echo "== $$p"; os=$${p%_*}; ext=; if [ $$os = windows ]; then ext=.exe; fi; \
-		$(MAKE) --no-print-directory binary GOOS=$$os GOARCH=$${p#*_} OUT="$(CURDIR)/dist/bin/$$p/botcore$$ext" || exit 1; \
+		echo "== $$p"; \
+		$(MAKE) --no-print-directory binary GOOS=$${p%_*} GOARCH=$${p#*_} OUT="$(CURDIR)/dist/bin/$$p/botcore" || exit 1; \
 	done
 	node tools/release/pack.mjs dist/bin dist/release
 

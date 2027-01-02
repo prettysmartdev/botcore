@@ -292,7 +292,7 @@ export function checkFiles(dir, commit) {
     const packed = readFileSync(join(dir, name));
     if (createHash("sha256").update(packed).digest("hex") !== sum) throw new Error(`${name} doesn't have the checksum in checksums.txt`);
     // It is in the binary as text, which also works for one that can't run here.
-    if (!unpack(packed, name.includes("windows") ? "botcore.exe" : "botcore").includes(commit)) throw new Error(`${name} is not from the commit ${commit}`);
+    if (!unpack(packed, "botcore").includes(commit)) throw new Error(`${name} is not from the commit ${commit}`);
   }
 }
 
