@@ -3,6 +3,7 @@ package acp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -64,6 +65,13 @@ func (s *session) connect(ctx context.Context) error {
 		if ctx.Err() != nil {
 			a.close()
 			return context.Cause(ctx)
+		}
+		// The session is there, and only its mode isn't the one of the Config. It
+		// stays the thread's session: the turn fails, and the next one opens it
+		// again. Another way in would lose what the agent knows.
+		if mode := (*modeError)(nil); errors.As(err, &mode) {
+			a.close()
+			return err
 		}
 		s.log.Info("the agent can't reopen its session", "path", path, "session", old, "error", err)
 		s.tried = append(s.tried, path+": "+err.Error())

@@ -1,0 +1,12 @@
+{
+  "name": "botcore-local-example",
+  "private": true,
+  "description": "The adapters that let Claude Code and Codex speak the Agent Client Protocol",
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@agentclientprotocol/claude-agent-acp": "0.120.1",
+    "@agentclientprotocol/codex-acp": "2.18.0"
+  }
+}

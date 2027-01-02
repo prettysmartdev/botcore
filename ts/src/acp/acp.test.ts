@@ -101,6 +101,13 @@ class Fixture {
     return this.find<Text>(eventTypes.message).text;
   }
 
+  /** Every message of the last turn. */
+  get allSaid(): string {
+    const events = this.th.events();
+    const said = events.filter((e) => e.turn === events.at(-1)!.turn && e.type === eventTypes.message);
+    return said.map((e) => (e.data as Text).text).join("\n");
+  }
+
   path(want: SessionInfo["path"]): SessionInfo {
     const info = this.find<SessionInfo>(eventTypes.session);
     assert.equal(info.path, want, `tried ${info.tried}`);
@@ -378,6 +385,96 @@ describe("an agent that can't start", () => {
   test("but can with a login", async (t) => {
     await (await fixture(t, { config: { authMethod: "test" } }, "-auth")).must("say hi");
   });
+});
+
+describe("the mode", () => {
+  for (const [name, config] of [["is the agent's own without a setting", {}], ["can be the one it starts in", { mode: "careful" }]] as const) {
+    test(name, async (t) => {
+      const f = await fixture(t, { config }, "-modes");
+      await f.must("whichmode");
+      assert.equal(f.said, "mode: careful");
+    });
+  }
+
+  for (const [path, ...flags] of [["resume", "-resume"], ["load", "-load"], ["seeded"]] as [SessionInfo["path"], ...string[]][]) {
+    test(`is set in a new session and in the next one: ${path}`, async (t) => {
+      const f = await fixture(t, { config: { mode: "free" } }, "-modes", ...flags);
+      await f.must("whichmode");
+      f.path("new");
+      assert.equal(f.said, "mode: free");
+      await f.th.kill();
+      f.startRunner();
+      await f.must("whichmode");
+      f.path(path);
+      assert.equal(f.said, "mode: free");
+    });
+  }
+
+  for (const [name, mode, want, ...flags] of [
+    ["that the agent doesn't offer", "none-such", `session/set_mode: the agent doesn't offer the mode "none-such" for this session. It has: careful, free`, "-modes"],
+    ["of an agent without modes", "free", "session/set_mode: Internal error"],
+  ] as [string, string, string, ...string[]][]) {
+    test(name, async (t) => {
+      const trace = join(directory(), "trace");
+      const f = await fixture(t, { config: { mode } }, "-trace", trace, ...flags);
+      await f.fails(want, "say hi");
+      // The same process must not get the next prompt either.
+      await f.fails(want, "say hi");
+      const noted = readFileSync(trace, "utf8");
+      has(noted, "start");
+      assert.ok(!noted.includes("prompt"), noted);
+    });
+  }
+
+  // The session stays the thread's: nothing is seeded from the log, which has less than the agent
+  // knows.
+  for (const path of ["resume", "load"] as const) {
+    for (const [how, want] of [
+      ["refuse", "session/set_mode: Internal error"],
+      ["dead", "session/set_mode: the agent did not answer within 2s"],
+    ] as const) {
+      test(`that can't be set after a ${path} keeps the session: ${how}`, async (t) => {
+        const dir = directory();
+        const [trace, stumbled] = [join(dir, "trace"), join(dir, "stumbled")];
+        const config = { mode: "free", startTimeout: 2_000 };
+        const f = await fixture(t, { config }, "-modes", `-${path}`, "-trace", trace, "-stumble", `${how}:${stumbled}`);
+        await f.must("remember blue", "whichmode");
+        const first = f.ref(refNames.session);
+        assert.ok(first);
+        await f.th.kill();
+        f.startRunner();
+
+        await f.fails(want, "say in the wrong mode");
+        assert.ok(existsSync(stumbled));
+        const noted = readFileSync(trace, "utf8");
+        assert.ok(!noted.includes("in the wrong mode"), noted);
+        assert.equal(f.ref(refNames.session), first);
+
+        await f.must("recall", "whichmode");
+        f.path(path);
+        assert.equal(f.ref(refNames.session), first);
+        has(f.allSaid, "facts [blue]", "seeded false", "mode: free");
+      });
+    }
+
+    test(`is asked for again after a ${path} without an answer`, async (t) => {
+      const stumbled = join(directory(), "stumbled");
+      const logged: string[] = [];
+      const logger: Logger = { ...silent, info: (message) => void logged.push(message) };
+      const config = { mode: "free", startTimeout: 2_000, logger };
+      const f = await fixture(t, { config }, "-modes", `-${path}`, "-stumble", `hang:${stumbled}`);
+      await f.must("remember blue", "whichmode");
+      const first = f.ref(refNames.session);
+      await f.th.kill();
+      f.startRunner();
+      await f.must("recall", "whichmode");
+      f.path(path);
+      assert.ok(existsSync(stumbled));
+      assert.equal(f.ref(refNames.session), first);
+      has(f.allSaid, "facts [blue]", "mode: free");
+      assert.equal(logged.filter((m) => m.includes("asking again")).length, 1);
+    });
+  }
 });
 
 test("the agent is offered no files", async (t) => {

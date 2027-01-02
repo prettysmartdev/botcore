@@ -25,6 +25,7 @@ type Client interface {
 	Events(ctx context.Context, th core.ThreadID, after int64, limit int) (client.Page, error)
 	ListTurns(ctx context.Context, th core.ThreadID, o client.PageOptions) (client.TurnPage, error)
 	Subscribe(sel client.Selector, from client.From) *client.Subscription
+	Create(ctx context.Context, n client.NewThread) (core.ThreadID, error)
 	Submit(ctx context.Context, th core.ThreadID, in client.Input) (client.Submitted, error)
 	Answer(ctx context.Context, th core.ThreadID, turn core.TurnID, key string, answer any) (client.Answered, error)
 	CancelTurn(ctx context.Context, turn core.TurnID) error
@@ -40,6 +41,10 @@ type Options struct {
 	// Logs has the lines of the log sent to a writer, one Write for each. Nil if
 	// botcore runs elsewhere, whose log is not here.
 	Logs func(w io.Writer)
+	// Components are the names that the lines of the log begin with if several
+	// programs write it: botcore first, then the runners of "botcore dev --run".
+	// Each name gets a colour of its own.
+	Components []string
 	// Input and Output are the terminal.
 	Input  io.Reader
 	Output io.Writer
@@ -64,6 +69,7 @@ func run(ctx context.Context, o Options, more ...tea.ProgramOption) error {
 	})}
 	if o.Logs != nil {
 		s.Log = NewLog()
+		s.Components = o.Components
 		o.Logs(s.Log)
 	}
 	m := New(showing, c, s)

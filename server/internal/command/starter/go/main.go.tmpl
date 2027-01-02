@@ -1,9 +1,13 @@
 // A first agent on botcore: a runner, which has the agent, and a client, which
-// talks to it. Start each in a terminal of its own, in the project's directory:
+// talks to it. In the project's directory, start botcore with the runner, and in
+// another terminal the client:
 //
-//	botcore dev
-//	go run ./starter runner
+//	botcore dev --run .
 //	go run ./starter client "Hello"
+//
+// Or start the runner by itself, beside a "botcore dev":
+//
+//	go run ./starter runner
 package main
 
 import (

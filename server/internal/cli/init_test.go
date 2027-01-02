@@ -24,8 +24,11 @@ func TestInitNamesNew(t *testing.T) {
 func TestNewWritesTheStarter(t *testing.T) {
 	dir := t.TempDir()
 	exit, out, errs := run(t, "new", "--lang", "go", "--dir", dir)
-	if exit != 0 || errs != "" || !strings.Contains(out, "wrote starter/main.go\n") || !strings.Contains(out, "go run ./starter runner") {
+	if exit != 0 || errs != "" || !strings.Contains(out, "wrote starter/main.go\n") || !strings.Contains(out, "wrote Makefile\n") {
 		t.Errorf("exit %d, stdout %q, stderr %q", exit, out, errs)
+	}
+	if one, apart := strings.Index(out, "  botcore dev --run .\n"), strings.Index(out, "  go run ./starter runner\n"); one < 0 || apart < one {
+		t.Errorf("it doesn't lead with the one command: %q", out)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "starter", "main.go")); err != nil {
 		t.Error(err)

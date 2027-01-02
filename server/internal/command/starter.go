@@ -46,6 +46,9 @@ type Starter struct {
 	Files []string `json:"files"`
 	// Next are the commands to go on with, in the project's directory.
 	Next []string `json:"next"`
+	// Apart are the commands that start botcore and the runner in a terminal each. Next
+	// has one command for both.
+	Apart []string `json:"apart"`
 	// Notes say what has to be done by hand.
 	Notes []string `json:"notes,omitempty"`
 }
@@ -93,6 +96,9 @@ func WriteStarter(o StarterOptions) (Starter, error) {
 	if len(there) > 0 && !o.Force {
 		return s, &Error{Code: CodeInvalid, Message: "the project has " + strings.Join(there, ", ") + " already, so nothing was written",
 			Fix: "use --force to overwrite, or remove the directory " + starterDir}
+	}
+	if err := s.makefile(o, lang, w); err != nil {
+		return Starter{}, err
 	}
 	if lang == starterGo {
 		err = s.goModule(o.Dir, w)
@@ -170,7 +176,8 @@ func (s *Starter) goModule(dir string, w *writing) error {
 		}
 		above = up
 	}
-	s.Next = []string{"go mod tidy", "botcore dev", "go run ./starter runner", `go run ./starter client "Hello"`}
+	s.Next = []string{"go mod tidy", devRun(starterGo), `go run ./starter client "Hello"`}
+	s.Apart = []string{"botcore dev", "go run ./starter runner"}
 	return nil
 }
 
@@ -205,7 +212,8 @@ func (s *Starter) nodePackage(dir string, w *writing) error {
 			s.Next = append(s.Next, p.install+p.name)
 		}
 	}
-	s.Next = append(s.Next, "npm run botcore", "npm run starter:runner", `npm run starter:client -- "Hello"`)
+	s.Next = append(s.Next, devRun(starterTS), `npm run starter:client -- "Hello"`)
+	s.Apart = []string{"npm run botcore", "npm run starter:runner"}
 	next, taken, err := addScripts(old)
 	if i, lerr := os.Lstat(file); lerr == nil && !i.Mode().IsRegular() {
 		err = errors.New("it is a link")

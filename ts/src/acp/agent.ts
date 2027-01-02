@@ -22,6 +22,8 @@ import { AgentProcess } from "./process.js";
 const maxErrorData = 500;
 // The longest message an agent may send, in bytes.
 const maxMessage = 10 << 20;
+// How long session/set_mode waits for its answer before it is sent a second time, in ms.
+const modeAgain = 5_000;
 const authRequired = -32000;
 const methodNotFound = -32601;
 
@@ -30,8 +32,15 @@ export interface LaunchOptions {
   command: string[];
   env: NodeJS.ProcessEnv;
   authMethod: string;
+  mode: string;
   startTimeout: number;
 }
+
+/**
+ * The error of a session that was opened again and then couldn't be set to the mode of the
+ * Config. The session is still the thread's.
+ */
+export class ModeError extends Error {}
 
 /**
  * A running agent process and the ACP connection to it. It has at most one session, and one
@@ -41,13 +50,15 @@ export class Agent {
   readonly process: AgentProcess;
   readonly #conn: acp.ClientConnection;
   readonly #log: Logger;
+  readonly #mode: string; // Config.mode
   #hello: Partial<acp.InitializeResponse> = {};
   #session = "";
   #arrivals: Arrivals | undefined; // where updates go, if there is a prompt
   #replayed = 0; // pieces of conversation seen while loading
 
-  private constructor(process: AgentProcess, log: Logger) {
+  private constructor(process: AgentProcess, mode: string, log: Logger) {
     this.process = process;
+    this.#mode = mode;
     this.#log = log;
     this.#conn = acp
       .client({ name: "botcore" })
@@ -72,7 +83,7 @@ export class Agent {
     } catch (err) {
       throw new Error(`starting the agent: ${startError(options.command[0]!, toError(err))}`, { cause: err });
     }
-    const agent = new Agent(started, log);
+    const agent = new Agent(started, options.mode, log);
     try {
       await agent.#greet(signal, options);
     } catch (err) {
@@ -152,20 +163,66 @@ export class Agent {
 
   /** Starts an empty session and returns its id. */
   async newSession(signal: AbortSignal, limit: number, cwd: string): Promise<string> {
-    const { sessionId } = await this.#call(signal, limit, "session/new", { cwd, mcpServers: [] });
+    const { sessionId, modes } = await this.#call(signal, limit, "session/new", { cwd, mcpServers: [] });
     if (!sessionId) throw new Error("session/new: the agent gave no session id");
     this.#session = sessionId;
+    await this.#setMode(signal, limit, modes);
     return sessionId;
   }
 
   /**
+   * Puts the session that was just opened into the mode of the Config, if it names one. opened is
+   * what the agent said about its modes, if it said it.
+   */
+  async #setMode(signal: AbortSignal, limit: number, opened: acp.SessionModeState | null | undefined): Promise<void> {
+    const mode = this.#mode;
+    if (!mode) return;
+    if (opened) {
+      if (opened.currentModeId === mode) return;
+      const offered = (opened.availableModes ?? []).map((m) => cleanText(m.id));
+      if (!offered.includes(mode)) {
+        throw new Error(
+          `session/set_mode: the agent doesn't offer the mode ${JSON.stringify(mode)} for this session. It has: ${offered.join(", ")}`,
+        );
+      }
+    }
+    const request = { sessionId: this.#session, modeId: mode };
+    // An agent can leave this request without an answer when it comes right after the opening, and
+    // answer the same one a moment later. So it is asked once more before the time is up, which
+    // kills it.
+    const wait = Math.min(limit, modeAgain);
+    const first = new AbortController();
+    const giveUp = () => first.abort();
+    const timer = setTimeout(giveUp, wait);
+    signal.addEventListener("abort", giveUp);
+    if (signal.aborted) giveUp();
+    try {
+      await this.#conn.agent.request("session/set_mode", request, { cancellationSignal: first.signal, stopWaitingOnCancel: true });
+      return;
+    } catch (err) {
+      if (!first.signal.aborted) throw new Error(`session/set_mode: ${await this.#explain(err)}`, { cause: err });
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", giveUp);
+    }
+    signal.throwIfAborted();
+    this.#log.info("the agent didn't answer session/set_mode, asking again", { session: this.#session, after: duration(wait) });
+    await this.#call(signal, limit, "session/set_mode", request);
+  }
+
+  /**
    * Resumes or loads a session. It returns how many pieces of conversation the agent sent while
-   * it loaded.
+   * it loaded. It throws a {@link ModeError} if only the mode couldn't be set.
    */
   async reopen(signal: AbortSignal, limit: number, path: "resume" | "load", sessionId: string, cwd: string): Promise<number> {
     this.#session = sessionId;
     this.#replayed = 0;
-    await this.#call(signal, limit, `session/${path}`, { sessionId, cwd, mcpServers: [] });
+    const { modes } = await this.#call(signal, limit, `session/${path}`, { sessionId, cwd, mcpServers: [] });
+    try {
+      await this.#setMode(signal, limit, modes);
+    } catch (err) {
+      throw new ModeError(errorText(toError(err)), { cause: err });
+    }
     return this.#replayed;
   }
 

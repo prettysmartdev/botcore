@@ -55,6 +55,7 @@ const (
 	rpc        = "server/internal/rpc/..."
 	cli        = "server/internal/cli/..."
 	tui        = "server/internal/tui"
+	send       = "server/internal/send"
 	instance   = "server/internal/instance"
 	embedded   = "server"
 	// instkey makes every other key from the installation key. The rest of L0 is where it
@@ -145,6 +146,13 @@ var rules = []rule{
 		tests: []string{embedded, botcoretest, runtime, await},
 	},
 	{
+		// The same for one message at a command line.
+		layer: "L3 send",
+		pkgs:  []string{send},
+		may:   []string{core, "sdk/client"},
+		tests: []string{embedded, botcoretest, runtime, await},
+	},
+	{
 		// The life of one botcore. Its tests make calls to it.
 		layer: "L4 instance",
 		pkgs:  []string{instance},
@@ -156,7 +164,7 @@ var rules = []rule{
 	{
 		layer: "L4 entry",
 		pkgs:  []string{"server/cmd/botcore"},
-		may:   []string{driver, config, l2, cli, tui, instance},
+		may:   []string{driver, config, l2, cli, tui, send, instance},
 		// Its tests run the whole program. Those of the installation key look for
 		// every key that is made from it, in the database and in what is sent there.
 		tests: []string{schemas, dbtest, instkey, await},
@@ -267,6 +275,14 @@ var rules = []rule{
 		pkgs:  []string{"example/..."},
 		may:   []string{"sdk/...", "example/...", embedded, installation, driver},
 		tests: []string{queuetest, bridgetest, testkit, botcoretest},
+	},
+	// Programs for people to start from, on the SDK's public packages as a module
+	// outside would have them. None embeds botcore: they talk to one that runs.
+	{
+		layer: "examples",
+		pkgs:  []string{"examples/..."},
+		may:   []string{core, runtime, "sdk/client", "sdk/acp", "examples/..."},
+		tests: []string{runtimetest},
 	},
 	// A conformance runner is a program on an SDK's public packages.
 	{

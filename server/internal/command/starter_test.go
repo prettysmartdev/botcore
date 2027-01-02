@@ -93,13 +93,13 @@ func TestStarterOverwritesNothing(t *testing.T) {
 // What the project has already need not be installed again.
 func TestStarterNamesWhatIsMissing(t *testing.T) {
 	for pkg, want := range map[string]string{
-		"{}": "npm install @botcore/sdk|npm install --save-dev @botcore/cli|npm run botcore",
-		`{"dependencies": {"@botcore/sdk": "1"}}`:                                           "npm install --save-dev @botcore/cli|npm run botcore",
-		`{"dependencies": {"@botcore/sdk": "1"}, "devDependencies": {"@botcore/cli": "1"}}`: "npm run botcore",
+		"{}": "npm install @botcore/sdk|npm install --save-dev @botcore/cli|npx botcore dev --run .",
+		`{"dependencies": {"@botcore/sdk": "1"}}`:                                           "npm install --save-dev @botcore/cli|npx botcore dev --run .",
+		`{"dependencies": {"@botcore/sdk": "1"}, "devDependencies": {"@botcore/cli": "1"}}`: "npx botcore dev --run .",
 	} {
 		dir, _ := project(t, map[string]string{"package.json": pkg})
 		s, err := WriteStarter(StarterOptions{Dir: dir})
-		if got := strings.Join(s.Next, "|"); err != nil || !strings.HasPrefix(got, want+"|npm run starter:runner") {
+		if got := strings.Join(s.Next, "|"); err != nil || !strings.HasPrefix(got, want+"|npm run starter:client") {
 			t.Errorf("%s: go on with %q, %v", pkg, got, err)
 		}
 	}
@@ -185,7 +185,7 @@ func TestStarterTakesBack(t *testing.T) {
 	if i, err := os.Stat(filepath.Join(dir, "package.json")); err != nil || i.Mode().Perm()&0o077 != 0 && filepath.Separator == '/' {
 		t.Errorf("package.json now has %v, %v", i.Mode(), err)
 	}
-	if left, err := os.ReadDir(dir); err != nil || len(left) != 2 || !strings.Contains(read("package.json"), "starter:runner") {
+	if left, err := os.ReadDir(dir); err != nil || len(left) != 3 || !strings.Contains(read("package.json"), "starter:runner") {
 		t.Errorf("the project has %v, %v", left, err)
 	}
 }

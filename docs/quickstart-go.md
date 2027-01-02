@@ -20,25 +20,21 @@ botcore new --lang go
 go mod tidy
 ```
 
-`botcore new` writes a small starter into the directory `starter/`: a runner, which has the agent, and a client, which talks to it. In a project that has a `go.mod` already, it leaves the rest as it is.
+`botcore new` writes a small starter into the directory `starter/`: a runner, which has the agent, and a client, which talks to it. It also writes a `Makefile` that starts the runner. If the project has one already, `botcore new` leaves it as it is and prints the lines to add. In a project that has a `go.mod` already, it leaves the rest as it is.
 
 ## 3. Run it
 
-Use three terminals, all in the directory `my-agent`. The first one runs botcore:
+In the directory `my-agent`, this starts botcore and the agent together:
 
 ```sh
-botcore dev
+botcore dev --run .
 ```
 
-It keeps its data in `.botcore/` in your project, and needs no database and no set-up. It writes its address and its token to `.botcore/dev.env`, where the starter finds them. Then it shows the threads in the terminal, with the log below them: `enter` opens one, `?` shows the keys, and `q` stops botcore.
+It needs `make`, and Linux or macOS. `--run .` runs `make botcore/run` here, which starts the runner. Without `make`, or on Windows, use [a terminal for each](#a-terminal-for-each).
 
-The second one runs the agent:
+botcore keeps its data in `.botcore/` in your project, and needs no database and no set-up. It writes its address and its token to `.botcore/dev.env`, where the starter finds them. Then it shows the threads in the terminal, with the log below them: `enter` opens one, `?` shows the keys, and `q` stops botcore and the runner.
 
-```sh
-go run ./starter runner
-```
-
-And the third one talks to it:
+In a second terminal, in the same directory, talk to the agent:
 
 ```sh
 go run ./starter client "Hello"
@@ -49,13 +45,31 @@ You said: Hello
 {"status":"done"}
 ```
 
+`botcore dev send "Hello"` does that without the client of the starter, and prints the command that goes on with the thread. In the view, `N` begins a thread.
+
+### A terminal for each
+
+botcore and the runner can also run in a terminal each, both in the directory `my-agent`. This needs no `make`. The first one runs botcore:
+
+```sh
+botcore dev
+```
+
+The second one runs the agent:
+
+```sh
+go run ./starter runner
+```
+
+The client talks to it as above, from a third one.
+
 Stop the runner, send another message, and start the runner again: the message waited for it. If you stop a runner in the middle of a reply, the next one goes on with it at once. If it is killed, the next one waits until botcore is sure that it is gone, for up to 30 seconds.
 
 ## 4. Make it yours
 
 The agent is the function `echo` in `starter/runner.go`. It repeats what it is told. Call your model there, and pass its text on with `step.Text`. Each model or tool call is a step of its own, so that a turn which is run again doesn't repeat what is done.
 
-If you have an agent already, the packages [`openresponses`](../sdk/openresponses) and [`acp`](../sdk/acp) run a model endpoint or an ACP agent without code of your own.
+If you have an agent already, the packages [`openresponses`](../sdk/openresponses) and [`acp`](../sdk/acp) run a model endpoint or an ACP agent without code of your own. [`examples/local`](../examples/local/) does that with Claude Code, Codex and aw: in a clone, `botcore dev --run examples/local` starts all three.
 
 ## 5. Test it
 

@@ -216,3 +216,19 @@ func TestChooseATurn(t *testing.T) {
 		}
 	}
 }
+
+// The name that a line of the log begins with has its component's colour, and no
+// other line has one. Without colours the lines stay as they are.
+func TestLogComponents(t *testing.T) {
+	lines := func() []string {
+		return []string{"botcore | 10:00:00  serving", "app     | hello | there", "other | not a component", "10:00:00  a | b"}
+	}
+	got := newTheme(false).with([]string{"botcore", "app"}).components(lines())
+	want := []string{"\x1b[36mbotcore | \x1b[m10:00:00  serving", "\x1b[32mapp     | \x1b[mhello | there", "other | not a component", "10:00:00  a | b"}
+	if !slices.Equal(got, want) {
+		t.Errorf("with colours: %q, want %q", got, want)
+	}
+	if got := newTheme(true).with([]string{"botcore", "app"}).components(lines()); !slices.Equal(got, lines()) {
+		t.Errorf("without colours: %q", got)
+	}
+}

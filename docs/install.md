@@ -11,7 +11,7 @@
 
 The SDKs are `go get github.com/prettysmartdev/botcore/sdk` and `npm install @botcore/sdk`.
 
-From an empty directory to a first reply: the quickstarts for [Go](quickstart-go.md) and for [TypeScript](quickstart-typescript.md). In short, `botcore new` writes a small agent and a client, and `botcore dev` runs botcore for a project, without a database or any set-up.
+From an empty directory to a first reply: the quickstarts for [Go](quickstart-go.md) and for [TypeScript](quickstart-typescript.md). In short, `botcore new` writes a small agent and a client, and `botcore dev --run .` runs botcore and that agent for a project, without a database or any set-up.
 
 [Setup](../aspec/uxui/setup.md) has the container, and how to run it for more than development.
 
@@ -35,8 +35,10 @@ If you lose it, no thread, message or token is lost with it, but no instance can
 In a directory of your own, with the `bin/botcore` that `make botcore` builds:
 
 ```sh
+botcore new --lang go        # or ts: writes a runner and a client, and says how to go on
 botcore dev                  # a botcore for this project, with a view of its threads; its data is in .botcore/
-botcore new --lang go        # or ts: writes a runner and a client, and says how to start them
+botcore dev --run .          # the same, and the project's runner with it; needs make, on Linux or macOS
+botcore dev send "Hello"     # sends a message to the agent and prints the reply; from a second terminal
 botcore doctor               # if something doesn't work
 ```
 

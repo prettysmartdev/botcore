@@ -21,7 +21,7 @@ export function acp(config: Config): Runtime {
 /** {@link acp}, for tests that can't wait as long as it does. */
 export function makeRuntime(config: Config, settle: number): Runtime {
   const {
-    name, command, workspace, env = process.env, authMethod = "",
+    name, command, workspace, env = process.env, authMethod = "", mode = "",
     transcriptLimit = 100_000, startTimeout = 60_000, cancelTimeout = 10_000, logger = defaultLogger,
   } = config;
   if (!name) throw invalid("the runtime needs a name");
@@ -32,7 +32,7 @@ export function makeRuntime(config: Config, settle: number): Runtime {
     if (!(n >= 0 && n < 2 ** 31)) throw invalid("a limit or timeout is negative or too big");
   }
   const settings: Settings = {
-    name, command: [...command], workspace, env, authMethod, transcriptLimit, startTimeout, cancelTimeout, settle,
+    name, command: [...command], workspace, env, authMethod, mode, transcriptLimit, startTimeout, cancelTimeout, settle,
     log: new Log(logger, { runtime: name }),
   };
   return {

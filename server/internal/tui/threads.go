@@ -206,7 +206,7 @@ func (m *Model) viewThreads(w, h int) []string {
 		case describe(l.filter) != "":
 			lines = append(lines, "  No thread fits the filter. Press x to clear it.")
 		default:
-			lines = append(lines, "  No threads yet. A client creates one, such as that of \"botcore new\".")
+			lines = append(lines, "  No threads yet. Press N to begin one.")
 		}
 	}
 	h = max(h-len(top), 1)

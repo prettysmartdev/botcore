@@ -63,7 +63,10 @@ func TestNothingPassesAPendingSnapshot(t *testing.T) {
 		x.d.HoldSnapshots(true)
 		turn := x.Submit("one")
 		// The answer to the result is made meanwhile.
-		x.until("the second answer", func() bool { return m.has("stored model/2") || waits("(*openCall).storeAnswer", "(*record).settled") })
+		x.until("the second answer", func() bool {
+			// The first answer takes the same way, and is on it before the call a is there.
+			return m.has("stored model/2") || m.has("stored a") && waits("(*openCall).storeAnswer", "(*record).settled")
+		})
 		if !m.has("stored a") {
 			t.Error("the agent waits for the snapshot")
 		}

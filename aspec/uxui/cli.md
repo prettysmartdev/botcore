@@ -10,8 +10,9 @@ Storage location: none. State is in the database. Only `botcore dev` keeps files
 Top level command groups:
 - `botcore serve`: run an instance. With `--wait DURATION`, such as `--wait 30s`, it goes on trying to reach a database that it can't reach at the start, as the commands below do, and then ends with 1. That is for a new pod, whose first connections can be refused. By default it tries once. `BOTCORE_WAIT` is its environment variable.
 - `botcore dev`: run a botcore for the project in this directory, see below
+- `botcore dev send`: send a message to an agent of that botcore and print the reply, see below
 - `botcore tui`: show the threads and the runners of any botcore in the terminal, see below
-- `botcore new`: write a small runner and a client into a project
+- `botcore new`: write a small runner and a client into a project, and a Makefile that starts the runner, see below
 - `botcore init`: set up an installation, see below
 - `botcore doctor`: check the database, the clock, the port and whether a runner and a client can connect
 - `botcore version`, or `botcore --version`: the version, the commit, and the versions of the schema and of the protocol
@@ -62,7 +63,7 @@ Help:
 - They work directly on the database in `BOTCORE_DATABASE_URL`, like `botcore token`, so whoever can use them can read everything there anyway. They need no installation key.
 
 ### `botcore dev`
-`botcore dev [--dir DIR] [--port PORT] [--reset] [--postgres URL] [--json] [--no-tui] [--stop-with-stdin] [--listen HOST] [--unsafe-listen]`
+`botcore dev [--run DIR]... [--dir DIR] [--port PORT] [--reset] [--postgres URL] [--json] [--no-tui] [--stop-with-stdin] [--listen HOST] [--unsafe-listen]`
 
 It is the same instance as that of `serve`, with a database, a port and a token that nobody has to choose.
 - `DIR` is `.botcore` by default. It holds `dev.db` (SQLite), `dev.env`, `dev.key`, `dev.lock` and a `.gitignore` that keeps these files out of git. It has their exact names, those of the files that SQLite puts beside `dev.db`, and `.botcore-*` for files that are being written. So a `DIR` that becomes a project later shows git all of its own files, `.gitignore` included. Only in a directory with the name `.botcore` the `.gitignore` is hidden too.
@@ -87,7 +88,48 @@ It is the same instance as that of `serve`, with a database, a port and a token 
   - If the input closes before botcore serves, as with `</dev/null`, it says so and exits with 1. If something else is wrong too, it says that.
   - If the input is a terminal, that is a mistake in the command line. In the background, it could not read from there.
   - Without the flag, the input doesn't matter, so `</dev/null` is fine.
+- `--run DIR` also starts the runner of the project in `DIR`, and stops it with botcore. It can be there more than once, for several runners beside one botcore.
+  - The project says how in its Makefile: botcore runs `make botcore/run` in `DIR`. Set-up belongs into the prerequisites of that target, so that make does it again only when something has changed, and the last command starts the runner with `exec`. `botcore new` writes such a Makefile. The least is:
+
+    ```make
+    .PHONY: botcore/run
+    botcore/run:
+    	exec go run ./starter runner
+    ```
+
+  - The runner gets `BOTCORE_URL` and `BOTCORE_TOKEN` in its environment and no other variable of botcore's. Its input is empty. `DIR/.botcore` is not used: the data is where it is without `--run`, in `.botcore` of the directory that botcore starts in, or in `--dir`. `make botcore/run` by itself works beside a botcore that runs already, if the runner finds it as the starter does.
+  - Each line of the log then begins with whose it is: `botcore` or the last part of `DIR`, with as much more of the path as tells two apart. In a terminal each name has a colour of its own, in the view too. There are no colours in a pipe, with `NO_COLOR` or with `TERM=dumb`, and the names are always there. What a runner prints reaches the terminal without its escape sequences and control characters. With `--json` a runner's line is an object like botcore's, with the line as `msg` and the name as `runner`.
+  - It refuses, with the exit code 2 and before anything starts, a `DIR` that is no directory, that is there twice or that has no Makefile, and a machine without `make`. A Makefile without the target is found when make runs, and said with what to add.
+  - A runner whose set-up fails or that ends is said, with its exit code, and botcore and the other runners go on. botcore doesn't start it again.
+  - To stop, botcore first sends every runner what Ctrl-C would, all at the same time, to the runner and everything that it started. They have 20 seconds, in which a runner gives its threads back, so that their turns go on at once after the next start. What is left then is killed, and a second Ctrl-C does that at once. botcore stops after them.
+  - Each runner is in a process group of its own, so Ctrl-C in the terminal reaches only botcore. If botcore is killed or its terminal closes, a small guard process stops the runners in the same way.
+  - Only with `--run` does botcore run anything of a project. Linux and macOS only; it works with the make that macOS has.
 - In a terminal it shows the view of `botcore tui`, with the log in it. With `--no-tui`, `--json` or `--stop-with-stdin`, in a pipe, and in a terminal with `TERM=dumb`, it prints the log. Closing the view stops botcore, as Ctrl-C does.
+
+### `botcore dev send`
+`botcore dev send [MESSAGE] [--thread ID] [--runtime NAME] [--dir DIR] [--url URL]` sends one message to an agent, prints the reply as it comes, and ends when the turn ends.
+
+- The botcore is the one in `--url` or `BOTCORE_URL`, with the token in `BOTCORE_TOKEN`, else that of `botcore dev` in `DIR`, which is `.botcore` by default. If there is none, or nobody answers there, it says to start `botcore dev`.
+- Without `--thread` it starts a thread, in the scope `demo`. `--runtime` names its runtime. That can be left out if the connected runners offer one name between them. If they offer several, it lists them and exits with 2. If no runner is connected, it exits with 1.
+- With `--thread` it goes on with that thread. Without a `MESSAGE` it then follows the turn that runs, from the start of its reply, so a question can be answered later. If no turn runs, that is a failure. If an earlier turn hasn't ended, a new message waits for it.
+- stdout gets the text of the reply and nothing else. stderr gets `thread ID` in a line of its own as soon as the thread is there, and at the end the command that goes on with it. If a step runs again after its text was printed, the new text follows on a new line, and stderr says so.
+- Control characters and those that change the direction of text are taken out of the reply. Newlines and tabs stay.
+- If no connected runner has the runtime, it says so and waits for one.
+- Ctrl-C ends the command and not the turn, and it says so. The exit code is 1, because the reply isn't whole.
+
+Questions of the agent go to stderr:
+- Each line of one begins with `botcore asks |`. In a terminal that is shown in reverse, which text of the agent can't do, and no text of the agent is printed while a question waits for its answer.
+- It shows one question at a time, the oldest first. What was typed before a question showed is thrown away. If a question goes away while it shows, such as one that is answered in the view, the next one comes only after Enter.
+- It shows all that the question has. A new line of the text begins with `|` and one that was too long goes on with `>`. Characters that can't be seen show as their numbers, such as `\u202e`.
+- For a permission, as the runtime for ACP asks it, it shows the whole tool call, with its input, and the choices with their numbers. Any other question takes an answer as `botcore tui` does: JSON is sent as it is, and any other text as a JSON string.
+- It asks only if stdin, stdout and stderr are a terminal. Otherwise it answers nothing. It prints the question and how to answer it, and exits with 8. So it does if the input ends before an answer. The turn goes on waiting.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | The turn is done |
+| 1 | The turn failed or was cancelled, or another failure |
+| 2 | A mistake in the command line, also several runtimes without `--runtime` |
+| 8 | The agent asks something, and nobody has answered |
 
 ### `botcore tui`
 `botcore tui [--url URL] [--token TOKEN]` shows a running botcore in the terminal. The URL and the token are the flags, else `BOTCORE_URL` and `BOTCORE_TOKEN`. The variable is the safer way for a token, because other users of the machine can see a command line, and the shell keeps it.
@@ -101,7 +143,8 @@ It is a client like any other: it shows and does what the token allows. The runn
 | Runners | Those that are connected to any instance, with their runtimes, tenants and threads, and which turns they run |
 | Log | That of `botcore dev`. Another botcore's log isn't there. |
 
-- Keys: `enter` opens a thread, `i` submits input, `c` cancels the turn that runs and `C` all unfinished ones, `n` and `p` choose one of the turns that wait for `c` to cancel instead, `a` answers the question, `d` deletes. `/` finds a thread by the start of its id, `s`, `r` and `t` keep a scope, a runtime or a status, and `x` clears that. In the list `n` and `p` turn pages. `?` shows all of them.
+- Keys: `enter` opens a thread, `N` in the list begins one, `i` submits input, `c` cancels the turn that runs and `C` all unfinished ones, `n` and `p` choose one of the turns that wait for `c` to cancel instead, `a` answers the question, `d` deletes. `/` finds a thread by the start of its id, `s`, `r` and `t` keep a scope, a runtime or a status, and `x` clears that. In the list `n` and `p` turn pages. `?` shows all of them.
+- `N` asks for a runtime among those that the connected runners offer, and doesn't ask if there is only one. Then it asks for the first message, creates the thread, opens it and sends the message. `esc` leaves before anything is created. The thread goes into the scope that `s` keeps, or else into the tenant `demo`, or into one that a runner of that runtime serves if none serves `demo`. Without a runner, it says how to start one. It needs the list of runners, so an admin token.
 - `d` and `C` ask first, and only `y` is a yes. A thread with children is deleted with them after a second question.
 - An answer that is JSON is sent as it is, and any other text as a JSON string.
 - A submit whose answer got lost keeps its text. Sent again as it is, it is never there twice.
@@ -112,10 +155,11 @@ It is a client like any other: it shows and does what the token allows. The runn
 - Without a terminal, or with `TERM=dumb`, it refuses with the exit code 1. A missing or wrong URL and a missing token are mistakes in the command line, with the exit code 2.
 
 ### `botcore new`
-`botcore new [--lang go|ts] [--dir DIR] [--force]` writes `starter/`: a runner with an agent that repeats what it is told, and a client that sends it a message and prints the reply as it comes. It says which commands to go on with.
+`botcore new [--lang go|ts] [--dir DIR] [--force]` writes `starter/`: a runner with an agent that repeats what it is told, and a client that sends it a message and prints the reply as it comes. It also writes a Makefile with the target `botcore/run`, which starts the runner. It says which commands to go on with: first those with `botcore dev --run .`, which starts botcore and the runner together, and then those for a terminal each.
 - The language is that of the project's `go.mod` or `package.json`. With both or neither, `--lang` has to say it.
 - The programs read `BOTCORE_URL` and `BOTCORE_TOKEN` from the environment, or else from `.botcore/dev.env`.
 - If one of the files is there already, nothing is written, unless `--force` is given. `go.mod` and `package.json` are made if the project has none. An existing `package.json` only gets the scripts `botcore`, `starter:runner` and `starter:client`, and one of these that is there already stays.
+- A Makefile that is there already, under any of the names that make looks for (`GNUmakefile`, `makefile` and `Makefile`), doesn't stop `new`. It stays as it is, and `new` prints the lines to add, unless it has the target `botcore/run`. `--force` overwrites it only if it is exactly as `new` wrote it, for either language, and is no link.
 - If a file can't be written, those before it are taken back, so the next `new` starts from where this one did. Each file gets into its place whole. `--force` refuses a symbolic link in the place of `starter/` or of one of its files. A `package.json` that is a link stays as it is, and `new` prints the scripts to add.
 - The TypeScript files run without a build step, on Node 22.18 or later.
 
@@ -155,7 +199,7 @@ The address is `--url`, else `BOTCORE_URL`, else that of `botcore dev` in `DIR`,
 
 ### Flag structure
 Flag guidance:
-- Every setting has an environment variable and a flag of the same name. The flag wins. Only `serve` has these flags. That includes `--wait`, as `BOTCORE_WAIT`. The `--wait` of `migrate` and `token` is a flag only. `migrate`, `key replace`, `token`, `tenants`, `runtimes`, `generation` and `doctor` take the URL of the database from the environment, because it is a secret. `dev`, `tui`, `new`, `key create`, `doctor` and `version` have a few flags of their own.
+- Every setting has an environment variable and a flag of the same name. The flag wins. Only `serve` has these flags. That includes `--wait`, as `BOTCORE_WAIT`. The `--wait` of `migrate` and `token` is a flag only. `migrate`, `key replace`, `token`, `tenants`, `runtimes`, `generation` and `doctor` take the URL of the database from the environment, because it is a secret. `dev`, `dev send`, `tui`, `new`, `key create`, `doctor` and `version` have a few flags of their own.
 - Secrets are read from the environment only, or from a file that a setting names, so they don't show up in process lists. `botcore dev --postgres` and `botcore tui --token` are the exceptions, and both can be left out: Postgres reads `PGPASSWORD`, and `tui` reads `BOTCORE_TOKEN`.
 
 ### Inputs and outputs
@@ -164,6 +208,7 @@ I/O Guidance:
 - stderr: logs and errors, and the usage after a mistake
 - The exit code is 0 on success, 2 for a mistake in the command line or in the value of a setting, 7 for a wrong installation key, and 1 on any other failure. `migrate`, `token add` and `token revoke` tell some failures apart, see above.
 - 7 means that the installation key isn't the one that the database was set up with. `serve` and `dev` can end with it. Trying again doesn't help. A key that is malformed, or both settings at once, is a mistake in a setting, so that is 2, and so is `serve` without any key. A URL of the database that is missing, or that can't be one, is 2 too. If the server refuses the connection, for example because there is no such user or database yet, that is 1, because it can change while the setting stays.
+- 8 means that the agent asks something and nobody has answered. Only `dev send` ends with it, because there is no terminal to ask in or its input ended.
 
 ### Errors
 An error says what is wrong and what to do about it. These come first for most people, so they have advice of their own:

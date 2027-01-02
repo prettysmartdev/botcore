@@ -1,0 +1,9 @@
+# The data of "botcore dev", if it is started in this directory
+.botcore/
+# The directories that the agents work in, one for each thread
+work/
+# The adapters, which the set-up installs, and the sign that aw has its components
+node_modules/
+.aw-components
+# Built by "go build"
+/local

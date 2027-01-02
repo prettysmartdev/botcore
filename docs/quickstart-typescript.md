@@ -16,25 +16,21 @@ npx botcore new --lang ts
 
 [`@botcore/cli`](../npm/cli/README.md) has the `botcore` binary for your machine. It fetches it from the release and checks it against the checksum in the package. The npm package that is called just `botcore` is not ours.
 
-`botcore new` writes a small starter into the directory `starter/`: a runner, which has the agent, and a client, which talks to it. It also adds scripts to `package.json`.
+`botcore new` writes a small starter into the directory `starter/`: a runner, which has the agent, and a client, which talks to it. It also adds scripts to `package.json`, and writes a `Makefile` that starts the runner. If the project has one already, `botcore new` leaves it as it is and prints the lines to add.
 
 ## 2. Run it
 
-Use three terminals, all in the directory `my-agent`. The first one runs botcore:
+In the directory `my-agent`, this starts botcore and the agent together:
 
 ```sh
-npx botcore dev
+npx botcore dev --run .
 ```
 
-It keeps its data in `.botcore/` in your project, and needs no database and no set-up. It writes its address and its token to `.botcore/dev.env`, where the starter finds them. Then it shows the threads in the terminal, with the log below them: `enter` opens one, `?` shows the keys, and `q` stops botcore.
+It needs `make`, and Linux or macOS. `--run .` runs `make botcore/run` here, which starts the runner. Without `make`, or on Windows, use [a terminal for each](#a-terminal-for-each).
 
-The second one runs the agent:
+botcore keeps its data in `.botcore/` in your project, and needs no database and no set-up. It writes its address and its token to `.botcore/dev.env`, where the starter finds them. Then it shows the threads in the terminal, with the log below them: `enter` opens one, `?` shows the keys, and `q` stops botcore and the runner.
 
-```sh
-npm run starter:runner
-```
-
-And the third one talks to it:
+In a second terminal, in the same directory, talk to the agent:
 
 ```sh
 npm run starter:client -- "Hello"
@@ -44,6 +40,24 @@ npm run starter:client -- "Hello"
 You said: Hello
 {"status":"done"}
 ```
+
+`npx botcore dev send "Hello"` does that without the client of the starter, and prints the command that goes on with the thread. In the view, `N` begins a thread.
+
+### A terminal for each
+
+botcore and the runner can also run in a terminal each, both in the directory `my-agent`. This needs no `make`. The first one runs botcore:
+
+```sh
+npx botcore dev
+```
+
+The second one runs the agent:
+
+```sh
+npm run starter:runner
+```
+
+The client talks to it as above, from a third one.
 
 Stop the runner, send another message, and start the runner again: the message waited for it. If you stop a runner in the middle of a reply, the next one goes on with it at once. If it is killed, the next one waits until botcore is sure that it is gone, for up to 30 seconds.
 

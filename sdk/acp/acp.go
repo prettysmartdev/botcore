@@ -89,6 +89,12 @@ type Config struct {
 	// AuthMethod is the id of the ACP authentication method to use. Leave it
 	// empty for an agent that finds its own login or key.
 	AuthMethod string
+	// Mode is the id of the ACP session mode that every session is set to when it
+	// is opened, before its first prompt: a new one, and one that is resumed or
+	// loaded, as an agent can open it in another mode than it had. If the agent
+	// doesn't offer the mode or doesn't set it, the turn fails and no prompt is
+	// sent. Leave it empty to keep the mode that the agent starts in.
+	Mode string
 	// TranscriptLimit is the most bytes of the thread's log that a new session
 	// starts with. The oldest part is left out. The default is 100,000.
 	TranscriptLimit int

@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"os/signal"
+	"slices"
 	"sync"
 	"syscall"
 
@@ -25,6 +26,9 @@ type View struct {
 	// one at a time, and hold botcore up, so w must not block. When the view returns,
 	// the log goes to the terminal again. Nil if botcore runs in another process.
 	Logs func(w io.Writer)
+	// Components are the names that the lines of the log begin with if botcore has
+	// runners beside it: its own first. Empty if every line is botcore's.
+	Components []string
 }
 
 // dev runs "botcore dev": the instance that "serve" runs, prepared by
@@ -32,13 +36,28 @@ type View struct {
 func dev(ctx context.Context, e Env, args []string) int {
 	var o command.DevOptions
 	asJSON, plain, tied := false, false, false
+	var run []string
 	if err := parse("dev", args, map[string]any{"dir": &o.Dir, "port": &o.Port, "reset": &o.Reset, "postgres": &o.Postgres,
-		"json": &asJSON, "no-tui": &plain, "stop-with-stdin": &tied, "listen": &o.Listen, "unsafe-listen": &o.UnsafeListen}); err != nil {
+		"json": &asJSON, "no-tui": &plain, "stop-with-stdin": &tied, "listen": &o.Listen, "unsafe-listen": &o.UnsafeListen, "run": &run}); err != nil {
 		return misused(e, "dev", err)
 	}
-	out := &redirect{to: e.Stderr}
+	ps, err := projects(run)
+	if err != nil {
+		return misused(e, "dev", err)
+	}
+	out := &redirect{to: e.Stderr, home: e.Stderr}
+	// With runners beside it, each line says whose it is.
+	var own io.Writer = out
+	names := []string{"botcore"}
+	for _, p := range ps {
+		names = append(names, p.name)
+	}
+	labels := newLabels(out, e.LogTerminal && e.Getenv("NO_COLOR") == "" && e.Getenv("TERM") != "dumb", names...)
+	if len(ps) > 0 {
+		own = labels.of(names[0], 0)
+	}
 	// The lines about turns are at the debug level.
-	var h slog.Handler = &devLog{out: out}
+	var h slog.Handler = &devLog{out: own}
 	if asJSON {
 		h = telemetry.LogHandler(slog.NewJSONHandler(out, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	}
@@ -96,12 +115,23 @@ func dev(ctx context.Context, e Env, args []string) int {
 		end()
 		return failed(e, "dev", errors.Join(err, i.Run(done))) // which closes the database
 	}
+	if len(ps) > 0 {
+		i = withRunners{i, func() *runners {
+			return startRunners(ps, e.Self, e.Environ, info, log, func(p project, line string) {
+				if asJSON {
+					log.Info(line, "runner", p.name)
+					return
+				}
+				_, _ = io.WriteString(labels.of(p.name, 1+slices.IndexFunc(ps, func(o project) bool { return o.dir == p.dir })), line+"\n")
+			})
+		}}
+	}
 	if e.View == nil || !e.canView() || plain || asJSON || tied {
 		err = i.Run(ctx)
 	} else {
 		err = watch(ctx, i, func(ctx context.Context) error {
 			defer out.set(e.Stderr)
-			return e.View(ctx, View{URL: info.URL, Token: info.Token, Logs: out.set})
+			return e.View(ctx, View{URL: info.URL, Token: info.Token, Logs: out.set, Components: names[:min(len(names), len(names)*len(ps))]})
 		})
 	}
 	if err != nil {
@@ -153,6 +183,21 @@ func greet(w io.Writer, d command.DevInfo, asJSON bool) error {
 type redirect struct {
 	mu sync.Mutex
 	to io.Writer
+	// home is where the lines go when nobody has sent them elsewhere. Only there
+	// can they have colours.
+	home io.Writer
+}
+
+// write writes lines, which the caller has with colours and without. The ones
+// with colours are for a terminal.
+func (r *redirect) write(plain, coloured string, colours bool) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if colours && r.to == r.home {
+		plain = coloured
+	}
+	_, err := io.WriteString(r.to, plain)
+	return err
 }
 
 func (r *redirect) Write(p []byte) (int, error) {
